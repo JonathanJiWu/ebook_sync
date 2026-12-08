@@ -132,10 +132,13 @@ function renderDevices() {
 
 function renderTrash() {
   $("#trash-section").hidden = state.trash.length === 0;
-  $("#trash").replaceChildren(...state.trash.map((b) => el("div", { class: "device" },
-    el("strong", {}, b.title), " ", el("span", { class: "muted" }, b.authors),
-    el("div", { class: "muted" }, b.restorable_until ? `Deleted for good after ${new Date(b.restorable_until).toLocaleDateString()}` : ""),
-    el("div", { class: "row-actions" }, el("button", { type: "button", onclick: () => act(b.id, "restore") }, "Restore")))));
+  $("#trash").replaceChildren(...state.trash.map((b) => {
+    const open = !b.restorable_until || Date.parse(b.restorable_until) > Date.now();
+    return el("div", { class: "device" },
+      el("strong", {}, b.title), " ", el("span", { class: "muted" }, b.authors),
+      el("div", { class: "muted" }, !open ? "No longer restorable" : b.restorable_until ? `Can be restored until ${new Date(b.restorable_until).toLocaleDateString()}` : ""),
+      open ? el("div", { class: "row-actions" }, el("button", { type: "button", onclick: () => act(b.id, "restore") }, "Restore")) : null);
+  }));
 }
 
 function renderEvents() {

@@ -450,7 +450,7 @@ func rm(data string, args []string) error {
 	} else if err != nil {
 		return err
 	}
-	fmt.Printf("Moved %q to the Trash for %d days. It leaves your Kobo at the next Sync.\n", b.Rec.Metadata.Title, library.TrashDays)
+	fmt.Printf("Moved %q to the Trash; `ebsync restore` brings it back within %d days. It leaves your Kobo at the next Sync.\n", b.Rec.Metadata.Title, library.TrashDays)
 	return nil
 }
 

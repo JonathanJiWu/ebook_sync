@@ -116,6 +116,12 @@ func Open(dir string, log *slog.Logger) (*Hub, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Write the defaults on first run, so there is a file to edit.
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); errors.Is(err, os.ErrNotExist) {
+		if err := SaveConfig(dir, cfg); err != nil {
+			return nil, err
+		}
+	}
 	s, err := store.Open(dir)
 	if err != nil {
 		return nil, err
