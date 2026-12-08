@@ -1,0 +1,715 @@
+package gateway_test
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
+	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
+	"github.com/JonathanJiWu/ebook_sync/internal/library"
+	"github.com/JonathanJiWu/ebook_sync/internal/schematest"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
+)
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+type env struct {
+	t       *testing.T
+	lib     *library.Library
+	gw      *gateway.Gateway
+	srv     *httptest.Server
+	store   *kobosim.Store
+	dev     *kobosim.Device
+	devID   string
+	token   string
+	clock   *clock
+	offline atomic.Bool
+	seq     uint64
+}
+
+func setup(t *testing.T, mod func(*gateway.Config)) *env {
+	t.Helper()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	e := &env{t: t, lib: library.New(s), clock: &clock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}}
+	e.lib.Now = e.clock.now
+	e.store = kobosim.NewStore(3)
+	t.Cleanup(e.store.Close)
+	cfg := gateway.Config{Upstream: e.store.URL(), SocialEnabled: true, UpstreamTimeout: 3 * time.Second}
+	if mod != nil {
+		mod(&cfg)
+	}
+	if e.gw, err = gateway.New(e.lib, cfg); err != nil {
+		t.Fatal(err)
+	}
+	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if e.offline.Load() { // the laptop is asleep
+			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				c.Close()
+			}
+			return
+		}
+		e.gw.ServeHTTP(w, r)
+	}))
+	t.Cleanup(e.srv.Close)
+	if e.devID, e.token, err = gateway.NewDevice(s.DB, e.clock.now(), "Libra 2"); err != nil {
+		t.Fatal(err)
+	}
+	e.dev = kobosim.New(e.srv.URL + "/kobo/" + e.token)
+	return e
+}
+
+// add publishes a book and returns its book_id.
+func (e *env) add(title string, seed uint64, edits map[int]int) string {
+	e.t.Helper()
+	uid := fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", seed)
+	data := testbooks.EPUB(testbooks.Spec{Title: title, Author: "Ada Writer", Language: "en", UniqueID: uid,
+		Chapters: testbooks.Prose(seed, 5, edits), Cover: true})
+	e.seq++
+	res, err := e.lib.Ingest(library.IngestRequest{Data: data, Filename: fmt.Sprintf("%s-%d.epub", title, e.seq)})
+	if err != nil || res.Outcome != library.OutcomePublished {
+		e.t.Fatalf("ingest %s: %+v %v", title, res, err)
+	}
+	return res.BookID
+}
+
+func (e *env) sync() int {
+	e.t.Helper()
+	pages, err := e.dev.Sync()
+	if err != nil {
+		e.t.Fatalf("sync: %v", err)
+	}
+	return pages
+}
+
+func (e *env) ledger() map[string]*library.Ledger {
+	e.t.Helper()
+	l, err := library.LoadLedger(e.lib.S.DB, e.devID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return l
+}
+
+// hubVisible lists the hub books in the device's My Books.
+func (e *env) hubVisible() map[string]*kobosim.Book {
+	out := map[string]*kobosim.Book{}
+	for id, b := range e.dev.Visible() {
+		if e.lib.IsHubBook(id) {
+			out[id] = b
+		}
+	}
+	return out
+}
+
+// checkConsistent asserts the ledger matches what the device holds.
+func (e *env) checkConsistent() {
+	e.t.Helper()
+	led := e.ledger()
+	vis := e.hubVisible()
+	for id := range vis {
+		if l := led[id]; l == nil || l.State != "acked" {
+			e.t.Errorf("device holds %s but the ledger says %+v", id, l)
+		}
+	}
+	for id, l := range led {
+		if l.State == "acked" && vis[id] == nil {
+			e.t.Errorf("ledger says %s is on the device, but it is not", id)
+		}
+	}
+	m, err := e.lib.FullManifest(e.devID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	schematest.Validate(e.t, "library-manifest", m)
+}
+
+func (e *env) noHubIDsAtStore(ids ...string) {
+	e.t.Helper()
+	all := strings.Join(e.store.Requests(), "\n") + strings.Join(e.store.Bodies(), "\n")
+	for _, id := range ids {
+		if strings.Contains(all, id) {
+			e.t.Errorf("the store saw hub book %s", id)
+		}
+	}
+	if strings.Contains(all, e.token) {
+		e.t.Error("the store saw the device token")
+	}
+}
+
+func artifact(t *testing.T, l *library.Library, id string) []byte {
+	t.Helper()
+	b, err := l.Book(nil, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := l.S.Blobs.Get(b.Rec.Artifact.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func zipContains(t *testing.T, data []byte, needle string) bool {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		if bytes.Contains(b, []byte(needle)) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestFirstSync(t *testing.T) {
+	e := setup(t, nil)
+	ids := []string{e.add("Alpha", 1, nil), e.add("Beta", 2, nil), e.add("Gamma", 3, nil)}
+	e.sync()
+
+	if e.dev.Resources["store_only_key"] != "kept" {
+		t.Error("a store Resources key was dropped")
+	}
+	if tmpl, _ := e.dev.Resources["image_url_quality_template"].(string); !strings.HasPrefix(tmpl, e.dev.Base+"/img/") {
+		t.Errorf("cover template %q does not point at the hub", tmpl)
+	}
+	if got := len(e.dev.Visible()); got != 6 {
+		t.Fatalf("My Books has %d books, want 3 hub + 3 store", got)
+	}
+	for _, id := range ids {
+		b := e.dev.Books[id]
+		if b == nil || b.Format != "KEPUB" || b.Announced != 1 {
+			t.Fatalf("book %s: %+v", id, b)
+		}
+		var env struct {
+			BookEntitlement map[string]any
+			BookMetadata    map[string]any
+		}
+		if err := json.Unmarshal(b.Envelope, &env); err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"Id", "RevisionId", "CrossRevisionId"} {
+			if env.BookEntitlement[k] != id {
+				t.Errorf("%s = %v", k, env.BookEntitlement[k])
+			}
+		}
+		if env.BookMetadata["WorkId"] != id || env.BookMetadata["IsSocialEnabled"] != true || env.BookMetadata["Language"] != "en" {
+			t.Errorf("metadata %v", env.BookMetadata)
+		}
+		if err := e.dev.Download(id); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(b.File, artifact(t, e.lib, id)) {
+			t.Fatal("downloaded bytes differ from the artifact")
+		}
+	}
+	for id, l := range e.ledger() {
+		if l.State != "acked" || l.DeliveredContentRev != 1 || l.DownloadState != "complete" {
+			t.Errorf("ledger %s: %+v", id, l)
+		}
+	}
+
+	// Covers: hub covers come from the hub, store covers from the store CDN.
+	b := e.dev.Books[ids[0]]
+	resp, body, err := e.dev.Do(http.MethodGet, e.dev.CoverURL(b.CoverImageID, 300, 400), nil, nil)
+	if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("hub cover: %v %v", resp, err)
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(body)); err != nil || cfg.Width > 300 || cfg.Height > 400 {
+		t.Fatalf("cover size %+v %v", cfg, err)
+	}
+	storeID := kobosim.StoreBookID(1)
+	resp, _, err = e.dev.Do(http.MethodGet, e.dev.CoverURL(storeID, 300, 400), nil, nil)
+	if err != nil || resp.StatusCode != http.StatusFound || !strings.HasPrefix(resp.Header.Get("Location"), "https://cdn.kobo.com/book-images/"+storeID+"/300/400/") {
+		t.Fatalf("store cover: %v %v", resp, err)
+	}
+
+	// Metadata and state endpoints for hub books are answered by the hub.
+	resp, body, _ = e.dev.Do(http.MethodGet, "/v1/library/"+ids[0]+"/metadata", nil, nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"Title":"Alpha"`)) {
+		t.Fatalf("metadata: %s %s", resp.Status, body)
+	}
+	resp, body, _ = e.dev.Do(http.MethodGet, "/v1/library/"+ids[0]+"/state", nil, nil)
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(`"ReadyToRead"`)) {
+		t.Fatalf("state: %s %s", resp.Status, body)
+	}
+	e.checkConsistent()
+	e.noHubIDsAtStore(ids...)
+
+	// Nothing new: one page, nothing re-announced.
+	if pages := e.sync(); pages != 1 {
+		t.Errorf("idle sync took %d pages", pages)
+	}
+	for _, id := range ids {
+		if e.dev.Books[id].Announced != 1 || e.dev.Books[id].Changed != 0 {
+			t.Errorf("%s re-sent: %+v", id, e.dev.Books[id])
+		}
+	}
+}
+
+func TestNewBookCap(t *testing.T) {
+	e := setup(t, nil)
+	var ids []string
+	for i := range 12 {
+		ids = append(ids, e.add(fmt.Sprintf("Book %02d", i), uint64(100+i), nil))
+	}
+	taps := 0
+	for len(e.hubVisible()) < 12 && taps < 10 {
+		e.sync()
+		taps++
+		if n := len(e.hubVisible()); n > 5*taps {
+			t.Fatalf("tap %d delivered %d books; the cap is 5 per session", taps, n)
+		}
+	}
+	if taps > 4 { // ceil(12 / 5) + 1 (AT-08)
+		t.Errorf("%d Sync taps for 12 books", taps)
+	}
+	for _, id := range ids {
+		if e.dev.Books[id].Announced != 1 {
+			t.Errorf("%s announced %d times", id, e.dev.Books[id].Announced)
+		}
+	}
+	e.checkConsistent()
+}
+
+func TestUpdateUnopenedBook(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Serial", 7, nil)
+	e.sync()
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+	oldURL := e.dev.Books[id].URL
+	e.clock.advance(time.Hour)
+	if got := e.add("Serial", 7, map[int]int{1: 0}); got != id {
+		t.Fatalf("the update became a new book %s", got)
+	}
+	e.sync()
+	b := e.dev.Books[id]
+	if b.Changed != 1 || b.Announced != 1 || b.URL == oldURL || b.File != nil {
+		t.Fatalf("after the update: changed %d announced %d url %s file %v", b.Changed, b.Announced, b.URL, b.File != nil)
+	}
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+	if !zipContains(t, b.File, "Sentinel sentence for chapter 1") {
+		t.Fatal("the new revision's text is not on the device")
+	}
+	if l := e.ledger()[id]; l.DeliveredContentRev != 2 || l.DownloadedContentRev != 2 {
+		t.Fatalf("ledger %+v", l)
+	}
+	// The old URL still serves the old bytes: URLs are immutable.
+	resp, _, _ := e.dev.Do(http.MethodGet, oldURL, nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("old URL: %s", resp.Status)
+	}
+	e.checkConsistent()
+}
+
+func TestHoldWhileReading(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Long Read", 11, nil)
+	e.sync()
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dev.PutState(id, "Reading", "OEBPS/text/ch3.xhtml", 43); err != nil {
+		t.Fatal(err)
+	}
+	url1 := e.dev.Books[id].URL
+
+	// CR2: chapter 5 changes; the reader is in chapter 3: delivered.
+	e.add("Long Read", 11, map[int]int{5: 3})
+	e.sync()
+	url2 := e.dev.Books[id].URL
+	if url2 == url1 {
+		t.Fatal("a safe update was not delivered")
+	}
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+
+	// CR3: chapter 3 changes: held across three syncs.
+	e.add("Long Read", 11, map[int]int{5: 3, 3: 2})
+	for range 3 {
+		e.sync()
+	}
+	if b := e.dev.Books[id]; b.URL != url2 || b.File == nil {
+		t.Fatal("an update to the chapter being read was delivered")
+	}
+	// "Update now".
+	if err := e.lib.Decide(id, library.DecisionUpdateNow); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if b := e.dev.Books[id]; b.URL == url2 {
+		t.Fatal("Update now did not deliver")
+	}
+	e.checkConsistent()
+}
+
+func TestLostResponses(t *testing.T) {
+	e := setup(t, func(c *gateway.Config) { c.MaxEnvelopes = 3; c.NewBookCap = 20 })
+	var ids []string
+	for i := range 8 {
+		ids = append(ids, e.add(fmt.Sprintf("Lost %d", i), uint64(200+i), nil))
+	}
+	faults := []func(){
+		func() { e.dev.DropAfter = 1 },
+		func() { e.dev.DropBefore = 1 },
+		func() { e.dev.DropAfter = 1 },
+		func() {},
+		func() { e.dev.DropAfter = 1 },
+	}
+	clean := false
+	for i := 0; i < 20 && !clean; i++ {
+		if i < len(faults) {
+			faults[i]()
+		}
+		_, err := e.dev.Sync()
+		if err != nil && !errors.Is(err, kobosim.ErrLost) {
+			t.Fatal(err)
+		}
+		clean = err == nil && len(e.hubVisible()) == len(ids)
+	}
+	if !clean {
+		t.Fatal("never converged")
+	}
+	for _, id := range ids {
+		if e.dev.Books[id] == nil || e.dev.Books[id].Removed {
+			t.Errorf("%s missing", id)
+		}
+	}
+	e.checkConsistent()
+}
+
+func TestDeleteAndRestore(t *testing.T) {
+	e := setup(t, nil)
+	keep, gone := e.add("Keep", 21, nil), e.add("Gone", 22, nil)
+	e.sync()
+	if err := e.lib.Trash(gone, true); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if b := e.dev.Books[gone]; !b.Removed {
+		t.Fatal("trashed book still on the device")
+	}
+	if e.dev.Books[keep].Removed {
+		t.Fatal("the wrong book was removed")
+	}
+	if l := e.ledger()[gone]; l.State != "removed" {
+		t.Fatalf("ledger %+v", l)
+	}
+	if err := e.lib.Restore(gone); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if b := e.dev.Books[gone]; b.Removed || b.Announced != 2 {
+		t.Fatalf("restored book: %+v", b)
+	}
+	e.checkConsistent()
+}
+
+func TestRemoveOnKobo(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Unwanted", 31, nil)
+	e.sync()
+	if err := e.dev.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.ledger()[id]; l.State != "removed_on_kobo" {
+		t.Fatalf("ledger %+v", l)
+	}
+	for range 3 {
+		e.sync()
+	}
+	if b := e.dev.Books[id]; !b.Removed || b.Announced != 1 {
+		t.Fatalf("resent after removal on the Kobo: %+v", b)
+	}
+	if err := e.lib.SendAgain(id, e.devID); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if b := e.dev.Books[id]; b.Removed {
+		t.Fatal("Send again did not deliver")
+	}
+	e.checkConsistent()
+}
+
+func TestStoreOutageAndAuthExpiry(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Offline Store", 41, nil)
+	e.store.SetDown(true)
+	e.sync()
+	if e.dev.Books[id] == nil {
+		t.Fatal("hub book not delivered while the store is down")
+	}
+	if n := len(e.dev.Visible()); n != 1 {
+		t.Fatalf("%d books", n)
+	}
+	e.store.SetDown(false)
+	e.sync()
+	if n := len(e.dev.Visible()); n != 4 {
+		t.Fatalf("store books did not arrive after the outage: %d books", n)
+	}
+
+	// Expired store credentials: the 401 reaches the device, which refreshes
+	// through the hub and syncs again with nothing lost.
+	e.store.AddBook(kobosim.StoreBookID(9))
+	e.store.ExpireAuth()
+	if _, err := e.dev.Sync(); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected a 401, got %v", err)
+	}
+	if resp, _, err := e.dev.Do(http.MethodPost, "/v1/auth/refresh", []byte(`{"RefreshToken":"r"}`), nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("refresh: %v %v", resp, err)
+	}
+	e.sync()
+	if e.dev.Books[kobosim.StoreBookID(9)] == nil {
+		t.Fatal("store book bought during the outage is missing")
+	}
+	e.checkConsistent()
+}
+
+func TestHubOffline(t *testing.T) {
+	e := setup(t, nil)
+	e.add("Before", 51, nil)
+	e.sync()
+	e.offline.Store(true)
+	later := e.add("While Asleep", 52, nil)
+	if _, err := e.dev.Sync(); err == nil {
+		t.Fatal("sync succeeded while the laptop was asleep")
+	}
+	if n := len(e.dev.Visible()); n != 4 {
+		t.Fatalf("device changed while the hub was offline: %d books", n)
+	}
+	e.offline.Store(false)
+	e.sync()
+	if b := e.dev.Books[later]; b == nil || b.Announced != 1 {
+		t.Fatalf("pending book after wake: %+v", b)
+	}
+	e.checkConsistent()
+}
+
+func TestDeviceReset(t *testing.T) {
+	e := setup(t, nil)
+	ids := []string{e.add("One", 61, nil), e.add("Two", 62, nil), e.add("Three", 63, nil)}
+	e.sync()
+	e.dev.Reset()
+	e.sync()
+	for _, id := range ids {
+		if b := e.dev.Books[id]; b == nil || b.Removed || b.Announced != 1 {
+			t.Fatalf("after reset %s: %+v", id, b)
+		}
+	}
+	events, _ := e.lib.Events("", 50)
+	found := false
+	for _, ev := range events {
+		found = found || ev.Kind == "device_reset"
+	}
+	if !found {
+		t.Error("no device_reset event")
+	}
+	e.checkConsistent()
+}
+
+func TestForgedToken(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Forged", 71, nil)
+	e.sync()
+	e.dev.Token = "ebs1.eyJ2IjoxfQ.AAAA"
+	e.sync()
+	if b := e.dev.Books[id]; b.Removed || b.Announced != 2 {
+		t.Fatalf("after a forged token: %+v", b)
+	}
+	e.checkConsistent()
+}
+
+// failingWriter is a connection that drops after limit body bytes.
+type failingWriter struct {
+	h      http.Header
+	status int
+	n      int
+	limit  int
+}
+
+func (f *failingWriter) Header() http.Header { return f.h }
+func (f *failingWriter) WriteHeader(s int)   { f.status = s }
+func (f *failingWriter) Write(b []byte) (int, error) {
+	if f.n+len(b) > f.limit {
+		k := f.limit - f.n
+		f.n = f.limit
+		return k, errors.New("connection reset")
+	}
+	f.n += len(b)
+	return len(b), nil
+}
+
+func TestInterruptedDownload(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Big Book", 81, nil)
+	e.sync()
+	b := e.dev.Books[id]
+	req := httptest.NewRequest(http.MethodGet, b.URL, nil)
+	req.Header.Set("User-Agent", kobosim.UserAgent)
+	fw := &failingWriter{h: http.Header{}, limit: 1000}
+	e.gw.ServeHTTP(fw, req)
+	if l := e.ledger()[id]; l.DownloadState != "interrupted" {
+		t.Fatalf("after a dropped connection: %+v", l)
+	}
+	if b.File != nil {
+		t.Fatal("a partial file was kept")
+	}
+	full := artifact(t, e.lib, id)
+	if err := e.dev.DownloadResume(id, full[:1000]); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.ledger()[id]; l.DownloadState != "complete" || l.DownloadedContentRev != 1 {
+		t.Fatalf("after resuming: %+v", l)
+	}
+	// If-Range with a stale validator returns the whole file.
+	resp, body, _ := e.dev.Do(http.MethodGet, b.URL, nil, map[string]string{"Range": "bytes=10-", "If-Range": `"sha256:stale"`})
+	if resp.StatusCode != http.StatusOK || len(body) != len(full) {
+		t.Fatalf("If-Range with a stale ETag: %s, %d bytes", resp.Status, len(body))
+	}
+	if resp.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" || resp.Header.Get("Content-Type") != "application/epub+zip" {
+		t.Errorf("headers %v", resp.Header)
+	}
+}
+
+func TestRequestHygiene(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Guarded", 91, nil)
+
+	// A desktop browser can't trigger a sync.
+	req, _ := http.NewRequest(http.MethodGet, e.dev.Base+"/v1/library/sync", nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("browser sync: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	if len(e.ledger()) != 0 {
+		t.Fatal("a browser visit changed the ledger")
+	}
+
+	// Unknown token.
+	other := kobosim.New(e.srv.URL + "/kobo/" + strings.Repeat("x", 43))
+	if _, err := other.Sync(); err == nil {
+		t.Fatal("an unknown token synced")
+	}
+	// The token binds to the first device that uses it.
+	e.sync()
+	thief := kobosim.New(e.dev.Base)
+	thief.KoboID = "N418999999999"
+	if _, err := thief.Sync(); err == nil {
+		t.Fatal("a second device used the token")
+	}
+	// Static page, no token.
+	resp, err = http.Get(e.srv.URL + "/")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("static page: %v %v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Analytics and catalog lookups never carry hub IDs to the store.
+	storeID := kobosim.StoreBookID(2)
+	body := fmt.Sprintf(`{"Events":[{"EventType":"OpenContent","Attributes":{"ContentId":%q}},{"EventType":"OpenContent","Attributes":{"ContentId":%q}}]}`, id, storeID)
+	if resp, _, err := e.dev.Do(http.MethodPost, "/v1/analytics/event", []byte(body), nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("analytics: %v %v", resp, err)
+	}
+	resp2, _, _ := e.dev.Do(http.MethodGet, "/v1/products/"+id+"/nextread", nil, nil)
+	if resp2.StatusCode != http.StatusNotFound {
+		t.Errorf("hub product lookup: %s", resp2.Status)
+	}
+	e.dev.Do(http.MethodGet, "/v1/products/"+storeID+"/nextread", nil, nil)
+	if !strings.Contains(strings.Join(e.store.Bodies(), ""), storeID) {
+		t.Error("the store event was not forwarded")
+	}
+	if !strings.Contains(strings.Join(e.store.Requests(), "\n"), "/v1/products/"+storeID+"/nextread") {
+		t.Error("the store lookup was not forwarded")
+	}
+	e.noHubIDsAtStore(id)
+
+	// Revoked device.
+	if err := gateway.RevokeDevice(e.lib.S.DB, e.devID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.dev.Sync(); err == nil {
+		t.Fatal("a revoked device synced")
+	}
+}
+
+func TestBindWindow(t *testing.T) {
+	e := setup(t, nil)
+	e.clock.advance(gateway.BindWindow + time.Hour)
+	if _, err := e.dev.Sync(); err == nil {
+		t.Fatal("a token unused for longer than the bind window still works")
+	}
+}
+
+func TestReadingStateMerge(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Stateful", 101, nil)
+	e.sync()
+	if err := e.dev.PutState(id, "Reading", "OEBPS/text/ch2.xhtml", 20); err != nil {
+		t.Fatal(err)
+	}
+	partial := fmt.Sprintf(`{"ReadingStates":[{"EntitlementId":%q,"Statistics":{"LastModified":"2026-12-01T13:00:00Z","SpentReadingMinutes":42}}]}`, id)
+	if resp, _, err := e.dev.Do(http.MethodPut, "/v1/library/"+id+"/state", []byte(partial), nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial state: %v %v", resp, err)
+	}
+	_, body, _ := e.dev.Do(http.MethodGet, "/v1/library/"+id+"/state", nil, nil)
+	var states []map[string]any
+	if err := json.Unmarshal(body, &states); err != nil || len(states) != 1 {
+		t.Fatalf("state: %s", body)
+	}
+	si, _ := states[0]["StatusInfo"].(map[string]any)
+	st, _ := states[0]["Statistics"].(map[string]any)
+	if si["Status"] != "Reading" || st["SpentReadingMinutes"] != float64(42) {
+		t.Fatalf("merged state %v", states[0])
+	}
+	rs, _ := library.LoadReading(e.lib.S.DB, e.devID)
+	if r := rs[id]; r == nil || r.Status != "Reading" || r.LocationSource != "OEBPS/text/ch2.xhtml" || r.Progress != 0.2 {
+		t.Fatalf("mirror %+v", rs[id])
+	}
+}

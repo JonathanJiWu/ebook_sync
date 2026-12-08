@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -268,7 +269,11 @@ func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match,
 	// Rule 5: same title and primary author.
 	key := titleKey(r.Metadata)
 	for _, b := range books {
-		if s := stringSimilarity(key, titleKey(b.Rec.Metadata)); s >= FuzzyTitleMatch {
+		other := titleKey(b.Rec.Metadata)
+		if !slices.Equal(numbers(key), numbers(other)) {
+			continue // "Volume 1" and "Volume 2" are different books
+		}
+		if s := stringSimilarity(key, other); s >= FuzzyTitleMatch {
 			return match{kind: matchAsk, bookID: b.BookID, reason: ReasonPossibleDup,
 				message: fmt.Sprintf("Is this an update of %q, or a separate book?", b.Rec.Metadata.Title)}, nil
 		}
@@ -345,6 +350,19 @@ func titleKey(m model.Metadata) string {
 		}
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// numbers lists the numbers in a title key, without leading zeros.
+func numbers(key string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(key, func(r rune) bool { return !unicode.IsDigit(r) }) {
+		if n := strings.TrimLeft(f, "0"); n != "" {
+			out = append(out, n)
+		} else {
+			out = append(out, "0")
+		}
+	}
+	return out
 }
 
 // stringSimilarity is 1 - normalized Levenshtein distance.

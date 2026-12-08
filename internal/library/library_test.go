@@ -3,7 +3,6 @@ package library
 import (
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -33,33 +32,7 @@ func newTestLib(t *testing.T) (*Library, *testClock) {
 	return l, c
 }
 
-var vocab = strings.Fields(`river lantern harbor quiet orchard copper meadow signal winter thread garden pencil valley marble
-	comet ribbon anchor basket candle desert ember feather glacier hollow island jacket kettle ladder mirror needle
-	ocean pocket quarry rocket saddle tunnel umbrella velvet wagon yarrow zephyr bramble cinder dapple estuary fable
-	gossamer heron inkwell juniper kindle lagoon moss nettle oriole pebble quill rowan sorrel thistle upland willow`)
-
-// prose returns n chapters of 12 pseudo-random paragraphs. Different seeds
-// share almost no 5-word shingles. edits maps a 1-based chapter to the
-// 0-based paragraph to replace with a sentinel.
-func prose(seed uint64, n int, edits map[int]int) []string {
-	r := rand.New(rand.NewPCG(seed, 7))
-	out := make([]string, n)
-	for c := range out {
-		paras := make([]string, 12)
-		for p := range paras {
-			w := make([]string, 30)
-			for i := range w {
-				w[i] = vocab[r.IntN(len(vocab))]
-			}
-			paras[p] = strings.Join(w, " ") + "."
-		}
-		if p, ok := edits[c+1]; ok {
-			paras[p] = fmt.Sprintf("Sentinel sentence for chapter %d, which this revision changed.", c+1)
-		}
-		out[c] = testbooks.Chapter(fmt.Sprintf("Chapter %d", c+1), paras...)
-	}
-	return out
-}
+var prose = testbooks.Prose
 
 func epubBook(title, uid string, chapters []string) []byte {
 	return testbooks.EPUB(testbooks.Spec{Title: title, Author: "Ada Writer", Language: "en", UniqueID: uid, Chapters: chapters, Cover: true})
@@ -172,6 +145,17 @@ func TestIdentityAndUpdates(t *testing.T) {
 	books, _ := l.Books(nil, "active")
 	if len(books) != 2 {
 		t.Fatalf("%d active books", len(books))
+	}
+}
+
+func TestNumberedVolumesAreSeparateBooks(t *testing.T) {
+	l, _ := newTestLib(t)
+	ingest(t, l, epubBook("Lanterns, Volume 1", uidA, prose(11, 3, nil)), "v1.epub", OutcomePublished)
+	ingest(t, l, epubBook("Lanterns, Volume 2", uidB, prose(12, 3, nil)), "v2.epub", OutcomePublished)
+	// Same number, near-identical title, different text: still asked.
+	res := ingest(t, l, epubBook("Lanterns, Volume 01", "urn:uuid:cccccccc-3333-4333-8333-333333333333", prose(13, 3, nil)), "v1b.epub", OutcomeNeedsInput)
+	if res.Reason != ReasonPossibleDup {
+		t.Fatalf("reason %s", res.Reason)
 	}
 }
 

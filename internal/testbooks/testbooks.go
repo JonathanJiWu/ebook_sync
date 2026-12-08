@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math/rand/v2"
 	"strings"
 )
 
@@ -180,6 +181,35 @@ func EPUB(s Spec) []byte {
 		panic(err)
 	}
 	return buf.Bytes()
+}
+
+var vocab = strings.Fields(`river lantern harbor quiet orchard copper meadow signal winter thread garden pencil valley marble
+	comet ribbon anchor basket candle desert ember feather glacier hollow island jacket kettle ladder mirror needle
+	ocean pocket quarry rocket saddle tunnel umbrella velvet wagon yarrow zephyr bramble cinder dapple estuary fable
+	gossamer heron inkwell juniper kindle lagoon moss nettle oriole pebble quill rowan sorrel thistle upland willow`)
+
+// Prose returns n chapters of 12 pseudo-random paragraphs. Different seeds
+// share almost no 5-word shingles, so they read as different books. edits
+// maps a 1-based chapter to the 0-based paragraph replaced by a sentinel
+// sentence ("Sentinel sentence for chapter N").
+func Prose(seed uint64, n int, edits map[int]int) []string {
+	r := rand.New(rand.NewPCG(seed, 7))
+	out := make([]string, n)
+	for c := range out {
+		paras := make([]string, 12)
+		for p := range paras {
+			w := make([]string, 30)
+			for i := range w {
+				w[i] = vocab[r.IntN(len(vocab))]
+			}
+			paras[p] = strings.Join(w, " ") + "."
+		}
+		if p, ok := edits[c+1]; ok {
+			paras[p] = fmt.Sprintf("Sentinel sentence for chapter %d, which this revision changed.", c+1)
+		}
+		out[c] = Chapter(fmt.Sprintf("Chapter %d", c+1), paras...)
+	}
+	return out
 }
 
 // Paragraphs returns n distinct filler paragraphs seeded by tag.
