@@ -268,9 +268,37 @@ func (g *Gateway) route(w http.ResponseWriter, r *http.Request, dev *Device, sub
 	case g.mentionsHubBook(seg):
 		// Catalog lookups for hub IDs are answered locally, never forwarded.
 		writeJSON(w, http.StatusNotFound, map[string]string{"Error": "Not found"})
+	case len(seg) == 3 && seg[0] == "v1" && seg[1] == "library" && r.Method == http.MethodDelete:
+		// Unknown IDs get 200 too (plan sections 5.5 and 5.9, P9).
+		g.forward(&notFoundOK{ResponseWriter: w}, r, sub)
 	default:
 		g.forward(w, r, sub)
 	}
+}
+
+// notFoundOK turns an upstream 404 into an empty 200.
+type notFoundOK struct {
+	http.ResponseWriter
+	drop bool
+}
+
+func (n *notFoundOK) WriteHeader(code int) {
+	if code == http.StatusNotFound {
+		n.drop = true
+		h := n.ResponseWriter.Header()
+		h.Del("Content-Length")
+		h.Del("Content-Type")
+		h.Del("Content-Encoding")
+		code = http.StatusOK
+	}
+	n.ResponseWriter.WriteHeader(code)
+}
+
+func (n *notFoundOK) Write(b []byte) (int, error) {
+	if n.drop {
+		return len(b), nil
+	}
+	return n.ResponseWriter.Write(b)
 }
 
 // kobolike rejects browsers on the sync endpoint: visiting the URL in a

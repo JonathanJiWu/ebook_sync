@@ -1,0 +1,738 @@
+// Package web is the local app UI, served on loopback only. Requests need
+// the secret cookie set by the login link "ebsync serve" prints; the Host
+// header must be a loopback name (against DNS rebinding); state-changing
+// requests need the X-EBS header and a same-origin Origin (against CSRF).
+package web
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/cover"
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
+	"github.com/JonathanJiWu/ebook_sync/internal/hub"
+	"github.com/JonathanJiWu/ebook_sync/internal/library"
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
+	"github.com/JonathanJiWu/ebook_sync/internal/watch"
+)
+
+//go:embed static
+var static embed.FS
+
+const cookieName = "ebsync"
+
+// Server is the UI's http.Handler.
+type Server struct {
+	H      *hub.Hub
+	Secret string
+	Port   int
+	mux    *http.ServeMux
+}
+
+// New creates the UI server.
+func New(h *hub.Hub, secret string, port int) *Server {
+	s := &Server{H: h, Secret: secret, Port: port, mux: http.NewServeMux()}
+	m := s.mux
+	m.HandleFunc("GET /{$}", s.index)
+	m.Handle("GET /static/", http.FileServerFS(static))
+	m.HandleFunc("GET /api/state", s.state)
+	m.HandleFunc("GET /api/events", s.events)
+	m.HandleFunc("GET /api/books/{id}", s.book)
+	m.HandleFunc("GET /api/books/{id}/file", s.bookFile)
+	m.HandleFunc("GET /api/covers/{sha}", s.coverThumb)
+	m.HandleFunc("POST /api/books", s.upload)
+	m.HandleFunc("POST /api/books/{id}/{action}", s.bookAction)
+	m.HandleFunc("POST /api/books/{id}/devices/{dev}/{action}", s.deviceBookAction)
+	m.HandleFunc("POST /api/intake/{id}", s.intakeDecision)
+	m.HandleFunc("POST /api/missing/forget", s.forgetMissing)
+	m.HandleFunc("POST /api/devices/{id}/forget", s.forgetDevice)
+	m.HandleFunc("GET /api/volumes", s.volumes)
+	m.HandleFunc("POST /api/pair", s.pair)
+	return s
+}
+
+func (s *Server) allowedHost(h string) bool {
+	p := strconv.Itoa(s.Port)
+	return h == "127.0.0.1:"+p || h == "localhost:"+p || h == "[::1]:"+p
+}
+
+// ServeHTTP applies the access checks, then routes.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.allowedHost(r.Host) {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+	h := w.Header()
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+	if k := r.URL.Query().Get("k"); k != "" && r.Method == http.MethodGet && r.URL.Path == "/" {
+		if subtle.ConstantTimeCompare([]byte(k), []byte(s.Secret)) == 1 {
+			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.Secret, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
+				Expires: time.Now().AddDate(1, 0, 0)})
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.Secret)) != 1 {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `<!DOCTYPE html><meta charset="utf-8"><title>ebook_sync</title><p>Open the link that <code>ebsync serve</code> printed to sign in to this app.</p>`)
+			return
+		}
+		http.Error(w, "sign in with the link ebsync serve printed", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Header.Get("X-EBS") != "1" {
+			http.Error(w, "missing X-EBS header", http.StatusForbidden)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" {
+			u, err := url.Parse(o)
+			if err != nil || !s.allowedHost(u.Host) {
+				http.Error(w, "cross-origin request refused", http.StatusForbidden)
+				return
+			}
+		}
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	b, _ := static.ReadFile("static/index.html")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(b)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(err, library.ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, library.ErrNeedsConfirm):
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// ---- views ----
+
+type deviceView struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Serial      string            `json:"serial"`
+	Model       string            `json:"model"`
+	Firmware    string            `json:"firmware"`
+	Endpoint    string            `json:"endpoint"`
+	CreatedAt   string            `json:"created_at"`
+	BoundAt     string            `json:"bound_at"`
+	LastContact string            `json:"last_contact"`
+	LastSync    string            `json:"last_sync"`
+	LastIP      string            `json:"last_ip"`
+	Baseline    *pairing.Baseline `json:"baseline,omitempty"`
+}
+
+type bookDeviceView struct {
+	DeviceID   string `json:"device_id"`
+	Device     string `json:"device"`
+	State      string `json:"state"`
+	Label      string `json:"label"`
+	HoldReason string `json:"hold_reason,omitempty"`
+	Reading    string `json:"reading,omitempty"`
+	CanSend    bool   `json:"can_send_again,omitempty"`
+	CanRemove  bool   `json:"can_remove,omitempty"`
+	Held       bool   `json:"held,omitempty"`
+	PlaceSafe  bool   `json:"place_safe,omitempty"`
+	MetaWaits  bool   `json:"metadata_waits,omitempty"`
+}
+
+type bookView struct {
+	ID         string           `json:"id"`
+	Title      string           `json:"title"`
+	Authors    string           `json:"authors"`
+	Series     string           `json:"series,omitempty"`
+	Rev        int              `json:"rev"`
+	ContentRev int              `json:"content_rev"`
+	Format     string           `json:"format"`
+	Size       int64            `json:"size"`
+	Cover      string           `json:"cover,omitempty"`
+	Status     string           `json:"status"`
+	UpdatedAt  string           `json:"updated_at"`
+	Validation string           `json:"validation"`
+	Warnings   int              `json:"warnings"`
+	PushPolicy string           `json:"push_policy"`
+	Renderer   string           `json:"renderer_pref"`
+	UserHold   string           `json:"user_hold,omitempty"`
+	Restorable string           `json:"restorable_until,omitempty"`
+	Devices    []bookDeviceView `json:"devices"`
+}
+
+func (s *Server) devices() ([]deviceView, error) {
+	rows, err := s.H.S.DB.Query(`SELECT device_id, name, serial, model, firmware, endpoint_url, created_at, COALESCE(bound_at,''),
+		COALESCE(last_contact_at,''), COALESCE(last_sync_at,''), COALESCE(last_ip,''), COALESCE(baseline_json,'')
+		FROM devices WHERE revoked = 0 ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []deviceView
+	for rows.Next() {
+		var d deviceView
+		var bl string
+		if err := rows.Scan(&d.ID, &d.Name, &d.Serial, &d.Model, &d.Firmware, &d.Endpoint, &d.CreatedAt, &d.BoundAt,
+			&d.LastContact, &d.LastSync, &d.LastIP, &bl); err != nil {
+			return nil, err
+		}
+		if bl != "" {
+			var b pairing.Baseline
+			if json.Unmarshal([]byte(bl), &b) == nil {
+				d.Baseline = &b
+			}
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func authors(m model.Metadata) string { return strings.Join(m.AuthorNames(), ", ") }
+
+func (s *Server) bookView(b *library.Book) bookView {
+	r := b.Rec
+	v := bookView{ID: b.BookID, Title: r.Metadata.Title, Authors: authors(r.Metadata), Rev: r.Rev, ContentRev: r.ContentRev,
+		Format: r.Artifact.Format, Size: r.Artifact.Size, Status: b.Status, UpdatedAt: b.UpdatedAt, Validation: r.Validation.Status,
+		PushPolicy: b.PushPolicy, Renderer: b.RendererPref, UserHold: b.UserHold, Restorable: b.Restorable, Devices: []bookDeviceView{}}
+	if v.PushPolicy == "" {
+		v.PushPolicy = model.PushDeferIfReading
+	}
+	for _, f := range r.Validation.Findings {
+		if f.Severity == model.SevWarn {
+			v.Warnings++
+		}
+	}
+	if r.Metadata.Series != nil {
+		v.Series = r.Metadata.Series.Name
+		if r.Metadata.Series.Index != nil {
+			v.Series += fmt.Sprintf(" #%g", *r.Metadata.Series.Index)
+		}
+	}
+	if r.Cover != nil {
+		v.Cover = "/api/covers/" + r.Cover.SHA256
+	}
+	return v
+}
+
+// deviceStatus fills each book's per-device delivery status (plan section
+// 2.5), with the new-book cap's batching.
+func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) error {
+	for _, d := range devs {
+		st, err := s.H.L.DeviceState(nil, d.ID)
+		if err != nil {
+			return err
+		}
+		ledger, _ := library.LoadLedger(s.H.S.DB, d.ID)
+		reading, _ := library.LoadReading(s.H.S.DB, d.ID)
+		var waitingNew []*library.Entry
+		for _, e := range st.Entries {
+			if e.NeedsNew && e.Policy == library.PolicyDeliver {
+				waitingNew = append(waitingNew, e)
+			}
+		}
+		sort.Slice(waitingNew, func(i, j int) bool { return waitingNew[i].ChangeSeq < waitingNew[j].ChangeSeq })
+		nextBatch := map[string]bool{}
+		for i, e := range waitingNew {
+			if i < s.H.Cfg.NewBookCap {
+				nextBatch[e.Book.BookID] = true
+			}
+		}
+		for _, e := range st.Entries {
+			v := views[e.Book.BookID]
+			if v == nil {
+				continue
+			}
+			bd := bookDeviceView{DeviceID: d.ID, Device: d.Name, HoldReason: e.HoldReason, PlaceSafe: e.PlaceSafe, MetaWaits: e.MetadataWaits, CanRemove: true}
+			if rs := reading[e.Book.BookID]; rs != nil && rs.Status != "" {
+				bd.Reading = rs.Status
+				if rs.Progress > 0 {
+					bd.Reading += fmt.Sprintf(" · %.0f%%", rs.Progress*100)
+				}
+			}
+			switch {
+			case e.NeedsNew && e.Policy != library.PolicyDeliver:
+				bd.State, bd.Label, bd.Held = "held", "Held", true
+			case e.NeedsNew && nextBatch[e.Book.BookID]:
+				bd.State, bd.Label = "waiting", "Arrives at the next Sync"
+			case e.NeedsNew:
+				bd.State, bd.Label = "waiting_cap", fmt.Sprintf("Arrives at a later Sync (%d new books per Sync)", s.H.Cfg.NewBookCap)
+			case e.NeedsContent && e.Policy != library.PolicyDeliver:
+				bd.State, bd.Label, bd.Held = "update_held", fmt.Sprintf("Update to rev %d held", e.Book.CurrentRev), true
+			case e.NeedsContent:
+				bd.State, bd.Label = "update_waiting", fmt.Sprintf("Update to rev %d arrives at the next Sync", e.Book.CurrentRev)
+				if e.PlaceSafe {
+					bd.Label += "; your place is safe"
+				}
+			case e.NeedsMetadata:
+				bd.State, bd.Label = "metadata_waiting", "New title or cover arrives at the next Sync"
+			default:
+				led := e.Ledger
+				switch {
+				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev && led.OpenedAt != "":
+					bd.State, bd.Label = "opened", fmt.Sprintf("Opened on Kobo (rev %d)", led.DeliveredRev)
+				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev:
+					bd.State, bd.Label = "downloaded", fmt.Sprintf("On Kobo ✓ (rev %d)", led.DeliveredRev)
+				case led.DownloadState == "interrupted":
+					bd.State, bd.Label = "interrupted", "On Kobo; the download was interrupted. Tap the book to try again"
+				default:
+					bd.State, bd.Label = "on_kobo", "On Kobo; tap the book to download it"
+				}
+			}
+			v.Devices = append(v.Devices, bd)
+		}
+		for id, led := range ledger {
+			v := views[id]
+			if v == nil || v.Status != "active" {
+				continue
+			}
+			switch {
+			case led.State == "removed_on_kobo":
+				v.Devices = append(v.Devices, bookDeviceView{DeviceID: d.ID, Device: d.Name, State: "removed_on_kobo", Label: "Removed on the Kobo", CanSend: true})
+			case led.Excluded:
+				label := "Removed from the Kobo"
+				if led.State == "acked" {
+					label = "Leaves the Kobo at the next Sync"
+				}
+				v.Devices = append(v.Devices, bookDeviceView{DeviceID: d.ID, Device: d.Name, State: "excluded", Label: label, CanSend: true})
+			}
+		}
+	}
+	return nil
+}
+
+type stateView struct {
+	Books   []bookView          `json:"books"`
+	Trash   []bookView          `json:"trash"`
+	Intake  []library.IntakeRow `json:"intake"`
+	Missing []watch.Missing     `json:"missing"`
+	Devices []deviceView        `json:"devices"`
+	Events  []library.EventRow  `json:"events"`
+	Folder  string              `json:"folder"`
+	Ports   [2]int              `json:"ports"`
+}
+
+func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	books, err := s.H.L.Books(nil, "")
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	devs, err := s.devices()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out := stateView{Books: []bookView{}, Trash: []bookView{}, Devices: devs, Folder: s.H.Cfg.KoboFolder,
+		Ports: [2]int{s.H.Cfg.GatewayPort, s.H.Cfg.UIPort}}
+	views := map[string]*bookView{}
+	for _, b := range books {
+		if b.Rec == nil {
+			continue
+		}
+		v := s.bookView(b)
+		views[b.BookID] = &v
+	}
+	if err := s.deviceStatus(views, devs); err != nil {
+		fail(w, err)
+		return
+	}
+	for _, b := range books {
+		v := views[b.BookID]
+		if v == nil {
+			continue
+		}
+		switch b.Status {
+		case "active":
+			out.Books = append(out.Books, *v)
+		case "trashed":
+			out.Trash = append(out.Trash, *v)
+		}
+	}
+	sort.SliceStable(out.Books, func(i, j int) bool { return out.Books[i].UpdatedAt > out.Books[j].UpdatedAt })
+	out.Intake, _ = s.H.L.Intake(30)
+	out.Missing, _ = watch.MissingFiles(s.H.L)
+	out.Events, _ = s.H.L.Events("", 40)
+	// Lists are [] rather than null in JSON.
+	if out.Intake == nil {
+		out.Intake = []library.IntakeRow{}
+	}
+	if out.Missing == nil {
+		out.Missing = []watch.Missing{}
+	}
+	if out.Events == nil {
+		out.Events = []library.EventRow{}
+	}
+	if out.Devices == nil {
+		out.Devices = []deviceView{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// events streams a message after every library change (Server-Sent Events).
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	ch := s.H.L.Subscribe()
+	defer s.H.L.Unsubscribe(ch)
+	tick := time.NewTicker(25 * time.Second)
+	defer tick.Stop()
+	fmt.Fprint(w, ": hello\n\n")
+	fl.Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-ch:
+			fmt.Fprint(w, "data: changed\n\n")
+			fl.Flush()
+		case <-tick.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		}
+	}
+}
+
+type revisionView struct {
+	Rev         int             `json:"rev"`
+	ContentRev  int             `json:"content_rev"`
+	MetadataRev int             `json:"metadata_rev"`
+	CreatedAt   string          `json:"created_at"`
+	CreatedBy   string          `json:"created_by"`
+	ChangeKinds []string        `json:"change_kinds"`
+	RollbackOf  *int            `json:"rollback_of_rev"`
+	State       string          `json:"state"`
+	Title       string          `json:"title"`
+	Format      string          `json:"format"`
+	Size        int64           `json:"size"`
+	Diff        *model.Diff     `json:"diff"`
+	Findings    []model.Finding `json:"findings"`
+	Source      string          `json:"source"`
+}
+
+func (s *Server) book(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	b, err := s.H.L.Book(nil, id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	revs, err := s.H.L.Revisions(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	devs, _ := s.devices()
+	v := s.bookView(b)
+	views := map[string]*bookView{id: &v}
+	_ = s.deviceStatus(views, devs)
+	rv := []revisionView{} // newest first, as Revisions returns them
+	for _, x := range revs {
+		rv = append(rv, revisionView{Rev: x.Rev, ContentRev: x.ContentRev, MetadataRev: x.MetadataRev, CreatedAt: x.CreatedAt, CreatedBy: x.CreatedBy,
+			ChangeKinds: x.ChangeKinds, RollbackOf: x.RollbackOfRev, State: x.State, Title: x.Metadata.Title, Format: x.Artifact.Format,
+			Size: x.Artifact.Size, Diff: x.DiffFromParent, Findings: x.Validation.Findings, Source: x.Source.OriginalFilename})
+	}
+	events, _ := s.H.L.Events(id, 30)
+	if events == nil {
+		events = []library.EventRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"book": v, "metadata": b.Rec.Metadata, "revisions": rv, "events": events})
+}
+
+// bookFile lets the user download the current artifact.
+func (s *Server) bookFile(w http.ResponseWriter, r *http.Request) {
+	b, err := s.H.L.Book(nil, r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	f, err := s.H.S.Blobs.Open(b.Rec.Artifact.SHA256)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer f.Close()
+	ext := ".kepub.epub"
+	if b.Rec.Artifact.Format == model.FormatEPUB {
+		ext = ".epub"
+	}
+	name := safeName(b.Rec.Metadata.Title) + ext
+	w.Header().Set("Content-Type", "application/epub+zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(name)))
+	http.ServeContent(w, r, "", time.Time{}, f)
+}
+
+func safeName(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(`/\:*?"<>|`, r) || r < 32 {
+			b.WriteRune('_')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		out = "book"
+	}
+	return out
+}
+
+func (s *Server) coverThumb(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	if len(sha) != 64 {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := s.H.S.Blobs.Get(sha)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if thumb, err := cover.Resize(data, 240, 320); err == nil {
+		data = thumb
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	_, _ = w.Write(data)
+}
+
+func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+	name, _ := url.PathUnescape(r.Header.Get("X-Filename"))
+	if name == "" {
+		name = "book"
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, pipeline.MaxSourceBytes+1))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if len(data) > pipeline.MaxSourceBytes {
+		fail(w, fmt.Errorf("the file is larger than %d MB", pipeline.MaxSourceBytes>>20))
+		return
+	}
+	res, err := s.H.L.Ingest(library.IngestRequest{Data: data, Filename: name, CreatedBy: "drop"})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type actionBody struct {
+	Rev      int      `json:"rev"`
+	Confirm  bool     `json:"confirm"`
+	Decision string   `json:"decision"`
+	Policy   string   `json:"policy"`
+	Renderer string   `json:"renderer"`
+	Title    *string  `json:"title"`
+	Authors  []string `json:"authors"`
+	Series   *string  `json:"series"`
+	Index    *float64 `json:"series_index"`
+	Path     string   `json:"path"`
+	Volume   string   `json:"volume"`
+	IP       string   `json:"ip"`
+}
+
+func readBody(r *http.Request) (actionBody, error) {
+	var b actionBody
+	if r.ContentLength == 0 {
+		return b, nil
+	}
+	err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&b)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return b, err
+}
+
+func (s *Server) bookAction(w http.ResponseWriter, r *http.Request) {
+	id, action := r.PathValue("id"), r.PathValue("action")
+	l := s.H.L
+	var err error
+	var out any = map[string]string{"ok": "true"}
+	if action == "cover" {
+		data, rerr := io.ReadAll(io.LimitReader(r.Body, 20<<20))
+		if rerr != nil {
+			fail(w, rerr)
+			return
+		}
+		out, err = l.EditMetadata(id, library.MetadataPatch{CoverImage: data})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	switch action {
+	case "trash":
+		err = l.Trash(id, body.Confirm)
+	case "restore":
+		err = l.Restore(id)
+	case "rollback":
+		out, err = l.Rollback(id, body.Rev)
+	case "decision":
+		err = l.Decide(id, body.Decision)
+	case "policy":
+		err = l.SetPushPolicy(id, body.Policy)
+	case "renderer":
+		out, err = l.SetRenderer(id, body.Renderer)
+	case "metadata":
+		p := library.MetadataPatch{Title: body.Title}
+		if body.Authors != nil {
+			p.Authors = &body.Authors
+		}
+		if body.Series != nil {
+			p.SeriesName = body.Series
+			p.SeriesIndex = body.Index
+		}
+		out, err = l.EditMetadata(id, p)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) deviceBookAction(w http.ResponseWriter, r *http.Request) {
+	id, dev, action := r.PathValue("id"), r.PathValue("dev"), r.PathValue("action")
+	var err error
+	switch action {
+	case "remove":
+		err = s.H.L.RemoveFromDevice(id, dev)
+	case "send-again":
+		err = s.H.L.SendAgain(id, dev)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+}
+
+func (s *Server) intakeDecision(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	res, err := s.H.L.ResolveIntake(id, body.Decision)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) forgetMissing(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := watch.Forget(s.H.L, body.Path); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+}
+
+func (s *Server) forgetDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := gateway.RevokeDevice(s.H.S.DB, id); err != nil {
+		fail(w, err)
+		return
+	}
+	s.H.L.Event(id, "", "forgotten", "the device's token was revoked")
+	s.H.L.Changed()
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+}
+
+func (s *Server) volumes(w http.ResponseWriter, r *http.Request) {
+	vols := pairing.FindVolumes()
+	if vols == nil {
+		vols = []*pairing.Volume{}
+	}
+	addrs := pairing.LANAddresses()
+	if addrs == nil {
+		addrs = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"volumes": vols, "addresses": addrs})
+}
+
+func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var vol *pairing.Volume
+	for _, v := range pairing.FindVolumes() {
+		if v.Root == body.Volume {
+			vol = v
+		}
+	}
+	if vol == nil {
+		fail(w, errors.New("that Kobo is no longer connected"))
+		return
+	}
+	res, err := s.H.Pair(vol, body.IP, false)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

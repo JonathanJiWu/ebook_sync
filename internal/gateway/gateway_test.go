@@ -52,7 +52,16 @@ type env struct {
 	token   string
 	clock   *clock
 	offline atomic.Bool
+	busy    atomic.Int64 // requests the gateway is still handling
 	seq     uint64
+}
+
+// quiesce waits for in-flight requests to finish. A download is recorded
+// after its last byte is written, which the client can read first.
+func (e *env) quiesce() {
+	for i := 0; e.busy.Load() > 0 && i < 2000; i++ {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func setup(t *testing.T, mod func(*gateway.Config)) *env {
@@ -74,6 +83,8 @@ func setup(t *testing.T, mod func(*gateway.Config)) *env {
 		t.Fatal(err)
 	}
 	e.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.busy.Add(1)
+		defer e.busy.Add(-1)
 		if e.offline.Load() { // the laptop is asleep
 			if c, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				c.Close()
@@ -115,6 +126,7 @@ func (e *env) sync() int {
 
 func (e *env) ledger() map[string]*library.Ledger {
 	e.t.Helper()
+	e.quiesce()
 	l, err := library.LoadLedger(e.lib.S.DB, e.devID)
 	if err != nil {
 		e.t.Fatal(err)
@@ -473,6 +485,31 @@ func TestRemoveOnKobo(t *testing.T) {
 		t.Fatal("Send again did not deliver")
 	}
 	e.checkConsistent()
+}
+
+// DELETE answers 200 for hub books and for IDs that neither the hub nor the
+// store knows (plan sections 5.5 and 5.9, P9); store books are proxied.
+func TestDeleteAnswers200(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Unwanted", 32, nil)
+	e.sync()
+	for _, c := range []struct{ name, id string }{
+		{"hub book", id},
+		{"store book", kobosim.StoreBookID(1)},
+		{"unknown book", "0badc0de-0000-4000-8000-000000000000"},
+	} {
+		resp, body, err := e.dev.Do(http.MethodDelete, "/v1/library/"+c.id, nil, nil)
+		if err != nil || resp.StatusCode != http.StatusOK || len(body) != 0 {
+			t.Errorf("%s: %v %q %v", c.name, resp, body, err)
+		}
+	}
+	reqs := strings.Join(e.store.Requests(), "\n")
+	if strings.Contains(reqs, id) {
+		t.Error("the store saw a hub book's DELETE")
+	}
+	if !strings.Contains(reqs, "DELETE /v1/library/"+kobosim.StoreBookID(1)) {
+		t.Error("a store book's DELETE did not reach the store")
+	}
 }
 
 func TestStoreOutageAndAuthExpiry(t *testing.T) {

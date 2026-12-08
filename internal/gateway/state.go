@@ -42,7 +42,7 @@ func (g *Gateway) removedOnKobo(w http.ResponseWriter, dev *Device, bookID strin
 	}
 	g.L.Event(dev.ID, bookID, "removed_on_kobo", "removed from My Books on the Kobo")
 	g.L.Changed()
-	w.WriteHeader(http.StatusNoContent)
+	w.WriteHeader(http.StatusOK) // plan sections 5.5 and 5.9: always 200
 }
 
 func (g *Gateway) getState(w http.ResponseWriter, dev *Device, bookID string) {

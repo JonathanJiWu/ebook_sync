@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ebook_sync</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>ebook_sync</h1>
+  <div id="devices-summary" class="summary"></div>
+</header>
+
+<main>
+  <section id="drop" class="drop" tabindex="0" aria-label="Add books">
+    <p><strong>Drop .epub, .txt or .mobi files here</strong>, or <label class="link">choose files<input id="file-input" type="file" multiple hidden></label>.</p>
+    <p class="muted">Files you put in <code id="folder"></code> are added too. Then tap <strong>Sync</strong> on your Kobo.</p>
+    <ul id="uploads" class="uploads"></ul>
+  </section>
+
+  <section id="attention" hidden>
+    <h2>Needs your decision</h2>
+    <div id="intake"></div>
+    <div id="missing"></div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2>Library <span id="count" class="muted"></span></h2>
+      <input id="filter" type="search" placeholder="Filter by title or author" aria-label="Filter books">
+    </div>
+    <div id="books" class="books"></div>
+    <p id="empty" class="muted" hidden>No books yet.</p>
+  </section>
+
+  <section>
+    <h2>Kobos</h2>
+    <div id="devices"></div>
+    <div class="pair">
+      <h3>Pair a Kobo over USB</h3>
+      <p class="muted">Connect the Kobo with a USB cable and tap <em>Connect</em> on it. Pairing changes one setting on the Kobo and keeps a backup of the original.</p>
+      <button id="find-kobo" type="button">Look for a connected Kobo</button>
+      <div id="volumes"></div>
+    </div>
+  </section>
+
+  <section id="trash-section" hidden>
+    <h2>Trash</h2>
+    <p class="muted">Books stay here for 30 days. Restoring sends them back to your Kobo.</p>
+    <div id="trash"></div>
+  </section>
+
+  <section>
+    <h2>Activity</h2>
+    <ol id="events" class="events"></ol>
+  </section>
+</main>
+
+<dialog id="detail">
+  <form method="dialog" class="close-row"><button aria-label="Close">Close</button></form>
+  <div id="detail-body"></div>
+</dialog>
+</body>
+</html>

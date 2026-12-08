@@ -283,12 +283,12 @@ func (l *Library) Event(deviceID, bookID, kind, format string, args ...any) {
 
 // EventRow is one audit log entry.
 type EventRow struct {
-	ID       int64
-	At       string
-	DeviceID string
-	BookID   string
-	Kind     string
-	Detail   string
+	ID       int64  `json:"id"`
+	At       string `json:"at"`
+	DeviceID string `json:"device_id,omitempty"`
+	BookID   string `json:"book_id,omitempty"`
+	Kind     string `json:"kind"`
+	Detail   string `json:"detail"`
 }
 
 // Events returns recent events, optionally for one book.

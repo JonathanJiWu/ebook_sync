@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,6 +140,14 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request) {
 		reply(envs)
 	case strings.HasPrefix(r.URL.Path, "/v1/analytics/"):
 		reply(map[string]any{"Result": "Success"})
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/library/"):
+		if !slices.Contains(books, strings.TrimPrefix(r.URL.Path, "/v1/library/")) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"Error":"NotFound"}`)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 	default:
 		reply(map[string]any{"store": r.URL.Path})
 	}

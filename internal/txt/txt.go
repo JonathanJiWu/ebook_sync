@@ -8,11 +8,12 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/saintfish/chardet"
 	"golang.org/x/net/html/charset"
-	"golang.org/x/text/encoding/unicode"
+	xunicode "golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
@@ -109,11 +110,11 @@ func Decode(b []byte, enc string) (string, error) {
 		b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 		return strings.ToValidUTF8(string(b), "�"), nil
 	case "utf-16le", "utf-16be":
-		end := unicode.LittleEndian
+		end := xunicode.LittleEndian
 		if enc == "utf-16be" {
-			end = unicode.BigEndian
+			end = xunicode.BigEndian
 		}
-		out, _, err := transform.Bytes(unicode.UTF16(end, unicode.UseBOM).NewDecoder(), b)
+		out, _, err := transform.Bytes(xunicode.UTF16(end, xunicode.UseBOM).NewDecoder(), b)
 		return string(out), err
 	}
 	e, _ := charset.Lookup(enc)
@@ -249,7 +250,7 @@ func Convert(data []byte, filename, encOverride string) (*Result, error) {
 			seps++
 		}
 	}
-	title, author := pipelineTitle(filename)
+	title, author := textMeta(lines, filename)
 	var chapters []epub.GenChapter
 	var body strings.Builder
 	chTitle := ""
@@ -321,21 +322,106 @@ func isHeading(s string) bool {
 	return headingRE.MatchString(s) || romanRE.MatchString(s) || numberRE.MatchString(s)
 }
 
-// pipelineTitle derives a title and author from "Author - Title.txt".
-func pipelineTitle(name string) (string, string) {
+var (
+	headerRE = regexp.MustCompile(`(?i)^(title|author)\s*:\s*(\S.*)$`)
+	byRE     = regexp.MustCompile(`(?i)^by\s+(\S.*)$`)
+	seriesRE = regexp.MustCompile(`\([^()]*\d\s*\)$`) // "Title (Series #2)"
+)
+
+// textMeta finds the title and author (plan section 4.7): a header block
+// ("Title:", "Author:"), then the file name, then a title page (a first line
+// followed by "by Author"). A file name "A - B" is read as "Author - Title"
+// unless the opening lines or a "(Series #2)" on the left show that it is
+// "Title - Author".
+func textMeta(lines []string, filename string) (title, author string) {
+	var opening []string
+	for _, l := range lines {
+		if t := strings.TrimSpace(l); t != "" {
+			opening = append(opening, t)
+			if len(opening) == 40 {
+				break
+			}
+		}
+	}
+	for _, l := range opening {
+		if m := headerRE.FindStringSubmatch(l); m != nil {
+			if v := clip(m[2]); strings.EqualFold(m[1], "title") && title == "" {
+				title = v
+			} else if strings.EqualFold(m[1], "author") && author == "" {
+				author = v
+			}
+		}
+	}
+	if title != "" {
+		return title, author
+	}
+	var pageTitle, pageAuthor string
+	if len(opening) >= 2 && utf8.RuneCountInString(opening[0]) <= 120 && !isHeading(opening[0]) {
+		if m := byRE.FindStringSubmatch(opening[1]); m != nil {
+			pageTitle, pageAuthor = clip(opening[0]), clip(m[1])
+		}
+	}
+	stem := fileStem(filename)
+	if l, r, ok := strings.Cut(stem, " - "); ok && norm(l) != "" && norm(r) != "" {
+		l, r = strings.TrimSpace(l), strings.TrimSpace(r)
+		top := map[string]bool{}
+		for _, o := range opening[:min(len(opening), 8)] {
+			if m := byRE.FindStringSubmatch(o); m != nil {
+				top["by "+norm(m[1])] = true
+			}
+		}
+		first := ""
+		if len(opening) > 0 {
+			first = norm(opening[0])
+		}
+		switch {
+		case top["by "+norm(r)], first == norm(l), seriesRE.MatchString(l) && !top["by "+norm(l)]:
+			return l, r
+		}
+		return r, l
+	}
+	if stem == "" {
+		stem = pageTitle
+	}
+	if stem == "" {
+		stem = "Untitled"
+	}
+	return stem, pageAuthor
+}
+
+func fileStem(name string) string {
 	base := name
 	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
 		base = base[i+1:]
 	}
-	if i := strings.LastIndexByte(base, '.'); i > 0 {
+	if i := strings.LastIndexByte(base, '.'); i >= 0 {
 		base = base[:i]
 	}
-	base = strings.TrimSpace(strings.ReplaceAll(base, "_", " "))
-	if i := strings.Index(base, " - "); i > 0 {
-		return strings.TrimSpace(base[i+3:]), strings.TrimSpace(base[:i])
+	return strings.TrimSpace(strings.ReplaceAll(base, "_", " "))
+}
+
+// norm compares names: lower case, letters and digits, single spaces.
+func norm(s string) string {
+	var b strings.Builder
+	gap := false
+	for _, r := range strings.ToLower(s) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			gap = true
+			continue
+		}
+		if gap && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+		gap = false
 	}
-	if base == "" {
-		base = "Untitled"
+	return b.String()
+}
+
+func clip(s string) string {
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300])
 	}
-	return base, ""
+	return s
 }

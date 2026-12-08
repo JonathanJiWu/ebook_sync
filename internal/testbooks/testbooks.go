@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -138,7 +139,7 @@ func EPUB(s Spec) []byte {
 	if !s.NoNCX {
 		ncxDoc := `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="` + s.UniqueID + `"/></head>
-<docTitle><text>` + s.Title + `</text></docTitle><navMap>` + ncx.String() + `</navMap></ncx>`
+<docTitle><text>` + html.EscapeString(s.Title) + `</text></docTitle><navMap>` + ncx.String() + `</navMap></ncx>`
 		add("OEBPS/toc.ncx", []byte(ncxDoc), false)
 		manifest.WriteString(`    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>` + "\n")
 		tocAttr = ` toc="ncx"`
@@ -167,7 +168,7 @@ func EPUB(s Spec) []byte {
 <package xmlns="http://www.idpf.org/2007/opf" version="` + s.Version + `" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
     <dc:identifier id="uid">` + s.UniqueID + `</dc:identifier>
-    <dc:title>` + s.Title + `</dc:title>
+    <dc:title>` + html.EscapeString(s.Title) + `</dc:title>
     <dc:creator opf:role="aut" opf:file-as="` + s.Author + `">` + s.Author + `</dc:creator>
     <dc:language>` + s.Language + `</dc:language>
 ` + meta + `  </metadata>
