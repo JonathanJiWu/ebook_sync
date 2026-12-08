@@ -109,9 +109,9 @@
           "required": ["image_id", "sha256", "width", "height", "generated"],
           "properties": {
             "image_id": {
-              "description": "Kobo CoverImageId: 'ebs-' + book_id + '-' + first 8 hex chars of the cover SHA-256. Changes whenever the cover bytes change, so the device refetches it.",
+              "description": "Kobo CoverImageId: a UUIDv5, in the hub's namespace, of 'cover:' + book_id + ':' + the cover SHA-256. It is UUID-shaped like store image IDs, and changes whenever the cover bytes change, so the device refetches it.",
               "type": "string",
-              "pattern": "^ebs-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[0-9a-f]{8}$"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
             "sha256": {"$ref": "#/$defs/sha256"},
             "width": {"type": "integer", "minimum": 1, "maximum": 1264},

@@ -539,7 +539,7 @@ Applied before kepubify. Every fix is recorded as a finding in the revision reco
 4. Generate a navigation document if one is missing, from the NCX or from headings. Keep the NCX for EPUB 2 compatibility.
 5. Remove scripting and remote content (§7.5): `<script>`, event handlers, `javascript:` URLs, forms, iframes, objects and embeds, `<meta http-equiv="refresh">`, and every remote URL in HTML, CSS and SVG.
 6. Enforce the budgets in §4.3: split oversized XHTML files at block boundaries, deterministically, so the same input always splits at the same points; downscale oversized images.
-7. Embed identity: add a second `dc:identifier`, `urn:uuid:<book_id>`, with id `ebsync-book-id`. The publisher's `unique-identifier` is never changed.
+7. Embed identity: add a second `dc:identifier`, `urn:ebook-sync:book:<book_id>`, with id `ebsync-book-id`. The publisher's `unique-identifier` is never changed; when a book has none, `unique-identifier` points at this element. The scheme is deliberately not `urn:uuid:`, because Adobe font obfuscation derives its key from the first `urn:uuid:` identifier, and a second one could break deobfuscation of embedded fonts.
 
 ### 4.7 TXT → EPUB 3
 
@@ -622,7 +622,7 @@ Chapters longer than 300 KB of text are split across several XHTML files under o
 |---|---|
 | `BookEntitlement.Id`, `BookMetadata.EntitlementId` | `book_id` |
 | `RevisionId`, `CrossRevisionId`, `WorkId` | `book_id`, never changed (P7) |
-| `CoverImageId` | `ebs-<book_id>-<first 8 hex chars of the cover SHA-256>` |
+| `CoverImageId` | A UUIDv5, in the hub's namespace, of `cover:<book_id>:<cover SHA-256>`. It is UUID-shaped like store image IDs and changes with every new cover |
 | Download URL | `.../dl/<book_id>/<content_rev>/<first 16 hex chars of the artifact SHA-256>.kepub.epub`, new for every content revision |
 
 **Identity resolution** when a file arrives (the first match wins):
@@ -732,7 +732,7 @@ The base URL is `http://<laptop-ip>:28765/kobo/<device-token>`. A "hub ID" is a 
 | `PUT /v1/library/{id}/state` | Stored in the mirror (an identical payload is a no-op); answers 200 with a Kobo-shaped result | Proxied |
 | `DELETE /v1/library/{id}` | Marks REMOVED_ON_KOBO; 200. Unknown IDs also get 200 | Proxied |
 | `GET /dl/{book_id}/{content_rev}/{hash16}.kepub.epub` | The immutable artifact (§5.8) | — |
-| `GET /img/{image_id}/{w}/{h}/{quality}/{greyscale}/image.jpg` | A resized cover, for `ebs-...` IDs | Redirect (302) to Kobo's cover CDN [H7] |
+| `GET /img/{image_id}/{w}/{h}/{quality}/{greyscale}/image.jpg` | A resized cover, for IDs that are a hub book's current `CoverImageId` | Redirect (302) to Kobo's cover CDN [H7] |
 | `POST /v1/analytics/...` | Events that refer to hub IDs are dropped | The rest is proxied |
 | `.../v1/library/tags...` (collections) | Hub IDs are stripped from forwarded items; Phase 3 maps folders to collections | Proxied |
 | Catalog lookups for hub IDs (`/v1/products/{id}...` and similar) | 404, answered locally and never forwarded | Proxied |
@@ -822,7 +822,7 @@ Below is the envelope for *The Lantern Road* at rev 4 (content_rev 3) as a devic
       "Categories": ["00000000-0000-0000-0000-000000000001"],
       "ContributorRoles": [{"Name": "Imani Okafor"}],
       "Contributors": ["Imani Okafor"],
-      "CoverImageId": "ebs-3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17-687e6638",
+      "CoverImageId": "139efb8c-4750-58c0-8b08-3b71682da056",
       "CrossRevisionId": "3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17",
       "CurrentDisplayPrice": {"CurrencyCode": "USD", "TotalAmount": 0},
       "CurrentLoveDisplayPrice": {"TotalAmount": 0},
@@ -841,7 +841,7 @@ Below is the envelope for *The Lantern Road* at rev 4 (content_rev 3) as a devic
       "IsEligibleForKoboLove": false,
       "IsInternetArchive": false,
       "IsPreOrder": false,
-      "IsSocialEnabled": false,
+      "IsSocialEnabled": true,
       "Language": "en",
       "PhoneticPronunciations": {},
       "PublicationDate": "2026-01-01T00:00:00Z",
@@ -859,7 +859,7 @@ Below is the envelope for *The Lantern Road* at rev 4 (content_rev 3) as a devic
 - **MVP update (U2):** a `ChangedEntitlement` with the full entitlement and metadata and the new `DownloadUrls`.
 - **Phase 2 update (U1):** `Accessibility: "Preview"`, then a `NewEntitlement` with `"Full"`.
 - **No `ReadingState`** object is sent with hub entitlements in the MVP (CR8).
-- `IsSocialEnabled: false` keeps Nickel from offering store-social features for hub books [H8]. `Series.Id` is a UUIDv5 of the normalized series name, so books in a series group together.
+- `IsSocialEnabled` is `true`, the value calibre-web sends and known to work on stock firmware. Whether `false` hides store-social features for hub books without side effects is an H8 experiment, so the value is a setting. `Series.Id` is a UUIDv5 of the normalized series name, so books in a series group together.
 
 ### 5.8 Downloads, hashing and partial-transfer recovery
 
@@ -1023,9 +1023,9 @@ Shared definitions, [`docs/schemas/common.schema.json`](schemas/common.schema.js
           "required": ["image_id", "sha256", "width", "height", "generated"],
           "properties": {
             "image_id": {
-              "description": "Kobo CoverImageId: 'ebs-' + book_id + '-' + first 8 hex chars of the cover SHA-256. Changes whenever the cover bytes change, so the device refetches it.",
+              "description": "Kobo CoverImageId: a UUIDv5, in the hub's namespace, of 'cover:' + book_id + ':' + the cover SHA-256. It is UUID-shaped like store image IDs, and changes whenever the cover bytes change, so the device refetches it.",
               "type": "string",
-              "pattern": "^ebs-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[0-9a-f]{8}$"
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
             },
             "sha256": {"$ref": "#/$defs/sha256"},
             "width": {"type": "integer", "minimum": 1, "maximum": 1264},
@@ -1266,7 +1266,7 @@ Library manifest, [`docs/schemas/library-manifest.schema.json`](schemas/library-
       "download_path": "/dl/3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17/3/54aae788b76b64a2.kepub.epub",
       "sideload_path": null,
       "cover": {
-        "image_id": "ebs-3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17-687e6638",
+        "image_id": "139efb8c-4750-58c0-8b08-3b71682da056",
         "sha256": "687e6638de65068a85e68037357502d53b7e27500e15a617c6c003b3980b21ba",
         "width": 1264,
         "height": 1680,
@@ -1309,7 +1309,7 @@ Library manifest, [`docs/schemas/library-manifest.schema.json`](schemas/library-
       "download_path": "/dl/8b2e6d40-1c3f-4a7e-b0d9-5e6f7a8b9c0d/1/27421dc4947ade0b.kepub.epub",
       "sideload_path": null,
       "cover": {
-        "image_id": "ebs-8b2e6d40-1c3f-4a7e-b0d9-5e6f7a8b9c0d-120fae32",
+        "image_id": "bf38ca9f-9ca3-590f-9296-3e97982dc4e9",
         "sha256": "120fae32c4f36eef93a257138d3dfa3d28b2aa90cf2692bbc7ac7e8de02d3bdf",
         "width": 1264,
         "height": 1680,
@@ -1715,7 +1715,7 @@ One immutable record per revision. The schema enforces the invariants the protoc
   },
   "artifact_rebuilt": true,
   "cover": {
-    "image_id": "ebs-3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17-687e6638",
+    "image_id": "139efb8c-4750-58c0-8b08-3b71682da056",
     "sha256": "687e6638de65068a85e68037357502d53b7e27500e15a617c6c003b3980b21ba",
     "width": 1264,
     "height": 1680,

@@ -1,0 +1,402 @@
+package library
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/cover"
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
+)
+
+// MetadataPatch is a user edit; nil fields are unchanged.
+type MetadataPatch struct {
+	Title       *string   `json:"title,omitempty"`
+	Authors     *[]string `json:"authors,omitempty"`
+	SeriesName  *string   `json:"series_name,omitempty"`
+	SeriesIndex *float64  `json:"series_index,omitempty"`
+	Description *string   `json:"description,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	Language    *string   `json:"language,omitempty"`
+	CoverImage  []byte    `json:"-"`
+}
+
+// EditMetadata publishes a metadata-only revision (no artifact rebuild).
+func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionRecord, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if b.Status != "active" {
+		return nil, fmt.Errorf("the book is not in the library")
+	}
+	var newCover *cover.Image
+	rec, err := l.derive(b, func(rec *model.RevisionRecord) error {
+		m := &rec.Metadata
+		if p.Title != nil {
+			t := strings.Join(strings.Fields(*p.Title), " ")
+			if t == "" {
+				return errors.New("the title cannot be empty")
+			}
+			m.Title = t
+			m.SortTitle = pipeline.SortTitle(t)
+		}
+		if p.Authors != nil {
+			var people []model.Person
+			for _, a := range *p.Authors {
+				if a = strings.Join(strings.Fields(a), " "); a != "" {
+					people = append(people, model.Person{Name: a, Role: "author"})
+				}
+			}
+			if len(people) == 0 {
+				return errors.New("a book needs at least one author")
+			}
+			m.Authors = people
+		}
+		if p.SeriesName != nil {
+			if s := strings.TrimSpace(*p.SeriesName); s == "" {
+				m.Series = nil
+			} else {
+				m.Series = &model.Series{Name: s, Index: p.SeriesIndex}
+			}
+		} else if p.SeriesIndex != nil && m.Series != nil {
+			m.Series.Index = p.SeriesIndex
+		}
+		if p.Description != nil {
+			if d := pipeline.SanitizeDescription(*p.Description); d != "" {
+				m.DescriptionHTML = &d
+			} else {
+				m.DescriptionHTML = nil
+			}
+		}
+		if p.Tags != nil {
+			m.Tags = []string{}
+			for _, t := range *p.Tags {
+				if t = strings.TrimSpace(t); t != "" && len(m.Tags) < 30 {
+					m.Tags = append(m.Tags, t)
+				}
+			}
+		}
+		if p.Language != nil {
+			lang := pipeline.NormalizeLanguage(*p.Language)
+			if lang == "" {
+				return fmt.Errorf("unknown language %q", *p.Language)
+			}
+			m.Language = lang
+		}
+		rec.CreatedBy = "metadata_edit"
+		rec.ChangeKinds = []string{"metadata"}
+		switch {
+		case p.CoverImage != nil:
+			c, err := cover.Normalize(p.CoverImage)
+			if err != nil {
+				return fmt.Errorf("the cover image cannot be read: %w", err)
+			}
+			newCover = c
+			rec.CreatedBy = "cover_edit"
+			if p.Title == nil && p.Authors == nil && p.SeriesName == nil && p.Description == nil && p.Tags == nil && p.Language == nil {
+				rec.ChangeKinds = []string{"cover"}
+			} else {
+				rec.ChangeKinds = []string{"metadata", "cover"}
+			}
+		case rec.Cover != nil && rec.Cover.Generated && (p.Title != nil || p.Authors != nil):
+			c, err := cover.Generate(m.Title, strings.Join(m.AuthorNames(), ", "))
+			if err == nil {
+				newCover = c
+				rec.ChangeKinds = []string{"metadata", "cover"}
+			}
+		}
+		if newCover != nil {
+			rec.Cover = &model.Cover{ImageID: CoverImageID(bookID, newCover.SHA256), SHA256: newCover.SHA256,
+				Width: newCover.Width, Height: newCover.Height, Generated: newCover.Generated}
+		}
+		rec.MetadataRev++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if rec.MetadataSHA256 == b.Rec.MetadataSHA256 && coverSHA(rec.Cover) == coverSHA(b.Rec.Cover) {
+		return b.Rec, nil
+	}
+	if newCover != nil {
+		if _, err := l.S.Blobs.Put(newCover.JPEG); err != nil {
+			return nil, err
+		}
+	}
+	if err := l.commitDerived(rec, b.CurrentRev); err != nil {
+		return nil, err
+	}
+	l.Event("", bookID, "metadata_edit", "rev %d (%s)", rec.Rev, strings.Join(rec.ChangeKinds, ", "))
+	l.Changed()
+	return rec, nil
+}
+
+// Rollback republishes an old revision's artifact and metadata as a new
+// revision ("Restore this version"). Revision numbers never go backwards.
+func (l *Library) Rollback(bookID string, toRev int) (*model.RevisionRecord, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if b.Status != "active" {
+		return nil, fmt.Errorf("the book is not in the library")
+	}
+	if toRev >= b.CurrentRev || toRev < 1 {
+		return nil, fmt.Errorf("choose an earlier version (1-%d)", b.CurrentRev-1)
+	}
+	old, err := l.Revision(nil, bookID, toRev)
+	if err != nil {
+		return nil, err
+	}
+	if !l.S.Blobs.Has(old.Artifact.SHA256) {
+		return nil, fmt.Errorf("the file of version %d is no longer stored", toRev)
+	}
+	rec, err := l.derive(b, func(rec *model.RevisionRecord) error {
+		rec.CreatedBy = "rollback"
+		rec.ChangeKinds = []string{"rollback"}
+		r := toRev
+		rec.RollbackOfRev = &r
+		rec.Source = old.Source
+		rec.Metadata = old.Metadata
+		rec.Artifact = old.Artifact
+		rec.Cover = old.Cover
+		rec.ContentFingerprint = old.ContentFingerprint
+		rec.Validation = old.Validation
+		rec.Pipeline = old.Pipeline
+		rec.Pipeline.Steps = []model.Step{{Step: "publish", Status: "ok"}}
+		rec.ContentRev = b.Rec.ContentRev + 1
+		rec.MetadataRev = b.Rec.MetadataRev
+		if old.MetadataSHA256 != b.Rec.MetadataSHA256 || coverSHA(old.Cover) != coverSHA(b.Rec.Cover) {
+			rec.MetadataRev++
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := l.commitDerived(rec, toRev); err != nil {
+		return nil, err
+	}
+	l.Event("", bookID, "rollback", "rev %d restores rev %d", rec.Rev, toRev)
+	l.Changed()
+	return rec, nil
+}
+
+// SetRenderer switches a book between KEPUB ("auto") and EPUB ("epub") and
+// rebuilds it from its source.
+func (l *Library) SetRenderer(bookID, pref string) (*IngestResult, error) {
+	if pref != "auto" && pref != "epub" {
+		return nil, fmt.Errorf("unknown renderer %q", pref)
+	}
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := l.S.DB.Exec(`UPDATE books SET renderer_pref = ? WHERE book_id = ?`, pref, bookID); err != nil {
+		return nil, err
+	}
+	data, err := l.S.Blobs.Get(b.Rec.Source.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("the original file is no longer stored: %w", err)
+	}
+	enc := ""
+	if b.Rec.Source.FormatDetails.TxtEncoding != "" {
+		enc = b.Rec.Source.FormatDetails.TxtEncoding
+	}
+	res, err := l.Ingest(IngestRequest{Data: data, Filename: b.Rec.Source.OriginalFilename, CreatedBy: "renderer_switch", UpdateOf: bookID, TxtEncoding: enc})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// Delivery decisions for a held update.
+const (
+	DecisionUpdateNow    = "update_now"
+	DecisionWhenFinished = "when_finished"
+	DecisionHold         = "hold"
+	DecisionRelease      = "release"
+	DecisionPushMetadata = "push_metadata"
+)
+
+// Decide records the user's choice about delivering a book's current revision.
+func (l *Library) Decide(bookID, decision string) error {
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return err
+	}
+	var q string
+	var args []any
+	switch decision {
+	case DecisionUpdateNow:
+		q, args = `UPDATE books SET force_rev = ?, user_hold = NULL WHERE book_id = ?`, []any{b.CurrentRev, bookID}
+	case DecisionWhenFinished:
+		q, args = `UPDATE books SET user_hold = 'until_finished', force_rev = NULL WHERE book_id = ?`, []any{bookID}
+	case DecisionHold:
+		q, args = `UPDATE books SET user_hold = 'manual', force_rev = NULL WHERE book_id = ?`, []any{bookID}
+	case DecisionRelease:
+		q, args = `UPDATE books SET user_hold = NULL WHERE book_id = ?`, []any{bookID}
+	case DecisionPushMetadata:
+		q, args = `UPDATE books SET metadata_push = 1 WHERE book_id = ?`, []any{bookID}
+	default:
+		return fmt.Errorf("unknown decision %q", decision)
+	}
+	if _, err := l.S.DB.Exec(q, args...); err != nil {
+		return err
+	}
+	l.Event("", bookID, "decision", "%s", decision)
+	l.Changed()
+	return nil
+}
+
+// SetPushPolicy sets a book's update policy.
+func (l *Library) SetPushPolicy(bookID, policy string) error {
+	switch policy {
+	case model.PushImmediate, model.PushDeferIfReading, model.PushDeferUntilFinished, model.PushManual:
+	default:
+		return fmt.Errorf("unknown policy %q", policy)
+	}
+	r, err := l.S.DB.Exec(`UPDATE books SET push_policy = ? WHERE book_id = ?`, policy, bookID)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	l.Changed()
+	return nil
+}
+
+// Trash moves a book to the Trash for 30 days (plan section 5.10). If the
+// book is being read on a device, confirm must be true (CR7).
+func (l *Library) Trash(bookID string, confirm bool) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return err
+	}
+	if b.Status != "active" {
+		return nil
+	}
+	if !confirm && l.beingRead(bookID) {
+		return ErrNeedsConfirm
+	}
+	now := l.now()
+	until := now.AddDate(0, 0, TrashDays)
+	err = l.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE books SET status = 'trashed', trashed_at = ?, restorable_until = ?, updated_at = ? WHERE book_id = ?`,
+			model.FormatTime(now), model.FormatTime(until), model.FormatTime(now), bookID); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`INSERT INTO changes(book_id, rev, kind, created_at) VALUES (?, ?, 'tombstone', ?)`, bookID, b.CurrentRev, model.FormatTime(now))
+		if err != nil {
+			return err
+		}
+		seq, _ := res.LastInsertId()
+		_, err = tx.Exec(`INSERT INTO tombstones(book_id, change_seq, deleted_at, reason, last_rev, restorable_until)
+			VALUES (?, ?, ?, 'deleted_on_laptop', ?, ?) ON CONFLICT(book_id) DO UPDATE SET change_seq = excluded.change_seq,
+			deleted_at = excluded.deleted_at, reason = excluded.reason, last_rev = excluded.last_rev, restorable_until = excluded.restorable_until`,
+			bookID, seq, model.FormatTime(now), b.CurrentRev, model.FormatTime(until))
+		return err
+	})
+	if err == nil {
+		l.Event("", bookID, "trashed", "%s", b.Rec.Metadata.Title)
+		l.Changed()
+	}
+	return err
+}
+
+// Restore brings a book back from the Trash.
+func (l *Library) Restore(bookID string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, err := l.Book(nil, bookID)
+	if err != nil {
+		return err
+	}
+	if b.Status != "trashed" {
+		return nil
+	}
+	if b.Restorable != "" {
+		if t, err := model.ParseTime(b.Restorable); err == nil && l.now().After(t) {
+			return ErrExpired
+		}
+	}
+	now := model.FormatTime(l.now())
+	err = l.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`UPDATE books SET status = 'active', trashed_at = NULL, restorable_until = NULL, updated_at = ? WHERE book_id = ?`, now, bookID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM tombstones WHERE book_id = ?`, bookID); err != nil {
+			return err
+		}
+		// Devices that removed the book because it was deleted get it again.
+		if _, err := tx.Exec(`UPDATE device_books SET excluded = 0 WHERE book_id = ? AND state = 'removed'`, bookID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO changes(book_id, rev, kind, created_at) VALUES (?, ?, 'upsert', ?)`, bookID, b.CurrentRev, now)
+		return err
+	})
+	if err == nil {
+		l.Event("", bookID, "restored", "%s", b.Rec.Metadata.Title)
+		l.Changed()
+	}
+	return err
+}
+
+// RemoveFromDevice keeps a book in the library but takes it off a device.
+func (l *Library) RemoveFromDevice(bookID, deviceID string) error {
+	_, err := l.S.DB.Exec(`INSERT INTO device_books(device_id, book_id, state, excluded) VALUES (?, ?, 'removed', 1)
+		ON CONFLICT(device_id, book_id) DO UPDATE SET excluded = 1`, deviceID, bookID)
+	if err == nil {
+		l.Event(deviceID, bookID, "remove_from_device", "requested")
+		l.Changed()
+	}
+	return err
+}
+
+// SendAgain re-delivers a book the user removed on the device or excluded.
+func (l *Library) SendAgain(bookID, deviceID string) error {
+	_, err := l.S.DB.Exec(`UPDATE device_books SET excluded = 0, state = CASE WHEN state = 'removed_on_kobo' THEN 'removed' ELSE state END
+		WHERE device_id = ? AND book_id = ?`, deviceID, bookID)
+	if err == nil {
+		l.Event(deviceID, bookID, "send_again", "requested")
+		l.Changed()
+	}
+	return err
+}
+
+// beingRead reports whether any device is reading the book (CR7).
+func (l *Library) beingRead(bookID string) bool {
+	var status, at string
+	rows, err := l.S.DB.Query(`SELECT status, received_at FROM reading_states WHERE book_id = ?`, bookID)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if rows.Scan(&status, &at) == nil && l.isReading(status, at) {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *Library) isReading(status, receivedAt string) bool {
+	if status != "Reading" {
+		return false
+	}
+	t, err := model.ParseTime(receivedAt)
+	if err != nil {
+		return false
+	}
+	return l.now().Sub(t).Hours() < ReadingHoldDays*24
+}

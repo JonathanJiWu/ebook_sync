@@ -1,0 +1,130 @@
+package store
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+// Blobs is an immutable content-addressed store: blobs/sha256/ab/cd/<hash>.
+type Blobs struct {
+	dir string
+}
+
+var shaRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// OpenBlobs opens (creating if needed) a blob store rooted at dir.
+func OpenBlobs(dir string) (*Blobs, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "sha256"), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
+		return nil, err
+	}
+	return &Blobs{dir: dir}, nil
+}
+
+// Path returns the on-disk path of a blob (which may not exist).
+func (b *Blobs) Path(sum string) string {
+	if !shaRE.MatchString(sum) {
+		return filepath.Join(b.dir, "invalid")
+	}
+	return filepath.Join(b.dir, "sha256", sum[0:2], sum[2:4], sum)
+}
+
+// SHA256Hex returns the lower-case hex SHA-256 of data.
+func SHA256Hex(data []byte) string {
+	s := sha256.Sum256(data)
+	return hex.EncodeToString(s[:])
+}
+
+// Put stores data and returns its SHA-256. Writing is atomic: temp file, fsync, rename.
+func (b *Blobs) Put(data []byte) (string, error) {
+	sum := SHA256Hex(data)
+	dst := b.Path(sum)
+	if fi, err := os.Stat(dst); err == nil && fi.Size() == int64(len(data)) {
+		return sum, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(filepath.Join(b.dir, "tmp"), "put-*")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return "", err
+	}
+	return sum, nil
+}
+
+// Get reads a whole blob and verifies its hash.
+func (b *Blobs) Get(sum string) ([]byte, error) {
+	data, err := os.ReadFile(b.Path(sum))
+	if err != nil {
+		return nil, err
+	}
+	if SHA256Hex(data) != sum {
+		return nil, fmt.Errorf("blob %s failed its hash check", sum)
+	}
+	return data, nil
+}
+
+// Open opens a blob for streaming. Callers that serve it must verify the hash.
+func (b *Blobs) Open(sum string) (*os.File, error) { return os.Open(b.Path(sum)) }
+
+// Has reports whether a blob exists.
+func (b *Blobs) Has(sum string) bool {
+	_, err := os.Stat(b.Path(sum))
+	return err == nil
+}
+
+// Verify re-hashes a blob on disk.
+func (b *Blobs) Verify(sum string) error {
+	f, err := b.Open(sum)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != sum {
+		return fmt.Errorf("blob %s failed its hash check", sum)
+	}
+	return nil
+}
+
+// Remove deletes a blob (garbage collection).
+func (b *Blobs) Remove(sum string) error { return os.Remove(b.Path(sum)) }
+
+// Walk calls fn for every stored blob hash.
+func (b *Blobs) Walk(fn func(sum string, fi os.FileInfo)) error {
+	return filepath.Walk(filepath.Join(b.dir, "sha256"), func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() {
+			return nil
+		}
+		if shaRE.MatchString(fi.Name()) {
+			fn(fi.Name(), fi)
+		}
+		return nil
+	})
+}
