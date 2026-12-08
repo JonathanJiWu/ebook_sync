@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ebook-sync.invalid/schemas/library-manifest.schema.json",
+  "title": "ebook_sync library manifest (v1)",
+  "description": "Desired state of the hub library for ONE device at hub sequence number manifest_seq. kind=full lists every book that should be on the device; kind=delta lists entries whose change_seq is in (since_seq, manifest_seq], tombstones included. The Kobo gateway derives Kobo sync envelopes from it; Phase 3 advanced clients read it from GET /api/v1/manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "library_id", "device_id", "kind", "since_seq", "manifest_seq",
+    "tombstone_horizon_seq", "generated_at", "entries", "has_more", "next_cursor"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "library_id": {"$ref": "common.schema.json#/$defs/uuid"},
+    "device_id": {"$ref": "common.schema.json#/$defs/uuid"},
+    "kind": {"enum": ["full", "delta"]},
+    "since_seq": {
+      "description": "Exclusive lower bound of the change_seq range covered. Always 0 for kind=full.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "manifest_seq": {
+      "description": "Highest change_seq reflected. Hub-issued, strictly increasing, clock-independent.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "tombstone_horizon_seq": {
+      "description": "Tombstones with change_seq <= this value have been compacted. A client whose since_seq is below it must request kind=full.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "generated_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "entries": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {"oneOf": [{"$ref": "#/$defs/book"}, {"$ref": "#/$defs/tombstone"}]}
+    },
+    "has_more": {"type": "boolean"},
+    "next_cursor": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{16,512}$"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "full"}}},
+      "then": {"properties": {"since_seq": {"const": 0}}}
+    },
+    {
+      "if": {"properties": {"has_more": {"const": true}}},
+      "then": {"properties": {"next_cursor": {"type": "string"}}},
+      "else": {"properties": {"next_cursor": {"type": "null"}}}
+    }
+  ],
+  "$defs": {
+    "book": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entry", "book_id", "change_seq", "rev", "content_rev", "metadata_rev", "metadata",
+        "metadata_sha256", "artifact", "download_path", "sideload_path", "cover", "delivery"
+      ],
+      "properties": {
+        "entry": {"const": "book"},
+        "book_id": {"$ref": "common.schema.json#/$defs/uuid"},
+        "change_seq": {"type": "integer", "minimum": 1},
+        "rev": {"type": "integer", "minimum": 1},
+        "content_rev": {"type": "integer", "minimum": 1},
+        "metadata_rev": {"type": "integer", "minimum": 1},
+        "metadata": {"$ref": "common.schema.json#/$defs/metadata"},
+        "metadata_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+        "artifact": {"$ref": "common.schema.json#/$defs/artifact"},
+        "download_path": {
+          "description": "Relative to the device's endpoint base (/kobo/<token>). Immutable per (book_id, content_rev); the file name is the first 16 hex chars of artifact.sha256.",
+          "type": "string",
+          "pattern": "^/dl/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*/[0-9a-f]{16}\\.(kepub\\.epub|epub)$"
+        },
+        "sideload_path": {
+          "description": "Phase 3 advanced paths only: device path under /mnt/onboard, frozen at first delivery and never renamed (path = Nickel ContentID). null for Kobo-sync delivery.",
+          "type": ["string", "null"],
+          "pattern": "^ebook_sync/[0-9a-f]{8}-[a-z0-9-]{1,80}\\.(kepub\\.epub|epub)$"
+        },
+        "cover": {"$ref": "common.schema.json#/$defs/cover"},
+        "delivery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["policy", "hold_reason", "update_mode", "device_content_rev", "anchor_risk"],
+          "properties": {
+            "policy": {
+              "enum": ["deliver", "hold_new_book_cap", "hold_reading", "hold_user", "hold_unsafe"]
+            },
+            "hold_reason": {"type": ["string", "null"], "maxLength": 256},
+            "update_mode": {
+              "description": "none = device has (or will first receive) this content_rev; manual_redownload = MVP update (device drops its copy, user taps the book); auto_redownload = Phase 2 two-phase entitlement flip.",
+              "enum": ["none", "manual_redownload", "auto_redownload"]
+            },
+            "device_content_rev": {
+              "description": "content_rev the device is known to hold; null if never delivered.",
+              "type": ["integer", "null"],
+              "minimum": 1
+            },
+            "anchor_risk": {"enum": ["none", "low", "high", "unknown"]}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"policy": {"const": "deliver"}}},
+              "then": {"properties": {"hold_reason": {"type": "null"}}},
+              "else": {"properties": {"hold_reason": {"type": "string"}}}
+            }
+          ]
+        }
+      }
+    },
+    "tombstone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entry", "book_id", "change_seq", "deleted_at", "reason", "last_rev", "restorable_until",
+        "merged_into"
+      ],
+      "properties": {
+        "entry": {"const": "tombstone"},
+        "book_id": {"$ref": "common.schema.json#/$defs/uuid"},
+        "change_seq": {"type": "integer", "minimum": 1},
+        "deleted_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+        "reason": {
+          "enum": [
+            "deleted_on_laptop", "removed_from_device_only", "removed_on_device",
+            "merged_duplicate", "withdrawn_unsafe"
+          ]
+        },
+        "last_rev": {"type": "integer", "minimum": 1},
+        "restorable_until": {
+          "oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/timestamp"}]
+        },
+        "merged_into": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/uuid"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"reason": {"const": "merged_duplicate"}}},
+          "then": {"properties": {"merged_into": {"$ref": "common.schema.json#/$defs/uuid"}}},
+          "else": {"properties": {"merged_into": {"type": "null"}}}
+        }
+      ]
+    }
+  }
+}

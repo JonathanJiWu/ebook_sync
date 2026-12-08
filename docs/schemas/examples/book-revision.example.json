@@ -1,0 +1,157 @@
+{
+  "schema_version": "1.0",
+  "book_id": "3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17",
+  "rev": 4,
+  "revision_id": "3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17@4",
+  "parent_rev": 3,
+  "content_rev": 3,
+  "metadata_rev": 2,
+  "created_at": "2026-12-08T17:42:09Z",
+  "created_by": "watch_folder",
+  "change_kinds": ["content"],
+  "rollback_of_rev": null,
+  "idempotency_key": "d6b88c199935f508304339662689aab16380c20ba49a0c3a91dc7803994e3181",
+  "source": {
+    "sha256": "f0aa6026098e72b7e397dc4f32325b6cb876e563410a667208ba8760315bbf0b",
+    "size": 1203344,
+    "original_filename": "The Lantern Road - Imani Okafor.epub",
+    "origin_path_hint": "~/Books/Kobo/Serials/The Lantern Road - Imani Okafor.epub",
+    "detected_format": "epub",
+    "format_details": {"epub_version": "3.0", "fixed_layout": false},
+    "embedded_identifiers": [
+      {"scheme": "epub_unique_id", "value": "urn:uuid:6f1e2d3c-4b5a-4968-8776-655443322110"}
+    ],
+    "drm": "none"
+  },
+  "metadata": {
+    "title": "The Lantern Road",
+    "sort_title": "Lantern Road, The",
+    "authors": [{"name": "Imani Okafor", "file_as": "Okafor, Imani", "role": "author"}],
+    "series": {"name": "Lanterns", "index": 2},
+    "language": "en",
+    "publisher": null,
+    "published": "2026",
+    "description_html": "<p>Book two of the <i>Lanterns</i> serial. New chapters every Friday.</p>",
+    "tags": ["serial", "fantasy"],
+    "identifiers": {"epub_unique_id": "urn:uuid:6f1e2d3c-4b5a-4968-8776-655443322110"}
+  },
+  "metadata_sha256": "450c27a11f8bde96e05e2a730a051ddbd4832f039bf4ce314349b19ddb6b080b",
+  "artifact": {
+    "format": "kepub",
+    "renderer": "kepub_webkit",
+    "sha256": "54aae788b76b64a28331f2e867b929186b29627405726fae2cd548be3edb599c",
+    "size": 1288412
+  },
+  "artifact_rebuilt": true,
+  "cover": {
+    "image_id": "ebs-3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17-687e6638",
+    "sha256": "687e6638de65068a85e68037357502d53b7e27500e15a617c6c003b3980b21ba",
+    "width": 1264,
+    "height": 1680,
+    "generated": false
+  },
+  "content_fingerprint": {
+    "algorithm": "ebsync-text-v1",
+    "overall_sha256": "bdb990b4e3d86433a96420eda1ac3fbd082f93dfee4e2fdf76c796b210e4ee73",
+    "spine": [
+      {
+        "href": "Text/ch001.xhtml",
+        "text_sha256": "b80d375301f0ab6e48a7667ba9fdf468d556f9c2fe060b57d5aae1c61a0a61ce",
+        "chars": 18233,
+        "paragraphs": 96,
+        "paragraph_hashes_blob": "7fdc231916f8eaa90533343cde99689b1b4f77ba6a20f1a037d174daee154633"
+      },
+      {
+        "href": "Text/ch021.xhtml",
+        "text_sha256": "19342c55cf5547115d70f8b6d7ca47e54d4bf623aba0730a023808c9ee79a39e",
+        "chars": 20410,
+        "paragraphs": 104,
+        "paragraph_hashes_blob": "40e518963972c186baa69f2b25aaf9bd008e2902f0e3ef553cb36b6efae86390"
+      },
+      {
+        "href": "Text/ch022.xhtml",
+        "text_sha256": "030fbdbd80cb87257af236ac9f24f77e27ff00c466444e94b08204b70b68b35d",
+        "chars": 19876,
+        "paragraphs": 101,
+        "paragraph_hashes_blob": "0d56225ba9721ba7c49eaec0a1265b91be4cdc5b64b24af0c6e74c634397f403"
+      },
+      {
+        "href": "Text/ch023.xhtml",
+        "text_sha256": "533760bac4c68a52e83b1f690914c145fd530a3b5226f38167add7471db25f38",
+        "chars": 21002,
+        "paragraphs": 110,
+        "paragraph_hashes_blob": "8c309824365f66d4ab1cc9ce7bac290a7381d00b3651dc67ed5e23b6dbbced4e"
+      },
+      {
+        "href": "Text/ch024.xhtml",
+        "text_sha256": "770a7b41d7cf1bc393786318f317b7180c92295dbaa3a34069fbd6fb708357cf",
+        "chars": 17654,
+        "paragraphs": 92,
+        "paragraph_hashes_blob": "c7c842be0d1bbd3aaaeaca250f6f43f21ecceb88a8b76d3772ed2095909fceee"
+      }
+    ]
+  },
+  "diff_from_parent": {
+    "compared_to_content_rev": 2,
+    "text_change_ratio": 0.071,
+    "renderer_changed": false,
+    "anchor_risk": "low",
+    "spine_changes": [
+      {
+        "href": "Text/ch022.xhtml",
+        "change": "text_changed",
+        "previous_href": "Text/ch022.xhtml",
+        "first_changed_paragraph": 37
+      },
+      {
+        "href": "Text/ch023.xhtml",
+        "change": "added",
+        "previous_href": null,
+        "first_changed_paragraph": null
+      },
+      {
+        "href": "Text/ch024.xhtml",
+        "change": "added",
+        "previous_href": null,
+        "first_changed_paragraph": null
+      }
+    ]
+  },
+  "pipeline": {
+    "version": "1.0.0",
+    "span_algo": "kepubify/4.0.4",
+    "steps": [
+      {"step": "sniff", "status": "ok", "duration_ms": 3},
+      {"step": "safety_gate", "status": "ok", "duration_ms": 41},
+      {"step": "drm_check", "status": "ok", "duration_ms": 2},
+      {"step": "epub_normalize", "status": "warned", "duration_ms": 188},
+      {"step": "metadata_normalize", "status": "ok", "duration_ms": 6},
+      {"step": "cover_normalize", "status": "ok", "duration_ms": 95},
+      {"step": "kepubify", "status": "ok", "duration_ms": 412, "tool_version": "4.0.4"},
+      {"step": "lint", "status": "ok", "duration_ms": 77},
+      {"step": "package", "status": "ok", "duration_ms": 58},
+      {"step": "publish", "status": "ok", "duration_ms": 12}
+    ]
+  },
+  "validation": {
+    "status": "pass_with_warnings",
+    "findings": [
+      {
+        "code": "CSS-014",
+        "severity": "warn",
+        "message": "Removed remote @font-face source (network fetches are not allowed in device artifacts).",
+        "path": "Styles/style.css"
+      }
+    ],
+    "measured": {
+      "max_xhtml_bytes": 61234,
+      "max_dom_nodes": 2210,
+      "max_dom_depth": 9,
+      "max_image_pixels": 2123520,
+      "total_uncompressed_bytes": 3482113
+    }
+  },
+  "push_policy": "defer_if_reading",
+  "state": "published",
+  "state_changed_at": "2026-12-08T17:42:11Z"
+}

@@ -1,0 +1,315 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ebook-sync.invalid/schemas/book-revision.schema.json",
+  "title": "ebook_sync book revision record (v1)",
+  "description": "Immutable record of one revision of one book. Written by the pipeline with state=building; becomes visible to devices only when it turns 'published' in the same SQLite transaction that advances books.current_rev. Afterwards only state and state_changed_at may change.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "book_id", "rev", "revision_id", "parent_rev", "content_rev", "metadata_rev",
+    "created_at", "created_by", "change_kinds", "rollback_of_rev", "idempotency_key", "source",
+    "metadata", "metadata_sha256", "artifact", "artifact_rebuilt", "cover", "content_fingerprint",
+    "diff_from_parent", "pipeline", "validation", "push_policy", "state", "state_changed_at"
+  ],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "book_id": {"$ref": "common.schema.json#/$defs/uuid"},
+    "rev": {
+      "description": "Per-book revision number; +1 for every published change of any kind; never reused or decremented.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "revision_id": {
+      "description": "<book_id>@<rev>. Internal only: this is NOT the Kobo RevisionId, which always equals book_id.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@[1-9][0-9]*$"
+    },
+    "parent_rev": {"type": ["integer", "null"], "minimum": 1},
+    "content_rev": {
+      "description": "Increments only when the device artifact bytes change.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "metadata_rev": {
+      "description": "Increments only when metadata_sha256 or the cover changes.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "created_at": {"$ref": "common.schema.json#/$defs/timestamp"},
+    "created_by": {
+      "enum": [
+        "drop", "watch_folder", "metadata_edit", "cover_edit", "rollback", "renderer_switch",
+        "pipeline_fix"
+      ]
+    },
+    "change_kinds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": ["initial", "content", "metadata", "cover", "renderer", "pipeline", "rollback"]
+      }
+    },
+    "rollback_of_rev": {"type": ["integer", "null"], "minimum": 1},
+    "idempotency_key": {
+      "description": "SHA-256 over (book_id, source.sha256, metadata_sha256, pipeline.version, artifact.format). Re-processing identical input yields the same key and no new revision.",
+      "$ref": "common.schema.json#/$defs/sha256"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256", "size", "original_filename", "origin_path_hint", "detected_format",
+        "format_details", "embedded_identifiers", "drm"
+      ],
+      "properties": {
+        "sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+        "size": {"type": "integer", "minimum": 1, "maximum": 314572800},
+        "original_filename": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "origin_path_hint": {
+          "description": "Last known location in the watched Kobo folder. A matching hint, never identity.",
+          "type": ["string", "null"],
+          "maxLength": 4096
+        },
+        "detected_format": {
+          "description": "From magic bytes, not the file extension.",
+          "enum": ["epub", "mobi", "txt"]
+        },
+        "format_details": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "epub_version": {"enum": ["2.0", "3.0", "3.1", "3.2", "3.3"]},
+            "fixed_layout": {"type": "boolean"},
+            "mobi_variant": {"enum": ["mobi6", "kf8", "hybrid"]},
+            "txt_encoding": {"type": "string", "minLength": 1, "maxLength": 32},
+            "txt_encoding_confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            "txt_encoding_user_confirmed": {"type": "boolean"},
+            "txt_chapter_strategy": {"enum": ["headings", "separators", "fixed_size"]},
+            "txt_reflowed": {"type": "boolean"}
+          }
+        },
+        "embedded_identifiers": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["scheme", "value"],
+            "properties": {
+              "scheme": {
+                "enum": [
+                  "epub_unique_id", "isbn", "calibre_uuid", "mobi_asin", "ebsync_book_id", "other"
+                ]
+              },
+              "value": {"type": "string", "minLength": 1, "maxLength": 512}
+            }
+          }
+        },
+        "drm": {
+          "description": "Only DRM-free sources ever produce a revision; rejected files are logged as intake events, not revisions.",
+          "enum": ["none", "font_obfuscation_only"]
+        }
+      }
+    },
+    "metadata": {"$ref": "common.schema.json#/$defs/metadata"},
+    "metadata_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+    "artifact": {"$ref": "common.schema.json#/$defs/artifact"},
+    "artifact_rebuilt": {
+      "description": "false for metadata-/cover-only revisions, which reuse the parent artifact bytes so the device copy stays valid.",
+      "type": "boolean"
+    },
+    "cover": {"$ref": "common.schema.json#/$defs/cover"},
+    "content_fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "overall_sha256", "spine"],
+      "properties": {
+        "algorithm": {"const": "ebsync-text-v1"},
+        "overall_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+        "spine": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 5000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["href", "text_sha256", "chars", "paragraphs", "paragraph_hashes_blob"],
+            "properties": {
+              "href": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "text_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+              "chars": {"type": "integer", "minimum": 0},
+              "paragraphs": {"type": "integer", "minimum": 0},
+              "paragraph_hashes_blob": {
+                "description": "CAS blob holding the ordered per-paragraph hash list used for anchor-safety analysis.",
+                "$ref": "common.schema.json#/$defs/sha256"
+              }
+            }
+          }
+        }
+      }
+    },
+    "diff_from_parent": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "compared_to_content_rev", "text_change_ratio", "renderer_changed", "anchor_risk",
+            "spine_changes"
+          ],
+          "properties": {
+            "compared_to_content_rev": {"type": "integer", "minimum": 1},
+            "text_change_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+            "renderer_changed": {"type": "boolean"},
+            "anchor_risk": {"enum": ["none", "low", "high"]},
+            "spine_changes": {
+              "description": "May list only changed items; items absent from the list are unchanged.",
+              "type": "array",
+              "maxItems": 5000,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["href", "change", "previous_href", "first_changed_paragraph"],
+                "properties": {
+                  "href": {"type": "string", "minLength": 1, "maxLength": 1024},
+                  "change": {
+                    "enum": [
+                      "unchanged", "markup_only", "text_changed", "added", "removed", "path_pinned"
+                    ]
+                  },
+                  "previous_href": {"type": ["string", "null"], "maxLength": 1024},
+                  "first_changed_paragraph": {
+                    "description": "0-based index of the first paragraph whose text differs. koboSpans before it are byte-identical to the compared revision. null for unchanged, markup_only, added and removed items.",
+                    "type": ["integer", "null"],
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "span_algo", "steps"],
+      "properties": {
+        "version": {"$ref": "common.schema.json#/$defs/semver"},
+        "span_algo": {
+          "description": "koboSpan numbering implementation. Updates reuse the span_algo of the revision the device holds (sticky pipeline).",
+          "type": "string",
+          "pattern": "^kepubify/[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["step", "status", "duration_ms"],
+            "properties": {
+              "step": {
+                "enum": [
+                  "sniff", "safety_gate", "drm_check", "epub_normalize", "mobi_extract",
+                  "txt_structure", "metadata_normalize", "cover_normalize", "kepubify", "lint",
+                  "package", "publish"
+                ]
+              },
+              "status": {"enum": ["ok", "warned", "skipped", "failed"]},
+              "duration_ms": {"type": "integer", "minimum": 0},
+              "tool_version": {"type": "string", "maxLength": 64}
+            }
+          }
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "findings", "measured"],
+      "properties": {
+        "status": {"enum": ["pass", "pass_with_warnings", "fail"]},
+        "findings": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "severity", "message", "path"],
+            "properties": {
+              "code": {"type": "string", "pattern": "^[A-Z]{3,5}-[0-9]{3}$"},
+              "severity": {"enum": ["info", "warn", "error"]},
+              "message": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "path": {"type": ["string", "null"], "maxLength": 1024}
+            }
+          }
+        },
+        "measured": {
+          "description": "Measured complexity of the artifact; limits are enforced by the lint step (see plan section 4.3), not by this schema.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_xhtml_bytes", "max_dom_nodes", "max_dom_depth", "max_image_pixels",
+            "total_uncompressed_bytes"
+          ],
+          "properties": {
+            "max_xhtml_bytes": {"type": "integer", "minimum": 0},
+            "max_dom_nodes": {"type": "integer", "minimum": 0},
+            "max_dom_depth": {"type": "integer", "minimum": 0},
+            "max_image_pixels": {"type": "integer", "minimum": 0},
+            "total_uncompressed_bytes": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "push_policy": {"enum": ["immediate", "defer_if_reading", "defer_until_finished", "manual"]},
+    "state": {
+      "enum": ["building", "published", "superseded", "withdrawn", "failed", "gc_eligible"]
+    },
+    "state_changed_at": {"$ref": "common.schema.json#/$defs/timestamp"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"rev": {"const": 1}}},
+      "then": {
+        "properties": {
+          "parent_rev": {"type": "null"},
+          "diff_from_parent": {"type": "null"},
+          "artifact_rebuilt": {"const": true},
+          "change_kinds": {"contains": {"const": "initial"}}
+        }
+      },
+      "else": {
+        "properties": {
+          "parent_rev": {"type": "integer"},
+          "change_kinds": {"not": {"contains": {"const": "initial"}}}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"change_kinds": {"contains": {"const": "rollback"}}}},
+      "then": {"properties": {"rollback_of_rev": {"type": "integer"}}},
+      "else": {"properties": {"rollback_of_rev": {"type": "null"}}}
+    },
+    {
+      "if": {"properties": {"artifact_rebuilt": {"const": false}}},
+      "then": {
+        "properties": {
+          "change_kinds": {"items": {"enum": ["metadata", "cover", "rollback"]}},
+          "diff_from_parent": {"type": "null"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"state": {"enum": ["published", "superseded"]}}},
+      "then": {
+        "properties": {
+          "validation": {"properties": {"status": {"enum": ["pass", "pass_with_warnings"]}}}
+        }
+      }
+    }
+  ]
+}

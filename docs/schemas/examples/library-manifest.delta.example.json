@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0",
+  "library_id": "0e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b",
+  "device_id": "7d8e9f0a-1b2c-4d3e-a4f5-6a7b8c9d0e1f",
+  "kind": "delta",
+  "since_seq": 1287,
+  "manifest_seq": 1291,
+  "tombstone_horizon_seq": 1102,
+  "generated_at": "2026-12-08T17:45:30Z",
+  "entries": [
+    {
+      "entry": "tombstone",
+      "book_id": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+      "change_seq": 1288,
+      "deleted_at": "2026-12-08T09:12:44Z",
+      "reason": "deleted_on_laptop",
+      "last_rev": 2,
+      "restorable_until": "2027-01-07T09:12:44Z",
+      "merged_into": null
+    },
+    {
+      "entry": "book",
+      "book_id": "3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17",
+      "change_seq": 1289,
+      "rev": 4,
+      "content_rev": 3,
+      "metadata_rev": 2,
+      "metadata": {
+        "title": "The Lantern Road",
+        "sort_title": "Lantern Road, The",
+        "authors": [{"name": "Imani Okafor", "file_as": "Okafor, Imani", "role": "author"}],
+        "series": {"name": "Lanterns", "index": 2},
+        "language": "en",
+        "publisher": null,
+        "published": "2026",
+        "description_html": "<p>Book two of the <i>Lanterns</i> serial. New chapters every Friday.</p>",
+        "tags": ["serial", "fantasy"],
+        "identifiers": {"epub_unique_id": "urn:uuid:6f1e2d3c-4b5a-4968-8776-655443322110"}
+      },
+      "metadata_sha256": "450c27a11f8bde96e05e2a730a051ddbd4832f039bf4ce314349b19ddb6b080b",
+      "artifact": {
+        "format": "kepub",
+        "renderer": "kepub_webkit",
+        "sha256": "54aae788b76b64a28331f2e867b929186b29627405726fae2cd548be3edb599c",
+        "size": 1288412
+      },
+      "download_path": "/dl/3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17/3/54aae788b76b64a2.kepub.epub",
+      "sideload_path": null,
+      "cover": {
+        "image_id": "ebs-3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17-687e6638",
+        "sha256": "687e6638de65068a85e68037357502d53b7e27500e15a617c6c003b3980b21ba",
+        "width": 1264,
+        "height": 1680,
+        "generated": false
+      },
+      "delivery": {
+        "policy": "deliver",
+        "hold_reason": null,
+        "update_mode": "manual_redownload",
+        "device_content_rev": 2,
+        "anchor_risk": "low"
+      }
+    },
+    {
+      "entry": "book",
+      "book_id": "8b2e6d40-1c3f-4a7e-b0d9-5e6f7a8b9c0d",
+      "change_seq": 1290,
+      "rev": 1,
+      "content_rev": 1,
+      "metadata_rev": 1,
+      "metadata": {
+        "title": "A Field Guide to Small Rivers",
+        "sort_title": "Field Guide to Small Rivers, A",
+        "authors": [{"name": "Tomas Lindqvist", "file_as": "Lindqvist, Tomas", "role": "author"}],
+        "series": null,
+        "language": "en",
+        "publisher": null,
+        "published": null,
+        "description_html": null,
+        "tags": [],
+        "identifiers": {}
+      },
+      "metadata_sha256": "9a58dc6b9ae1eea6aeffae3873c4374d86cc75e5bf5043b701ef3173817e565f",
+      "artifact": {
+        "format": "kepub",
+        "renderer": "kepub_webkit",
+        "sha256": "27421dc4947ade0b6f168d2f46a0ff0309acf55092be3a6eb77907230302475f",
+        "size": 412906
+      },
+      "download_path": "/dl/8b2e6d40-1c3f-4a7e-b0d9-5e6f7a8b9c0d/1/27421dc4947ade0b.kepub.epub",
+      "sideload_path": null,
+      "cover": {
+        "image_id": "ebs-8b2e6d40-1c3f-4a7e-b0d9-5e6f7a8b9c0d-120fae32",
+        "sha256": "120fae32c4f36eef93a257138d3dfa3d28b2aa90cf2692bbc7ac7e8de02d3bdf",
+        "width": 1264,
+        "height": 1680,
+        "generated": true
+      },
+      "delivery": {
+        "policy": "hold_new_book_cap",
+        "hold_reason": "New-book cap for this sync session reached; queued for the next Sync.",
+        "update_mode": "none",
+        "device_content_rev": null,
+        "anchor_risk": "none"
+      }
+    },
+    {
+      "entry": "tombstone",
+      "book_id": "5a6b7c8d-9e0f-4a1b-9c2d-3e4f5a6b7c8d",
+      "change_seq": 1291,
+      "deleted_at": "2026-12-08T17:44:02Z",
+      "reason": "merged_duplicate",
+      "last_rev": 1,
+      "restorable_until": null,
+      "merged_into": "3f0c9b1e-7d2a-4c55-9a51-2b8f6a0d4e17"
+    }
+  ],
+  "has_more": false,
+  "next_cursor": null
+}
