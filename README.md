@@ -217,7 +217,9 @@ release zip and runs it on Windows with `scripts/smoke-windows.ps1`.
 README and the license) and `dist/SHA256SUMS.txt`. It needs MinGW's `windres`, and the build is
 reproducible: the same commit, Go version and VERSION give the same zip. To publish a release,
 write its notes in `docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test,
-builds the zip, runs it on Windows, and then publishes the GitHub release.
+builds the zip, runs it on Windows, and then publishes the GitHub release with it. A release
+published by hand on github.com for a new tag `vVERSION` works too: CI adds the zip to it once
+the tests pass.
 
 | Plan acceptance test | Covered by | How far |
 |---|---|---|

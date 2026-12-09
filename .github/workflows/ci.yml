@@ -122,6 +122,8 @@ jobs:
     # On a version tag, once every job above has passed: a GitHub release
     # with the zip the smoke test ran and the notes in docs/releases/<tag>.md.
     # 0.x versions and versions like 1.0.0-rc.1 are marked as pre-releases.
+    # A release published by hand on github.com (which makes the tag) gets
+    # the zip, and the notes if it has none.
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [go, app, windows-zip, windows-smoke]
@@ -134,12 +136,20 @@ jobs:
         with:
           name: windows-zip
           path: dist
-      - name: Create the release
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.windows-zip.outputs.version }}
         run: |
-          flags=(--verify-tag --title "ebook_sync $VERSION" --notes-file "docs/releases/$GITHUB_REF_NAME.md")
-          case "$VERSION" in 0.* | *-*) flags+=(--prerelease) ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/SHA256SUMS.txt "${flags[@]}"
+          tag="$GITHUB_REF_NAME"
+          files=(dist/*.zip dist/SHA256SUMS.txt)
+          notes="docs/releases/$tag.md"
+          if body="$(gh release view "$tag" --json body --jq .body)"; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            if [ -z "${body//[[:space:]]/}" ]; then gh release edit "$tag" --notes-file "$notes"; fi
+          else
+            flags=(--verify-tag --title "ebook_sync $VERSION" --notes-file "$notes")
+            case "$VERSION" in 0.* | *-*) flags+=(--prerelease) ;; esac
+            gh release create "$tag" "${files[@]}" "${flags[@]}"
+          fi
