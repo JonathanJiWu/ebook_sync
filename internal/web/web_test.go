@@ -3,17 +3,21 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
+	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
+	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
@@ -91,6 +95,11 @@ func TestAccessChecks(t *testing.T) {
 		{"post without X-EBS", "POST", "/api/books", with(signedIn, "X-Filename", "a.epub"), 403},
 		{"cross-site post", "POST", "/api/books", with(posting, "Origin", "http://evil.example"), 403},
 		{"cross-port post", "POST", "/api/books", with(posting, "Origin", "http://127.0.0.1:9999"), 403},
+		{"cross-site settings", "POST", "/api/settings", with(posting, "Origin", "http://evil.example"), 403},
+		{"cross-site open", "POST", "/api/open", with(posting, "Origin", "http://evil.example"), 403},
+		{"cross-site pair", "POST", "/api/pair", with(posting, "Origin", "http://evil.example"), 403},
+		{"cross-site unpair", "POST", "/api/unpair", with(posting, "Origin", "http://evil.example"), 403},
+		{"volumes without cookie", "GET", "/api/volumes", nil, 401},
 		{"unknown action", "POST", "/api/books/x/explode", posting, 404},
 	} {
 		w := call(s, c.method, c.target, nil, c.hdr)
@@ -223,4 +232,220 @@ func TestUploadAndActions(t *testing.T) {
 	if w := call(s, "POST", "/api/books/nope/trash", nil, posting); w.Code != 404 {
 		t.Errorf("trash of an unknown book: %d", w.Code)
 	}
+}
+
+func postJSON(s http.Handler, target string, body any) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(body)
+	return call(s, "POST", target, b, posting)
+}
+
+// errorOf returns the "error" of a JSON error answer.
+func errorOf(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var e map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil {
+		t.Fatalf("not JSON: %s", w.Body)
+	}
+	msg, _ := e["error"].(string)
+	return msg
+}
+
+func TestSettingsEndpoint(t *testing.T) {
+	s := newServer(t)
+	folder := filepath.Join(t.TempDir(), "Kobo Books")
+	w := postJSON(s, "/api/settings", hub.Settings{KoboFolder: folder, NewBookCap: 7})
+	var got hub.Settings
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.KoboFolder != folder || got.NewBookCap != 7 {
+		t.Fatalf("settings: %d %s", w.Code, w.Body)
+	}
+	if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
+		t.Errorf("the new Kobo folder was not made: %v", err)
+	}
+	if cfg, err := hub.LoadConfig(s.H.Dir); err != nil || cfg.KoboFolder != folder || cfg.NewBookCap != 7 {
+		t.Errorf("config.json after the change: %+v %v", cfg, err)
+	}
+
+	for name, body := range map[string][]byte{
+		"cap of 0":        mustJSON(hub.Settings{KoboFolder: folder, NewBookCap: 0}),
+		"cap too high":    mustJSON(hub.Settings{KoboFolder: folder, NewBookCap: hub.MaxNewBookCap + 1}),
+		"relative folder": mustJSON(hub.Settings{KoboFolder: "Books", NewBookCap: 5}),
+		"data folder":     mustJSON(hub.Settings{KoboFolder: filepath.Join(s.H.Dir, "books"), NewBookCap: 5}),
+		"not JSON":        []byte("kobo_folder=/tmp"),
+	} {
+		w := call(s, "POST", "/api/settings", body, posting)
+		if w.Code != 400 || errorOf(t, w) == "" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+
+	// The state shows what the app reads, and refused changes left nothing behind.
+	var raw map[string]any
+	if err := json.Unmarshal(call(s, "GET", "/api/state", nil, signedIn).Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"version", "platform", "data_dir", "addresses", "settings", "watching", "trash_days", "limits", "folder", "ports"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("state has no %q", k)
+		}
+	}
+	var st stateView
+	if err := json.Unmarshal(call(s, "GET", "/api/state", nil, signedIn).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Settings != got || st.Folder != folder || st.DataDir != s.H.Dir || st.Limits.MaxNewBookCap != hub.MaxNewBookCap || st.Limits.MaxUploadMB < 1 {
+		t.Errorf("state after the change: settings %+v, folder %q, data %q, limits %+v", st.Settings, st.Folder, st.DataDir, st.Limits)
+	}
+	if st.Version != "dev" || st.TrashDays != library.TrashDays {
+		t.Errorf("state: version %q, trash days %d", st.Version, st.TrashDays)
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func TestOpenFolder(t *testing.T) {
+	s := newServer(t)
+	var opened []string
+	s.OpenFolder = func(dir string) error {
+		opened = append(opened, dir)
+		return nil
+	}
+	for what, want := range map[string]string{"kobo_folder": s.H.Config().KoboFolder, "data": s.H.Dir} {
+		w := postJSON(s, "/api/open", map[string]string{"what": what})
+		var got map[string]string
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got["path"] != want {
+			t.Errorf("open %s: %d %s", what, w.Code, w.Body)
+		}
+		if len(opened) == 0 || opened[len(opened)-1] != want {
+			t.Errorf("open %s opened %v, want %s", what, opened, want)
+		}
+	}
+	// It names folders; it never takes a path from the page.
+	n := len(opened)
+	for _, what := range []string{"", "..", "/", `C:\Windows`, "settings"} {
+		if w := postJSON(s, "/api/open", map[string]string{"what": what}); w.Code != 400 {
+			t.Errorf("open %q: %d", what, w.Code)
+		}
+	}
+	if w := postJSON(s, "/api/open", map[string]string{"what": "data", "path": "/etc"}); w.Code != 200 || opened[len(opened)-1] != s.H.Dir {
+		t.Errorf("a path in the request was used: %d %v", w.Code, opened)
+	}
+	if len(opened) != n+1 {
+		t.Errorf("refused requests opened %v", opened[n:])
+	}
+	// When the computer cannot open it, the answer carries the path to show instead.
+	s.OpenFolder = func(string) error { return errors.New("no file manager") }
+	w := postJSON(s, "/api/open", map[string]string{"what": "data"})
+	var got map[string]string
+	if w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got["path"] != s.H.Dir || got["error"] == "" {
+		t.Errorf("a failed open: %d %s", w.Code, w.Body)
+	}
+}
+
+type volumesAnswer struct {
+	Volumes []struct {
+		Pairing  string `json:"pairing"`
+		DeviceID string `json:"device_id"`
+		Tested   bool   `json:"tested"`
+		Verified bool   `json:"verified"`
+	} `json:"volumes"`
+	Addresses []string `json:"addresses"`
+}
+
+func TestPairingEndpoints(t *testing.T) {
+	t.Setenv("EBSYNC_ADDRESS", "192.168.1.20")
+	s := newServer(t)
+	root := t.TempDir()
+	if err := kobosim.MakeVolume(root, "N418000000042", "4.38.21908"); err != nil {
+		t.Fatal(err)
+	}
+	vol, err := pairing.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := func(path string) volumesAnswer {
+		t.Helper()
+		w := call(s, "GET", "/api/volumes?path="+url.QueryEscape(path), nil, signedIn)
+		var v volumesAnswer
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || len(v.Volumes) != 1 {
+			t.Fatalf("volumes at %s: %d %s", path, w.Code, w.Body)
+		}
+		return v
+	}
+
+	// A typed location may come with the quotes Windows adds to copied paths.
+	v := look(` "` + root + `" `)
+	if got := v.Volumes[0]; got.Pairing != "store" || !got.Tested || !got.Verified {
+		t.Errorf("a stock Libra 2: %+v", got)
+	}
+	if len(v.Addresses) != 1 || v.Addresses[0] != "192.168.1.20" {
+		t.Errorf("addresses %v", v.Addresses)
+	}
+	w := call(s, "GET", "/api/volumes?path="+url.QueryEscape(filepath.Join(root, "nope")), nil, signedIn)
+	if w.Code != 400 || !strings.Contains(errorOf(t, w), "no Kobo found at") {
+		t.Errorf("a location without a Kobo: %d %s", w.Code, w.Body)
+	}
+	if w := postJSON(s, "/api/pair", map[string]any{"volume": " "}); w.Code != 400 || !strings.Contains(errorOf(t, w), "choose a Kobo") {
+		t.Errorf("pair without a Kobo: %d %s", w.Code, w.Body)
+	}
+
+	// Pairing with no address given uses this computer's address.
+	w = postJSON(s, "/api/pair", map[string]any{"volume": root})
+	var out hub.PairOutcome
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil {
+		t.Fatalf("pair: %d %s", w.Code, w.Body)
+	}
+	if !strings.HasPrefix(out.Endpoint, "http://192.168.1.20:") || !strings.HasSuffix(out.Endpoint, "/kobo/…") {
+		t.Errorf("endpoint %q", out.Endpoint)
+	}
+	if got := look(root).Volumes[0]; got.Pairing != "this" || got.DeviceID != out.DeviceID {
+		t.Errorf("after pairing: %+v, want this %s", got, out.DeviceID)
+	}
+	if st := stateOf(t, s); len(st.Devices) != 1 || st.Devices[0].ID != out.DeviceID {
+		t.Errorf("devices after pairing: %+v", st.Devices)
+	}
+
+	w = postJSON(s, "/api/unpair", map[string]any{"volume": root})
+	var un map[string]string
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &un) != nil || un["endpoint"] != pairing.StoreEndpoint ||
+		un["restored_from"] == "" || strings.ContainsAny(un["restored_from"], `/\`) {
+		t.Errorf("unpair: %d %s", w.Code, w.Body)
+	}
+	if conf, _ := os.ReadFile(vol.ConfPath()); string(conf) != kobosim.StockConf {
+		t.Errorf("unpair left:\n%q", conf)
+	}
+	if got := look(root).Volumes[0]; got.Pairing != "store" {
+		t.Errorf("after unpairing: %+v", got)
+	}
+
+	// Firmware no one has tested needs a second, explicit yes.
+	newer := t.TempDir()
+	if err := kobosim.MakeVolume(newer, "N418000000043", "5.2.10000"); err != nil {
+		t.Fatal(err)
+	}
+	if got := look(newer).Volumes[0]; got.Verified {
+		t.Errorf("firmware 5 reported as verified: %+v", got)
+	}
+	w = postJSON(s, "/api/pair", map[string]any{"volume": newer})
+	var refused map[string]any
+	if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &refused) != nil || refused["needs_force"] != true {
+		t.Errorf("unverified firmware: %d %s", w.Code, w.Body)
+	}
+	if w := postJSON(s, "/api/pair", map[string]any{"volume": newer, "force": true}); w.Code != 200 {
+		t.Errorf("forced pairing: %d %s", w.Code, w.Body)
+	}
+}
+
+func stateOf(t *testing.T, s http.Handler) stateView {
+	t.Helper()
+	var st stateView
+	if err := json.Unmarshal(call(s, "GET", "/api/state", nil, signedIn).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
 }

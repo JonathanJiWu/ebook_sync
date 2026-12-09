@@ -323,6 +323,31 @@ func TestNewBookCap(t *testing.T) {
 	e.checkConsistent()
 }
 
+// The app changes the cap while the hub serves; the next session uses it.
+func TestNewBookCapChangesWhileServing(t *testing.T) {
+	e := setup(t, nil)
+	if got := e.gw.NewBookCap(); got != gateway.DefaultNewBookCap {
+		t.Fatalf("cap %d, want the default %d", got, gateway.DefaultNewBookCap)
+	}
+	for i := range 6 {
+		e.add(fmt.Sprintf("Book %02d", i), uint64(200+i), nil)
+	}
+	e.gw.SetNewBookCap(2)
+	e.sync()
+	if n := len(e.hubVisible()); n != 2 {
+		t.Fatalf("%d books after a session with a cap of 2", n)
+	}
+	e.gw.SetNewBookCap(0) // not a usable cap: back to the default
+	if got := e.gw.NewBookCap(); got != gateway.DefaultNewBookCap {
+		t.Fatalf("SetNewBookCap(0) left %d", got)
+	}
+	e.sync()
+	if n := len(e.hubVisible()); n != 6 {
+		t.Fatalf("%d books after a session with a cap of %d", n, gateway.DefaultNewBookCap)
+	}
+	e.checkConsistent()
+}
+
 func TestUpdateUnopenedBook(t *testing.T) {
 	e := setup(t, nil)
 	id := e.add("Serial", 7, nil)

@@ -1,0 +1,336 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/hub"
+	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
+	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
+)
+
+// The tests run this test binary as ebsync itself.
+func TestMain(m *testing.M) {
+	if os.Getenv("EBSYNC_TEST_MAIN") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// command prepares ebsync with a fixed network address and no browser.
+func command(env []string, args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Env = append(os.Environ(), "EBSYNC_TEST_MAIN=1", "EBSYNC_NO_BROWSER=1", "EBSYNC_ADDRESS=192.168.1.20")
+	cmd.Env = append(cmd.Env, env...)
+	return cmd
+}
+
+// ebsync runs one command and returns its output and exit code.
+func ebsync(t *testing.T, env []string, args ...string) (string, int) {
+	t.Helper()
+	out, err := command(env, args...).CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		return string(out), exit.ExitCode()
+	case err != nil:
+		t.Fatalf("ebsync %v: %v", args, err)
+	}
+	return string(out), 0
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// dataDir makes a data folder whose hub uses free ports and an unreachable
+// Kobo store.
+func dataDir(t *testing.T) (string, hub.Config) {
+	t.Helper()
+	data := filepath.Join(t.TempDir(), "data")
+	cfg := hub.DefaultConfig()
+	cfg.KoboFolder = filepath.Join(t.TempDir(), "Kobo folder")
+	cfg.GatewayPort, cfg.UIPort = freePort(t), freePort(t)
+	cfg.Upstream = "http://127.0.0.1:1"
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.SaveConfig(data, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return data, cfg
+}
+
+func want(t *testing.T, what, out string, code, wantCode int, parts ...string) {
+	t.Helper()
+	if code != wantCode {
+		t.Errorf("%s: exit code %d, want %d\n%s", what, code, wantCode, out)
+		return
+	}
+	for _, p := range parts {
+		if !strings.Contains(out, p) {
+			t.Errorf("%s: output lacks %q:\n%s", what, p, out)
+		}
+	}
+}
+
+func TestVersionAndUsage(t *testing.T) {
+	out, code := ebsync(t, nil, "--version")
+	want(t, "--version", out, code, 0, "ebsync dev")
+	out, code = ebsync(t, nil, "version")
+	want(t, "version", out, code, 0, "ebsync dev")
+	out, code = ebsync(t, nil, "frobnicate")
+	want(t, "an unknown command", out, code, 2, `unknown command "frobnicate"`, "Usage: ebsync")
+}
+
+func TestLibraryCommands(t *testing.T) {
+	data, _ := dataDir(t)
+	dir := t.TempDir()
+	book := filepath.Join(dir, "Harbour Lights.epub")
+	epub := testbooks.EPUB(testbooks.Spec{Title: "Harbour Lights", Author: "Mara Ellison", Language: "en",
+		UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000501", Chapters: testbooks.Prose(501, 3, nil), Cover: true})
+	broken := filepath.Join(dir, "broken.epub")
+	if err := os.WriteFile(book, epub, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, []byte("this is not a book"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := ebsync(t, nil, "--data", data, "add", book)
+	want(t, "add", out, code, 0, "added as")
+	m := regexp.MustCompile(`added as (\S+) \(rev 1\)`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("no book ID in %q", out)
+	}
+	id := m[1]
+	out, code = ebsync(t, nil, "--data", data, "add", book)
+	want(t, "adding the same file again", out, code, 0, "Already in your library.")
+	out, code = ebsync(t, nil, "--data", data, "add", broken)
+	want(t, "adding a broken file", out, code, 1, "1 file not added")
+
+	out, code = ebsync(t, nil, "--data", data, "list")
+	want(t, "list", out, code, 0, id, "Harbour Lights", "Mara Ellison", "kepub", "active")
+	out, code = ebsync(t, nil, "--data", data, "show", id[:4])
+	want(t, "show", out, code, 0, "Harbour Lights", "by Mara Ellison", "Revisions (newest first):", "rev 1")
+	out, code = ebsync(t, nil, "--data", data, "rm", id)
+	want(t, "rm", out, code, 0, `Moved "Harbour Lights" to the Trash`)
+	out, code = ebsync(t, nil, "--data", data, "list")
+	want(t, "list after rm", out, code, 0, "trashed")
+	out, code = ebsync(t, nil, "--data", data, "restore", id)
+	want(t, "restore", out, code, 0, `Restored "Harbour Lights"`)
+	out, code = ebsync(t, nil, "--data", data, "rm", "nope")
+	want(t, "rm of an unknown book", out, code, 1, `no book "nope"`)
+}
+
+func TestPairCommands(t *testing.T) {
+	data, cfg := dataDir(t)
+	root := t.TempDir()
+	if err := kobosim.MakeVolume(root, "N418000000042", "4.38.21908"); err != nil {
+		t.Fatal(err)
+	}
+	vol, err := pairing.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := ebsync(t, []string{"EBSYNC_ADDRESS=none"}, "--data", data, "pair", "--volume", root)
+	want(t, "pair without a network address", out, code, 1, "give this computer's address with --ip")
+	out, code = ebsync(t, nil, "--data", data, "pair", "--volume", filepath.Join(root, "nope"))
+	want(t, "pair at a location without a Kobo", out, code, 1, "ebsync pair:")
+
+	out, code = ebsync(t, nil, "--data", data, "pair", "--volume", root, "--ip", "192.168.1.20")
+	want(t, "pair", out, code, 0, "Found Kobo", "N418000000042", fmt.Sprintf("Paired. The Kobo now syncs with http://192.168.1.20:%d/kobo/…", cfg.GatewayPort))
+	conf, _ := os.ReadFile(vol.ConfPath())
+	if ep, _ := pairing.GetKey(conf, pairing.Section, "api_endpoint"); !strings.HasPrefix(ep, fmt.Sprintf("http://192.168.1.20:%d/kobo/", cfg.GatewayPort)) {
+		t.Errorf("api_endpoint after pairing: %q", ep)
+	}
+	out, code = ebsync(t, nil, "--data", data, "devices")
+	want(t, "devices", out, code, 0, "N418000000042", "waiting for first Sync")
+	out, code = ebsync(t, nil, "--data", data, "unpair", "--volume", root)
+	want(t, "unpair", out, code, 0, "Restored the Kobo's sync settings from")
+	if conf, _ := os.ReadFile(vol.ConfPath()); string(conf) != kobosim.StockConf {
+		t.Errorf("unpair left:\n%q", conf)
+	}
+
+	newer := t.TempDir()
+	if err := kobosim.MakeVolume(newer, "N418000000043", "5.2.10000"); err != nil {
+		t.Fatal(err)
+	}
+	out, code = ebsync(t, nil, "--data", data, "pair", "--volume", newer)
+	want(t, "pair on untested firmware", out, code, 1, "run again with --force")
+	out, code = ebsync(t, nil, "--data", data, "pair", "--volume", newer, "--force")
+	want(t, "forced pairing", out, code, 0, "Paired.")
+
+	out, code = ebsync(t, nil, "--data", data, "doctor")
+	// The unpaired Kobo no longer counts.
+	want(t, "doctor", out, code, 0, "[ok  ] library at", "private network address(es): 192.168.1.20", "[ok  ] 1 paired Kobo\n")
+}
+
+// lines collects a running command's output and reports the first line
+// that matches.
+type lines struct {
+	all  chan string
+	text strings.Builder
+}
+
+func follow(r io.Reader) *lines {
+	l := &lines{all: make(chan string, 10000)} // never blocks the program's output
+	go func() {
+		s := bufio.NewScanner(r)
+		for s.Scan() {
+			l.all <- s.Text()
+		}
+		close(l.all)
+	}()
+	return l
+}
+
+func (l *lines) waitFor(t *testing.T, re *regexp.Regexp) []string {
+	t.Helper()
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case line, ok := <-l.all:
+			if !ok {
+				t.Fatalf("the program ended without printing %s:\n%s", re, l.text.String())
+			}
+			l.text.WriteString(line + "\n")
+			if m := re.FindStringSubmatch(line); m != nil {
+				return m
+			}
+		case <-deadline:
+			t.Fatalf("no %s within 20s:\n%s", re, l.text.String())
+		}
+	}
+}
+
+func (l *lines) rest() string {
+	for line := range l.all {
+		l.text.WriteString(line + "\n")
+	}
+	return l.text.String()
+}
+
+// TestDoubleClick starts ebsync with no command, the way Windows starts a
+// double-clicked program, then starts it again.
+func TestDoubleClick(t *testing.T) {
+	data, cfg := dataDir(t)
+	first := command(nil, "--data", data)
+	pr, pw := io.Pipe()
+	first.Stdout, first.Stderr = pw, pw
+	if err := first.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// done closes when the program has exited; waitErr is how it ended.
+	var waitErr error
+	done := make(chan struct{})
+	go func() {
+		waitErr = first.Wait()
+		pw.Close()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		_ = first.Process.Kill()
+		<-done
+	})
+	out := follow(pr)
+	link := out.waitFor(t, regexp.MustCompile(`App:\s+(http://127\.0\.0\.1:\d+/\?k=\S+)`))[1]
+	out.waitFor(t, regexp.MustCompile(`Kobo address:\s+http://192\.168\.1\.20:`+fmt.Sprint(cfg.GatewayPort)))
+	// With no browser to open, it prints the link to open.
+	out.waitFor(t, regexp.MustCompile(`Open this link in your browser: `+regexp.QuoteMeta(link)))
+
+	// The link signs the browser in.
+	noRedirect := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || len(resp.Cookies()) == 0 {
+		t.Fatalf("sign-in link: %s, cookies %v", resp.Status, resp.Cookies())
+	}
+	req, _ := http.NewRequest("GET", fmt.Sprintf("http://127.0.0.1:%d/api/state", cfg.UIPort), nil)
+	req.AddCookie(resp.Cookies()[0])
+	resp, err = noRedirect.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"version":"dev"`) {
+		t.Errorf("state: %s %.200s", resp.Status, body)
+	}
+	// The Kobo's port answers too, so a browser on the Kobo can test the connection.
+	if !hubAnswers(cfg.GatewayPort) || !hubAnswers(cfg.UIPort) {
+		t.Error("the hub's pages do not answer")
+	}
+
+	// Started again, it opens the running app and exits.
+	again, code := ebsync(t, nil, "--data", data)
+	want(t, "a second start", again, code, 0, "ebook_sync is already running.", "Open this link in your browser: "+link)
+
+	if runtime.GOOS == "windows" {
+		return // no Ctrl+C to send; the cleanup stops it
+	}
+	if err := first.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("did not stop after Ctrl+C")
+	}
+	text := out.rest()
+	if waitErr != nil {
+		t.Errorf("after Ctrl+C: %v\n%s", waitErr, text)
+	}
+	if !strings.Contains(text, "ebook_sync stopped.") {
+		t.Errorf("no goodbye:\n%s", text)
+	}
+	if b, err := os.ReadFile(filepath.Join(data, "ebsync.log")); err != nil || !strings.Contains(string(b), "listening") {
+		t.Errorf("ebsync.log: %v %.300s", err, b)
+	}
+}
+
+// TestPortInUse starts ebsync while another program holds the app's port.
+func TestPortInUse(t *testing.T) {
+	data, cfg := dataDir(t)
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.UIPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+			c.Close()
+		}
+	}()
+	out, code := ebsync(t, nil, "--data", data)
+	want(t, "a busy port", out, code, 1, "ebook_sync stopped:", fmt.Sprintf("port %d, which the app uses, is in use", cfg.UIPort), "ui_port")
+}

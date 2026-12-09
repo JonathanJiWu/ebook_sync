@@ -13,12 +13,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/cover"
+	"github.com/JonathanJiWu/ebook_sync/internal/desktop"
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
@@ -35,15 +39,18 @@ const cookieName = "ebsync"
 
 // Server is the UI's http.Handler.
 type Server struct {
-	H      *hub.Hub
-	Secret string
-	Port   int
-	mux    *http.ServeMux
+	H       *hub.Hub
+	Secret  string
+	Port    int
+	Version string
+	// OpenFolder shows a folder in the file manager (replaced in tests).
+	OpenFolder func(dir string) error
+	mux        *http.ServeMux
 }
 
 // New creates the UI server.
 func New(h *hub.Hub, secret string, port int) *Server {
-	s := &Server{H: h, Secret: secret, Port: port, mux: http.NewServeMux()}
+	s := &Server{H: h, Secret: secret, Port: port, Version: "dev", OpenFolder: desktop.OpenFolder, mux: http.NewServeMux()}
 	m := s.mux
 	m.HandleFunc("GET /{$}", s.index)
 	m.Handle("GET /static/", http.FileServerFS(static))
@@ -60,6 +67,9 @@ func New(h *hub.Hub, secret string, port int) *Server {
 	m.HandleFunc("POST /api/devices/{id}/forget", s.forgetDevice)
 	m.HandleFunc("GET /api/volumes", s.volumes)
 	m.HandleFunc("POST /api/pair", s.pair)
+	m.HandleFunc("POST /api/unpair", s.unpair)
+	m.HandleFunc("POST /api/settings", s.settings)
+	m.HandleFunc("POST /api/open", s.open)
 	return s
 }
 
@@ -92,10 +102,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `<!DOCTYPE html><meta charset="utf-8"><title>ebook_sync</title><p>Open the link that <code>ebsync serve</code> printed to sign in to this app.</p>`)
+			fmt.Fprint(w, signInPage)
 			return
 		}
-		http.Error(w, "sign in with the link ebsync serve printed", http.StatusUnauthorized)
+		http.Error(w, "sign in again: start ebook_sync, which opens the app for you", http.StatusUnauthorized)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -113,6 +123,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mux.ServeHTTP(w, r)
 }
+
+// signInPage is shown without the login cookie. It has no script or style,
+// which the Content-Security-Policy would block anyway.
+const signInPage = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ebook_sync</title></head>
+<body>
+<h1>ebook_sync</h1>
+<p>This page opens from ebook_sync itself, which signs you in.</p>
+<ul>
+<li>On Windows, double-click <b>ebsync.exe</b> again. If ebook_sync is already running, it opens this app in your browser.</li>
+<li>From a terminal, run <code>ebsync</code>, or open the link that <code>ebsync serve</code> printed.</li>
+</ul>
+</body></html>`
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	b, _ := static.ReadFile("static/index.html")
@@ -154,6 +177,10 @@ type deviceView struct {
 	LastSync    string            `json:"last_sync"`
 	LastIP      string            `json:"last_ip"`
 	Baseline    *pairing.Baseline `json:"baseline,omitempty"`
+	// Host is the address the Kobo was told to use. AddressOK is false
+	// when this computer no longer has it (a new address from the router).
+	Host      string `json:"host"`
+	AddressOK bool   `json:"address_ok"`
 }
 
 type bookDeviceView struct {
@@ -200,6 +227,8 @@ func (s *Server) devices() ([]deviceView, error) {
 	}
 	defer rows.Close()
 	var out []deviceView
+	var addrs []string
+	addrsLoaded := false
 	for rows.Next() {
 		var d deviceView
 		var bl string
@@ -212,6 +241,13 @@ func (s *Server) devices() ([]deviceView, error) {
 			if json.Unmarshal([]byte(bl), &b) == nil {
 				d.Baseline = &b
 			}
+		}
+		if u, err := url.Parse(d.Endpoint); err == nil {
+			d.Host = u.Hostname()
+			if !addrsLoaded {
+				addrs, addrsLoaded = pairing.LANAddresses(), true
+			}
+			d.AddressOK = slices.Contains(addrs, d.Host)
 		}
 		out = append(out, d)
 	}
@@ -248,6 +284,7 @@ func (s *Server) bookView(b *library.Book) bookView {
 // deviceStatus fills each book's per-device delivery status (plan section
 // 2.5), with the new-book cap's batching.
 func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) error {
+	newBookCap := s.H.G.NewBookCap()
 	for _, d := range devs {
 		st, err := s.H.L.DeviceState(nil, d.ID)
 		if err != nil {
@@ -264,7 +301,7 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 		sort.Slice(waitingNew, func(i, j int) bool { return waitingNew[i].ChangeSeq < waitingNew[j].ChangeSeq })
 		nextBatch := map[string]bool{}
 		for i, e := range waitingNew {
-			if i < s.H.Cfg.NewBookCap {
+			if i < newBookCap {
 				nextBatch[e.Book.BookID] = true
 			}
 		}
@@ -286,11 +323,11 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 			case e.NeedsNew && nextBatch[e.Book.BookID]:
 				bd.State, bd.Label = "waiting", "Arrives at the next Sync"
 			case e.NeedsNew:
-				bd.State, bd.Label = "waiting_cap", fmt.Sprintf("Arrives at a later Sync (%d new books per Sync)", s.H.Cfg.NewBookCap)
+				bd.State, bd.Label = "waiting_cap", fmt.Sprintf("Arrives at a later Sync (%d new books per Sync)", newBookCap)
 			case e.NeedsContent && e.Policy != library.PolicyDeliver:
-				bd.State, bd.Label, bd.Held = "update_held", fmt.Sprintf("Update to rev %d held", e.Book.CurrentRev), true
+				bd.State, bd.Label, bd.Held = "update_held", fmt.Sprintf("Version %d held back", e.Book.CurrentRev), true
 			case e.NeedsContent:
-				bd.State, bd.Label = "update_waiting", fmt.Sprintf("Update to rev %d arrives at the next Sync", e.Book.CurrentRev)
+				bd.State, bd.Label = "update_waiting", fmt.Sprintf("Version %d arrives at the next Sync", e.Book.CurrentRev)
 				if e.PlaceSafe {
 					bd.Label += "; your place is safe"
 				}
@@ -298,11 +335,16 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 				bd.State, bd.Label = "metadata_waiting", "New title or cover arrives at the next Sync"
 			default:
 				led := e.Ledger
+				// The version is worth showing only once there is more than one.
+				ver := ""
+				if e.Book.CurrentRev > 1 {
+					ver = fmt.Sprintf(" (version %d)", led.DeliveredRev)
+				}
 				switch {
 				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev && led.OpenedAt != "":
-					bd.State, bd.Label = "opened", fmt.Sprintf("Opened on Kobo (rev %d)", led.DeliveredRev)
+					bd.State, bd.Label = "opened", "Opened on Kobo"+ver
 				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev:
-					bd.State, bd.Label = "downloaded", fmt.Sprintf("On Kobo ✓ (rev %d)", led.DeliveredRev)
+					bd.State, bd.Label = "downloaded", "On Kobo"+ver
 				case led.DownloadState == "interrupted":
 					bd.State, bd.Label = "interrupted", "On Kobo; the download was interrupted. Tap the book to try again"
 				default:
@@ -340,6 +382,35 @@ type stateView struct {
 	Events  []library.EventRow  `json:"events"`
 	Folder  string              `json:"folder"`
 	Ports   [2]int              `json:"ports"`
+
+	Version    string        `json:"version"`
+	Platform   string        `json:"platform"`
+	DataDir    string        `json:"data_dir"`
+	Addresses  []string      `json:"addresses"` // this computer's LAN addresses
+	Settings   hub.Settings  `json:"settings"`
+	Watching   bool          `json:"watching"`
+	WatchError string        `json:"watch_error,omitempty"`
+	TrashDays  int           `json:"trash_days"`
+	Limits     settingLimits `json:"limits"`
+}
+
+type settingLimits struct {
+	MaxNewBookCap int `json:"max_new_book_cap"`
+	MaxUploadMB   int `json:"max_upload_mb"`
+}
+
+// quietEvents are bookkeeping that would crowd the Activity list.
+var quietEvents = map[string]bool{"batch_acked": true, "filtered": true}
+
+func (s *Server) activity(limit int) []library.EventRow {
+	all, _ := s.H.L.Events("", limit*4)
+	out := []library.EventRow{}
+	for _, e := range all {
+		if !quietEvents[e.Kind] && len(out) < limit {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
@@ -353,8 +424,15 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	out := stateView{Books: []bookView{}, Trash: []bookView{}, Devices: devs, Folder: s.H.Cfg.KoboFolder,
-		Ports: [2]int{s.H.Cfg.GatewayPort, s.H.Cfg.UIPort}}
+	cfg := s.H.Config()
+	out := stateView{Books: []bookView{}, Trash: []bookView{}, Devices: devs, Folder: cfg.KoboFolder,
+		Ports: [2]int{cfg.GatewayPort, cfg.UIPort}, Version: s.Version, Platform: runtime.GOOS, DataDir: s.H.Dir,
+		Addresses: pairing.LANAddresses(), Settings: hub.Settings{KoboFolder: cfg.KoboFolder, NewBookCap: s.H.G.NewBookCap()},
+		Watching: cfg.Watch, WatchError: s.H.WatchError(), TrashDays: library.TrashDays,
+		Limits: settingLimits{MaxNewBookCap: hub.MaxNewBookCap, MaxUploadMB: pipeline.MaxSourceBytes >> 20}}
+	if out.Addresses == nil {
+		out.Addresses = []string{}
+	}
 	views := map[string]*bookView{}
 	for _, b := range books {
 		if b.Rec == nil {
@@ -382,16 +460,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(out.Books, func(i, j int) bool { return out.Books[i].UpdatedAt > out.Books[j].UpdatedAt })
 	out.Intake, _ = s.H.L.Intake(30)
 	out.Missing, _ = watch.MissingFiles(s.H.L)
-	out.Events, _ = s.H.L.Events("", 40)
+	out.Events = s.activity(40)
 	// Lists are [] rather than null in JSON.
 	if out.Intake == nil {
 		out.Intake = []library.IntakeRow{}
 	}
 	if out.Missing == nil {
 		out.Missing = []watch.Missing{}
-	}
-	if out.Events == nil {
-		out.Events = []library.EventRow{}
 	}
 	if out.Devices == nil {
 		out.Devices = []deviceView{}
@@ -567,6 +642,8 @@ type actionBody struct {
 	Path     string   `json:"path"`
 	Volume   string   `json:"volume"`
 	IP       string   `json:"ip"`
+	Force    bool     `json:"force"`
+	What     string   `json:"what"`
 }
 
 func readBody(r *http.Request) (actionBody, error) {
@@ -701,16 +778,56 @@ func (s *Server) forgetDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
 }
 
+// volumeView is a connected Kobo and whether it syncs with this library.
+type volumeView struct {
+	*pairing.Volume
+	Pairing  string `json:"pairing"` // this, other, store or unknown
+	DeviceID string `json:"device_id,omitempty"`
+	Tested   bool   `json:"tested"`   // the Libra 2
+	Verified bool   `json:"verified"` // firmware 4.x
+}
+
+func (s *Server) volumeView(v *pairing.Volume) volumeView {
+	st, dev := s.H.VolumeStatus(v)
+	return volumeView{Volume: v, Pairing: st, DeviceID: dev, Tested: v.LibraTwo(), Verified: v.FirmwareMajor() == 4}
+}
+
+// openVolume opens a Kobo at a location the app listed or the user typed.
+func openVolume(loc string) (*pairing.Volume, error) {
+	root := pairing.CleanRoot(loc)
+	if root == "" {
+		return nil, errors.New("choose a Kobo, or type where it is")
+	}
+	v, err := pairing.Open(root)
+	if err != nil {
+		return nil, fmt.Errorf("no Kobo found at %s. Check that it is connected by USB and that you tapped Connect on it", root)
+	}
+	return v, nil
+}
+
+// volumes lists connected Kobos; with ?path= it checks one location
+// instead (a drive letter or a mount point the search does not cover).
 func (s *Server) volumes(w http.ResponseWriter, r *http.Request) {
-	vols := pairing.FindVolumes()
-	if vols == nil {
-		vols = []*pairing.Volume{}
+	var vols []*pairing.Volume
+	if p := r.URL.Query().Get("path"); p != "" {
+		v, err := openVolume(p)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		vols = append(vols, v)
+	} else {
+		vols = pairing.FindVolumes()
+	}
+	out := []volumeView{}
+	for _, v := range vols {
+		out = append(out, s.volumeView(v))
 	}
 	addrs := pairing.LANAddresses()
 	if addrs == nil {
 		addrs = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"volumes": vols, "addresses": addrs})
+	writeJSON(w, http.StatusOK, map[string]any{"volumes": out, "addresses": addrs})
 }
 
 func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
@@ -719,20 +836,80 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	var vol *pairing.Volume
-	for _, v := range pairing.FindVolumes() {
-		if v.Root == body.Volume {
-			vol = v
-		}
-	}
-	if vol == nil {
-		fail(w, errors.New("that Kobo is no longer connected"))
+	vol, err := openVolume(body.Volume)
+	if err != nil {
+		fail(w, err)
 		return
 	}
-	res, err := s.H.Pair(vol, body.IP, false)
+	res, err := s.H.Pair(vol, body.IP, body.Force)
+	if errors.Is(err, hub.ErrUnverifiedFirmware) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "needs_force": true})
+		return
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) unpair(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	vol, err := openVolume(body.Volume)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	from, err := s.H.Unpair(vol)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if from != "" {
+		from = filepath.Base(from)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"restored_from": from, "endpoint": pairing.StoreEndpoint})
+}
+
+func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
+	var in hub.Settings
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in); err != nil {
+		fail(w, fmt.Errorf("bad settings: %w", err))
+		return
+	}
+	cfg, err := s.H.UpdateSettings(in)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, hub.Settings{KoboFolder: cfg.KoboFolder, NewBookCap: cfg.NewBookCap})
+}
+
+// open shows one of the app's own folders in the file manager. It takes
+// a name, not a path, so a page cannot make it open anything else.
+func (s *Server) open(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	var dir string
+	switch body.What {
+	case "kobo_folder":
+		dir = s.H.Config().KoboFolder
+	case "data":
+		dir = s.H.Dir
+	default:
+		fail(w, errors.New("unknown folder"))
+		return
+	}
+	if err := s.OpenFolder(dir); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "path": dir})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": dir})
 }

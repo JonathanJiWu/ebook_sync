@@ -1,17 +1,23 @@
 package hub
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 func testHub(t *testing.T, upstream string) *Hub {
@@ -160,5 +166,216 @@ func TestPairChecksFirmware(t *testing.T) {
 	}
 	if _, err := h.Pair(v, "fe80::1", true); err == nil {
 		t.Error("accepted an IPv6 address; the Kobo's endpoint needs IPv4")
+	}
+}
+
+func TestUpdateSettings(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	// A key the app does not change keeps its value in config.json.
+	disk, err := LoadConfig(h.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.Upstream = "http://127.0.0.1:2"
+	if err := SaveConfig(h.Dir, disk); err != nil {
+		t.Fatal(err)
+	}
+	before := h.Config()
+
+	base := t.TempDir()
+	file := filepath.Join(base, "a file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		s    Settings
+		want string
+	}{
+		{"no folder", Settings{KoboFolder: "  ", NewBookCap: 5}, "choose a Kobo folder"},
+		{"relative folder", Settings{KoboFolder: "Books", NewBookCap: 5}, "not a full path"},
+		{"cap of 0", Settings{KoboFolder: base, NewBookCap: 0}, "between 1 and"},
+		{"cap too high", Settings{KoboFolder: base, NewBookCap: MaxNewBookCap + 1}, "between 1 and"},
+		{"inside the data folder", Settings{KoboFolder: filepath.Join(h.Dir, "books"), NewBookCap: 5}, "data folder"},
+		{"holds the data folder", Settings{KoboFolder: filepath.Dir(h.Dir), NewBookCap: 5}, "data folder"},
+		{"a file", Settings{KoboFolder: file, NewBookCap: 5}, "cannot use"},
+	} {
+		if _, err := h.UpdateSettings(c.s); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want an error with %q", c.name, err, c.want)
+		}
+	}
+	if h.Config() != before || h.G.NewBookCap() != before.NewBookCap {
+		t.Errorf("refused settings changed the config: %+v", h.Config())
+	}
+	if disk, _ := LoadConfig(h.Dir); disk.KoboFolder != before.KoboFolder {
+		t.Errorf("refused settings were saved: %+v", disk)
+	}
+
+	// Quotes and spaces around a pasted path are dropped.
+	folder := filepath.Join(base, "Kobo Books")
+	cfg, err := h.UpdateSettings(Settings{KoboFolder: ` "` + folder + `" `, NewBookCap: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.KoboFolder != folder || cfg.NewBookCap != 7 || h.Config() != cfg || h.G.NewBookCap() != 7 {
+		t.Errorf("after the change: %+v, gateway cap %d", cfg, h.G.NewBookCap())
+	}
+	if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
+		t.Errorf("the new Kobo folder was not made: %v", err)
+	}
+	disk, err = LoadConfig(h.Dir)
+	if err != nil || disk.KoboFolder != folder || disk.NewBookCap != 7 || disk.Upstream != "http://127.0.0.1:2" {
+		t.Errorf("config.json: %+v %v", disk, err)
+	}
+	settingsEvents := func() int {
+		evs, _ := h.L.Events("", 50)
+		n := 0
+		for _, e := range evs {
+			if e.Kind == "settings" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := settingsEvents(); n != 2 {
+		t.Errorf("%d settings events, want one for the folder and one for the cap", n)
+	}
+	if _, err := h.UpdateSettings(Settings{KoboFolder: folder, NewBookCap: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if n := settingsEvents(); n != 2 {
+		t.Errorf("saving the same settings again logged %d events", n-2)
+	}
+}
+
+func TestVolumeStatus(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	other := testHub(t, "http://127.0.0.1:1")
+	v := testVolume(t, "4.38.21908")
+	status := func() string {
+		t.Helper()
+		s, _ := h.VolumeStatus(v)
+		return s
+	}
+	if s := status(); s != "store" {
+		t.Errorf("a stock Kobo: %s", s)
+	}
+	out, err := h.Pair(v, "192.168.1.20", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, id := h.VolumeStatus(v); s != "this" || id != out.DeviceID {
+		t.Errorf("after pairing: %s %q, want this %q", s, id, out.DeviceID)
+	}
+	if _, err := other.Pair(v, "192.168.1.21", false); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != "other" {
+		t.Errorf("paired with another library: %s", s)
+	}
+	out, err = h.Pair(v, "192.168.1.20", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gateway.RevokeDevice(h.S.DB, out.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != "other" {
+		t.Errorf("a forgotten Kobo: %s", s)
+	}
+	if _, err := h.Unpair(v); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != "store" {
+		t.Errorf("after unpairing: %s", s)
+	}
+	if err := os.Remove(v.ConfPath()); err != nil {
+		t.Fatal(err)
+	}
+	if s := status(); s != "unknown" {
+		t.Errorf("without its settings file: %s", s)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// TestSettingsMoveTheWatcher changes the Kobo folder while the hub serves:
+// the folder watcher follows it and leaves the old folder alone.
+func TestSettingsMoveTheWatcher(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	h.Cfg.GatewayPort, h.Cfg.UIPort, h.Cfg.Watch = freePort(t), freePort(t), true
+	listening := make(chan struct{})
+	h.OnListening = func() { close(listening) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- h.Serve(ctx, http.NotFoundHandler()) }()
+	select {
+	case <-listening:
+	case err := <-served:
+		t.Fatalf("serve: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hub did not start")
+	}
+
+	old := h.Config().KoboFolder
+	moved := filepath.Join(t.TempDir(), "Books")
+	if _, err := h.UpdateSettings(Settings{KoboFolder: moved, NewBookCap: 5}); err != nil {
+		t.Fatal(err)
+	}
+	book := func(title string, seed uint64) []byte {
+		return testbooks.EPUB(testbooks.Spec{Title: title, Author: "Ada Writer", Language: "en",
+			UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", seed), Chapters: testbooks.Prose(seed, 3, nil)})
+	}
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "Old Folder.epub"), book("Old Folder", 301), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(moved, "New Folder.epub"), book("New Folder", 302), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		titles := map[string]bool{}
+		books, _ := h.L.Books(nil, "active")
+		for _, b := range books {
+			if b.Rec != nil {
+				titles[b.Rec.Metadata.Title] = true
+			}
+		}
+		if titles["New Folder"] {
+			if titles["Old Folder"] {
+				t.Error("the old Kobo folder is still watched")
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a book put in the new Kobo folder was not added")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if e := h.WatchError(); e != "" {
+		t.Errorf("watch error %q", e)
+	}
+
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	// Once the hub has stopped, a settings change starts no watcher.
+	if _, err := h.UpdateSettings(Settings{KoboFolder: filepath.Join(t.TempDir(), "Books 3"), NewBookCap: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if h.watchStop != nil {
+		t.Error("a watcher started after the hub stopped")
 	}
 }

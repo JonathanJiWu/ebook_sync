@@ -21,6 +21,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/desktop"
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
@@ -30,10 +31,14 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/web"
 )
 
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
 const usage = `ebsync: sync DRM-free books to a Kobo over Wi-Fi.
 
-Usage: ebsync [--data DIR] <command> [arguments]
+Usage: ebsync [--data DIR] [command] [arguments]
 
+  (no command)          run the hub and open the app; if it already runs, open the app
   serve                 run the hub: the Kobo endpoint, the app and the folder watcher
   pair                  point a USB-connected Kobo at this computer (one time)
   unpair                restore the Kobo's original settings over USB
@@ -47,6 +52,7 @@ Usage: ebsync [--data DIR] <command> [arguments]
   convert FILE          convert one file to KEPUB (or --epub) without adding it
   devices               list paired Kobos
   doctor                check the setup
+  version               print the version
 
 BOOK is a book ID or a unique prefix of one. The library lives in
 ` + "`ebsync --data`" + ` (default: %s).
@@ -54,11 +60,21 @@ BOOK is a book ID or a unique prefix of one. The library lives in
 
 func main() {
 	data := flag.String("data", hub.DefaultDataDir(), "data directory")
+	showVersion := flag.Bool("version", false, "print the version")
 	flag.Usage = func() { fmt.Fprintf(os.Stderr, usage, hub.DefaultDataDir()) }
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("ebsync", version)
+		return
+	}
 	if flag.NArg() == 0 {
-		flag.Usage()
-		os.Exit(2)
+		// No command, as when the program is double-clicked.
+		if err := launch(*data); err != nil {
+			fmt.Fprintf(os.Stderr, "\nebook_sync stopped: %v\n", err)
+			pauseIfOwnConsole()
+			os.Exit(1)
+		}
+		return
 	}
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	var err error
@@ -89,21 +105,69 @@ func main() {
 		err = devices(*data)
 	case "doctor":
 		err = doctor(*data)
+	case "version":
+		fmt.Println("ebsync", version)
 	case "help", "-h", "--help":
 		flag.Usage()
 	default:
 		fmt.Fprintf(os.Stderr, "ebsync: unknown command %q\n\n", cmd)
 		flag.Usage()
+		pauseIfOwnConsole()
 		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ebsync %s: %v\n", cmd, err)
+		pauseIfOwnConsole()
 		os.Exit(1)
 	}
 }
 
 func open(data string) (*hub.Hub, error) {
 	return hub.Open(data, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
+}
+
+// launch runs the hub and opens the app, or opens the app of the hub that
+// already runs: double-clicking the program again brings the app back.
+func launch(data string) error {
+	setConsoleTitle("ebook_sync")
+	cfg, err := hub.LoadConfig(data)
+	if err != nil {
+		return err
+	}
+	if hubAnswers(cfg.UIPort) {
+		secret, err := hub.ReadUISecret(data)
+		if err != nil {
+			return fmt.Errorf("ebook_sync is already running, but not with the library in %s: %w", data, err)
+		}
+		fmt.Println("ebook_sync is already running. Opening the app in your browser.")
+		showApp(fmt.Sprintf("http://127.0.0.1:%d/?k=%s", cfg.UIPort, secret))
+		if ownConsole() {
+			time.Sleep(4 * time.Second) // time to read the message before the window closes
+		}
+		return nil
+	}
+	return serve(data, []string{"--open"})
+}
+
+// showApp opens the app in the browser, or says where it is.
+func showApp(link string) {
+	if err := desktop.Open(link); err != nil {
+		fmt.Printf("Open this link in your browser: %s\n", link)
+	}
+}
+
+// logFile opens ebsync.log in the data directory, starting it afresh when
+// it has grown past a few megabytes.
+func logFile(data string) (*os.File, error) {
+	p := filepath.Join(data, "ebsync.log")
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if fi, err := os.Stat(p); err == nil && fi.Size() > 4<<20 {
+		flags |= os.O_TRUNC
+	}
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(p, flags, 0o600)
 }
 
 func serve(data string, args []string) error {
@@ -119,7 +183,12 @@ func serve(data string, args []string) error {
 	if *verbose {
 		level = slog.LevelDebug
 	}
-	h, err := hub.Open(data, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	var logOut io.Writer = os.Stderr
+	if f, err := logFile(data); err == nil {
+		defer f.Close()
+		logOut = io.MultiWriter(os.Stderr, f)
+	}
+	h, err := hub.Open(data, slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: level})))
 	if err != nil {
 		return err
 	}
@@ -140,36 +209,55 @@ func serve(data string, args []string) error {
 	if err != nil {
 		return err
 	}
-	link := fmt.Sprintf("http://127.0.0.1:%d/?k=%s", h.Cfg.UIPort, secret)
-	fmt.Printf("ebook_sync is running.\n  Library:      %s\n  Kobo folder:  %s\n", data, h.Cfg.KoboFolder)
-	for _, a := range pairing.LANAddresses() {
-		fmt.Printf("  Kobo address: http://%s:%d/ (open it in the Kobo's browser to test the connection)\n", a, h.Cfg.GatewayPort)
-	}
-	fmt.Printf("  App:          %s\n\nPress Ctrl+C to stop.\n", link)
-	if *openUI {
-		openBrowser(link)
+	cfg := h.Config()
+	link := fmt.Sprintf("http://127.0.0.1:%d/?k=%s", cfg.UIPort, secret)
+	h.OnListening = func() {
+		printBanner(data, cfg, link)
+		if *openUI {
+			showApp(link)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return h.Serve(ctx, web.New(h, secret, h.Cfg.UIPort))
+	ui := web.New(h, secret, cfg.UIPort)
+	ui.Version = version
+	err = h.Serve(ctx, ui)
+	if err == nil {
+		fmt.Println("ebook_sync stopped.")
+	}
+	return err
 }
 
-func openBrowser(u string) {
-	var c *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		c = exec.Command("open", u)
-	case "windows":
-		c = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
-	default:
-		c = exec.Command("xdg-open", u)
+func printBanner(data string, cfg hub.Config, link string) {
+	fmt.Printf("\n  ebook_sync %s is running.\n\n", version)
+	fmt.Printf("  App:           %s\n", link)
+	fmt.Printf("  Kobo folder:   %s\n", cfg.KoboFolder)
+	fmt.Printf("                 (books you put in this folder are added to your library)\n")
+	fmt.Printf("  Library data:  %s\n", data)
+	addrs := pairing.LANAddresses()
+	for _, a := range addrs {
+		fmt.Printf("  Kobo address:  http://%s:%d/  (open it in the Kobo's web browser to test the connection)\n", a, cfg.GatewayPort)
 	}
-	_ = c.Start()
+	if len(addrs) == 0 {
+		fmt.Println("  Kobo address:  none yet. Connect this computer to the same Wi-Fi as your Kobo.")
+	}
+	fmt.Println()
+	if runtime.GOOS == "windows" {
+		fmt.Println("  If Windows asks whether ebsync may use the network, allow it on private")
+		fmt.Println("  networks: that is how your Kobo reaches this computer.")
+		fmt.Println()
+	}
+	if ownConsole() {
+		fmt.Println("  Keep this window open while your Kobo syncs. Close it to stop ebook_sync.")
+	} else {
+		fmt.Println("  Press Ctrl+C to stop.")
+	}
+	fmt.Println()
 }
 
 func volume(path string) (*pairing.Volume, error) {
 	if path != "" {
-		return pairing.Open(path)
+		return pairing.Open(pairing.CleanRoot(path))
 	}
 	vols := pairing.FindVolumes()
 	switch len(vols) {
@@ -202,7 +290,12 @@ func pair(data string, args []string) error {
 	defer h.Close()
 	fmt.Printf("Found Kobo %s, serial %s, firmware %s at %s\n", v.Model, v.Serial, v.Firmware, v.Root)
 	res, err := h.Pair(v, *ip, *force)
-	if err != nil {
+	switch {
+	case errors.Is(err, hub.ErrUnverifiedFirmware):
+		return fmt.Errorf("%v; run again with --force to pair anyway", err)
+	case errors.Is(err, hub.ErrNoAddress):
+		return fmt.Errorf("%v, or give this computer's address with --ip", err)
+	case err != nil:
 		return err
 	}
 	for _, w := range res.Warnings {

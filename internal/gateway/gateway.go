@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
@@ -68,7 +69,21 @@ type Gateway struct {
 
 	resMu     sync.Mutex
 	resources map[string]any // the store's Resources as last received
+
+	newBookCap atomic.Int64 // cfg.NewBookCap, changeable while serving
 }
+
+// SetNewBookCap changes how many new books one sync session delivers; it
+// takes effect at the next sync. Values below 1 restore the default.
+func (g *Gateway) SetNewBookCap(n int) {
+	if n <= 0 {
+		n = DefaultNewBookCap
+	}
+	g.newBookCap.Store(int64(n))
+}
+
+// NewBookCap is the current number of new books per sync session.
+func (g *Gateway) NewBookCap() int { return int(g.newBookCap.Load()) }
 
 // New creates a Gateway.
 func New(l *library.Library, cfg Config) (*Gateway, error) {
@@ -107,6 +122,7 @@ func New(l *library.Library, cfg Config) (*Gateway, error) {
 		client: &http.Client{Transport: tr, Timeout: cfg.UpstreamTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	g.covers.max = 64
+	g.SetNewBookCap(cfg.NewBookCap)
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(g.upstream)

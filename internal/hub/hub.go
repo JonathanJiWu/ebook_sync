@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
@@ -97,11 +98,37 @@ func SaveConfig(dir string, c Config) error {
 // Hub is an open library with its services.
 type Hub struct {
 	Dir string
+	// Cfg may be changed before Serve; while the hub serves, read it with
+	// Config and change it with UpdateSettings.
 	Cfg Config
 	S   *store.Store
 	L   *library.Library
 	G   *gateway.Gateway
 	Log *slog.Logger
+	// OnListening, if set, runs once Serve listens on both ports.
+	OnListening func()
+
+	mu sync.Mutex // guards Cfg while serving, and watchErr
+
+	wmu       sync.Mutex // serializes watcher starts and stops
+	serveCtx  context.Context
+	watchStop context.CancelFunc
+	watchDone chan struct{}
+	watchErr  string
+}
+
+// Config returns the current configuration.
+func (h *Hub) Config() Config {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.Cfg
+}
+
+// WatchError is why the folder watcher stopped, if it did.
+func (h *Hub) WatchError() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.watchErr
 }
 
 // Open opens the library in dir.
@@ -139,11 +166,25 @@ func Open(dir string, log *slog.Logger) (*Hub, error) {
 // Close closes the library.
 func (h *Hub) Close() error { return h.S.Close() }
 
+// ReadUISecret reads the app's login secret from a data directory without
+// opening the library (to sign in to a hub that is already running).
+func ReadUISecret(dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "ui-secret"))
+	if err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(string(b))
+	if len(s) < 32 {
+		return "", errors.New("the app's sign-in secret is missing")
+	}
+	return s, nil
+}
+
 // UISecret returns the web UI's login secret, creating it on first use.
 func (h *Hub) UISecret() (string, error) {
 	p := filepath.Join(h.Dir, "ui-secret")
-	if b, err := os.ReadFile(p); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
-		return strings.TrimSpace(string(b)), nil
+	if s, err := ReadUISecret(h.Dir); err == nil {
+		return s, nil
 	}
 	var r [32]byte
 	if _, err := rand.Read(r[:]); err != nil {
@@ -155,37 +196,33 @@ func (h *Hub) UISecret() (string, error) {
 
 // Serve runs the gateway, the UI (handler ui) and the watcher until ctx ends.
 func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
-	gl, err := net.Listen("tcp", fmt.Sprintf(":%d", h.Cfg.GatewayPort))
+	cfg := h.Config()
+	conf := filepath.Join(h.Dir, "config.json")
+	gl, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GatewayPort))
 	if err != nil {
-		return fmt.Errorf("the Kobo port %d is not available: %w", h.Cfg.GatewayPort, err)
+		return fmt.Errorf("port %d, which the Kobo connects to, is in use: is ebook_sync already running? If another program uses it, set gateway_port in %s and pair the Kobo again (%w)", cfg.GatewayPort, conf, err)
 	}
-	ul, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", h.Cfg.UIPort))
+	ul, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.UIPort))
 	if err != nil {
 		gl.Close()
-		return fmt.Errorf("the app port %d is not available: %w", h.Cfg.UIPort, err)
+		return fmt.Errorf("port %d, which the app uses, is in use: is ebook_sync already running? If another program uses it, set ui_port in %s (%w)", cfg.UIPort, conf, err)
 	}
 	gs := &http.Server{Handler: h.G, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
 	us := &http.Server{Handler: ui, ReadHeaderTimeout: 15 * time.Second}
 	errc := make(chan error, 3)
 	go func() { errc <- gs.Serve(gl) }()
 	go func() { errc <- us.Serve(ul) }()
-	wctx, cancel := context.WithCancel(ctx)
-	watched := make(chan struct{})
+	h.wmu.Lock()
+	h.serveCtx = ctx
+	h.wmu.Unlock()
+	h.restartWatcher()
 	// The watcher must finish its current import before the caller closes
 	// the database.
-	defer func() { cancel(); <-watched }()
-	if h.Cfg.Watch {
-		w := watch.New(h.L, h.Cfg.KoboFolder, h.Log)
-		go func() {
-			defer close(watched)
-			if err := w.Run(wctx); err != nil {
-				h.Log.Error("folder watcher stopped", "err", err)
-			}
-		}()
-	} else {
-		close(watched)
+	defer h.stopServing()
+	h.Log.Info("listening", "kobo", gl.Addr().String(), "app", ul.Addr().String(), "folder", cfg.KoboFolder)
+	if h.OnListening != nil {
+		h.OnListening()
 	}
-	h.Log.Info("listening", "kobo", gl.Addr().String(), "app", ul.Addr().String(), "folder", h.Cfg.KoboFolder)
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
@@ -198,6 +235,142 @@ func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
 		err = nil
 	}
 	return err
+}
+
+// restartWatcher stops the folder watcher, if one runs, and starts one for
+// the current Kobo folder while the hub serves.
+func (h *Hub) restartWatcher() {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	h.stopWatcherLocked()
+	cfg := h.Config()
+	h.mu.Lock()
+	h.watchErr = ""
+	h.mu.Unlock()
+	if h.serveCtx == nil || !cfg.Watch {
+		return
+	}
+	ctx, cancel := context.WithCancel(h.serveCtx)
+	done := make(chan struct{})
+	w := watch.New(h.L, cfg.KoboFolder, h.Log)
+	go func() {
+		defer close(done)
+		if err := w.Run(ctx); err != nil {
+			h.Log.Error("folder watcher stopped", "folder", cfg.KoboFolder, "err", err)
+			h.mu.Lock()
+			h.watchErr = err.Error()
+			h.mu.Unlock()
+			h.L.Changed()
+		}
+	}()
+	h.watchStop, h.watchDone = cancel, done
+}
+
+func (h *Hub) stopWatcherLocked() {
+	if h.watchStop != nil {
+		h.watchStop()
+		<-h.watchDone
+		h.watchStop, h.watchDone = nil, nil
+	}
+}
+
+// stopServing stops the watcher for good: a settings change that arrives
+// during shutdown does not start a new one.
+func (h *Hub) stopServing() {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	h.serveCtx = nil
+	h.stopWatcherLocked()
+}
+
+// Settings are the options the app can change while the hub runs.
+type Settings struct {
+	KoboFolder string `json:"kobo_folder"`
+	NewBookCap int    `json:"new_book_cap"`
+}
+
+// MaxNewBookCap bounds Settings.NewBookCap: a sync session that downloads
+// many books at once is slow on the Kobo and easy to interrupt.
+const MaxNewBookCap = 50
+
+// UpdateSettings checks and applies s, saves it to config.json, and moves
+// the folder watcher to a new Kobo folder. Other keys in config.json, and
+// options given on the command line, are left as they are.
+func (h *Hub) UpdateSettings(s Settings) (Config, error) {
+	folder := strings.TrimSpace(s.KoboFolder)
+	if len(folder) >= 2 && folder[0] == '"' && folder[len(folder)-1] == '"' {
+		folder = strings.TrimSpace(folder[1 : len(folder)-1])
+	}
+	switch {
+	case folder == "":
+		return Config{}, errors.New("choose a Kobo folder")
+	case !filepath.IsAbs(folder):
+		return Config{}, fmt.Errorf("%q is not a full path; start it at the drive or the top folder, like %s", folder, DefaultConfig().KoboFolder)
+	case s.NewBookCap < 1 || s.NewBookCap > MaxNewBookCap:
+		return Config{}, fmt.Errorf("new books per Sync must be between 1 and %d", MaxNewBookCap)
+	}
+	folder = filepath.Clean(folder)
+	if inside(h.Dir, folder) || inside(folder, h.Dir) {
+		return Config{}, errors.New("the Kobo folder cannot hold, or be inside, the app's own data folder")
+	}
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return Config{}, fmt.Errorf("cannot use %s: %w", folder, err)
+	}
+	if fi, err := os.Stat(folder); err != nil || !fi.IsDir() {
+		return Config{}, fmt.Errorf("%s is not a folder", folder)
+	}
+	disk, err := LoadConfig(h.Dir)
+	if err != nil {
+		return Config{}, err
+	}
+	disk.KoboFolder, disk.NewBookCap = folder, s.NewBookCap
+	if err := SaveConfig(h.Dir, disk); err != nil {
+		return Config{}, err
+	}
+	h.mu.Lock()
+	moved := h.Cfg.KoboFolder != folder
+	capChanged := h.Cfg.NewBookCap != s.NewBookCap
+	h.Cfg.KoboFolder, h.Cfg.NewBookCap = folder, s.NewBookCap
+	cfg := h.Cfg
+	h.mu.Unlock()
+	h.G.SetNewBookCap(s.NewBookCap)
+	if moved {
+		h.restartWatcher()
+		h.L.Event("", "", "settings", "Kobo folder set to %s", folder)
+	}
+	if capChanged {
+		h.L.Event("", "", "settings", "new books per Sync set to %d", s.NewBookCap)
+	}
+	h.L.Changed()
+	return cfg, nil
+}
+
+// inside reports whether p is dir or inside it.
+func inside(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// VolumeStatus tells whether a connected Kobo syncs with this hub
+// ("this"), with another ebook_sync library or an old pairing ("other"),
+// or with the Kobo store ("store"). deviceID is set for "this".
+func (h *Hub) VolumeStatus(v *pairing.Volume) (status, deviceID string) {
+	conf, err := os.ReadFile(v.ConfPath())
+	if err != nil {
+		return "unknown", ""
+	}
+	ep, _ := pairing.GetKey(conf, pairing.Section, "api_endpoint")
+	i := strings.Index(ep, "/kobo/")
+	if i < 0 {
+		return "store", ""
+	}
+	token := strings.TrimRight(ep[i+len("/kobo/"):], "/")
+	var revoked int
+	err = h.S.DB.QueryRow(`SELECT device_id, revoked FROM devices WHERE token_hash = ?`, gateway.TokenHash(token)).Scan(&deviceID, &revoked)
+	if err != nil || revoked != 0 {
+		return "other", ""
+	}
+	return "this", deviceID
 }
 
 // PairOutcome reports a USB pairing.
@@ -218,34 +391,45 @@ func RedactEndpoint(ep string) string {
 	return ep
 }
 
-// Pair points a mounted Kobo at this hub (plan section 2.2).
+// ErrUnverifiedFirmware means the Kobo runs a firmware version pairing has
+// not been verified with; Pair needs force to go ahead.
+var ErrUnverifiedFirmware = errors.New("unverified firmware")
+
+// ErrNoAddress means this computer has no private network address to give
+// the Kobo.
+var ErrNoAddress = errors.New("no private network address found; connect this computer to the same Wi-Fi as the Kobo")
+
+// Pair points a mounted Kobo at this hub (plan section 2.2). An empty ip
+// picks this computer's first private address.
 func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, error) {
 	out := &PairOutcome{Volume: v}
 	if !v.LibraTwo() {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("This Kobo (%s) has not been tested; only the Libra 2 has.", v.Model))
 	}
 	if v.FirmwareMajor() != 4 && !force {
-		return nil, fmt.Errorf("firmware %s is not verified yet (only 4.x is); use --force to pair anyway", v.Firmware)
+		return nil, fmt.Errorf("%w: the Kobo's firmware %s has not been tested (only 4.x has)", ErrUnverifiedFirmware, v.Firmware)
 	}
 	if ip == "" {
 		addrs := pairing.LANAddresses()
 		if len(addrs) == 0 {
-			return nil, errors.New("no private network address found; connect to the same Wi-Fi as the Kobo, or pass --ip")
+			return nil, ErrNoAddress
 		}
 		ip = addrs[0]
 		if len(addrs) > 1 {
-			out.Warnings = append(out.Warnings, fmt.Sprintf("Several addresses found (%s); using %s. Use --ip to choose the one on the Kobo's network.", strings.Join(addrs, ", "), ip))
+			out.Warnings = append(out.Warnings, fmt.Sprintf("This computer has several network addresses (%s); the Kobo was given %s. If it cannot connect, pair again with the address of the network the Kobo uses.", strings.Join(addrs, ", "), ip))
 		}
 	}
-	if net.ParseIP(ip).To4() == nil {
-		return nil, fmt.Errorf("%q is not an IPv4 address", ip)
+	if net.ParseIP(strings.TrimSpace(ip)).To4() == nil {
+		return nil, fmt.Errorf("%q is not an IPv4 address like 192.168.1.20", ip)
 	}
+	ip = strings.TrimSpace(ip)
+	cfg := h.Config()
 	now := time.Now().UTC()
 	devID, token, err := gateway.NewDevice(h.S.DB, now, "Kobo "+v.Model)
 	if err != nil {
 		return nil, err
 	}
-	endpoint := fmt.Sprintf("http://%s:%d/kobo/%s", ip, h.Cfg.GatewayPort, token)
+	endpoint := fmt.Sprintf("http://%s:%d/kobo/%s", ip, cfg.GatewayPort, token)
 	backups := filepath.Join(h.Dir, "backups", v.Serial)
 	out.Baseline = pairing.TakeBaseline(v, backups, now)
 	res, err := pairing.Pair(v, endpoint, backups, now)
@@ -263,7 +447,7 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 		return nil, err
 	}
 	h.L.Event(devID, "", "usb_paired", "endpoint set to %s", out.Endpoint)
-	if h.Cfg.WelcomeBook {
+	if cfg.WelcomeBook {
 		if err := h.AddWelcomeBook(); err != nil {
 			out.Warnings = append(out.Warnings, "Could not add the welcome book: "+err.Error())
 		}

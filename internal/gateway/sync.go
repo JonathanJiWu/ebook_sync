@@ -267,7 +267,7 @@ func (g *Gateway) pick(st *library.DeviceState, newIn int) ([]pickItem, int) {
 				return out, newCount
 			}
 			if it.kind == library.EnvNew {
-				if newIn+newCount >= g.cfg.NewBookCap {
+				if newIn+newCount >= g.NewBookCap() {
 					break
 				}
 				newCount++

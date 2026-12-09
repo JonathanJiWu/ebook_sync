@@ -201,6 +201,11 @@ func (w *Watcher) Scan() {
 	})
 	now := model.FormatTime(time.Now())
 	for p := range known {
+		// Files from a folder watched before are not this watcher's to
+		// report: changing the Kobo folder must not flag them as missing.
+		if !within(w.Root, p) {
+			continue
+		}
 		if !seen[p] {
 			if _, err := os.Lstat(p); err == nil {
 				continue // still there (an evicted cloud file counts as present)
@@ -213,6 +218,12 @@ func (w *Watcher) Scan() {
 			}
 		}
 	}
+}
+
+// within reports whether path p is inside the folder root.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // Settle imports pending files whose size and time have not changed for

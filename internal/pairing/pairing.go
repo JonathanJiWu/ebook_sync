@@ -79,35 +79,79 @@ func Open(root string) (*Volume, error) {
 	return v, nil
 }
 
-// FindVolumes lists mounted Kobos.
+// FindTimeout bounds how long FindVolumes waits for a drive to answer; a
+// drive that is slower (a sleeping disk, a stale network mount) is skipped.
+var FindTimeout = 4 * time.Second
+
+// FindVolumes lists mounted Kobos, in drive or mount-point order.
 func FindVolumes() []*Volume {
-	var roots []string
-	switch runtime.GOOS {
-	case "darwin":
-		roots, _ = filepath.Glob("/Volumes/*")
-	case "windows":
-		for c := 'D'; c <= 'Z'; c++ {
-			roots = append(roots, string(c)+`:\`)
+	return findIn(candidateRoots(), FindTimeout)
+}
+
+func findIn(roots []string, timeout time.Duration) []*Volume {
+	type found struct {
+		i int
+		v *Volume
+	}
+	var uniq []string
+	seen := map[string]bool{}
+	for _, r := range roots {
+		if !seen[r] {
+			seen[r] = true
+			uniq = append(uniq, r)
 		}
-	default:
-		user := os.Getenv("USER")
-		for _, p := range []string{"/media/" + user + "/*", "/run/media/" + user + "/*", "/media/*", "/mnt/*"} {
-			m, _ := filepath.Glob(p)
-			roots = append(roots, m...)
+	}
+	// Each drive is read in its own goroutine, so one that hangs cannot
+	// hold up the others; a goroutine still blocked at the deadline is left
+	// to finish on its own.
+	ch := make(chan found, len(uniq))
+	for i, r := range uniq {
+		go func() {
+			v, err := Open(r)
+			if err != nil {
+				v = nil
+			}
+			ch <- found{i, v}
+		}()
+	}
+	byIndex := make([]*Volume, len(uniq))
+	deadline := time.After(timeout)
+wait:
+	for range uniq {
+		select {
+		case f := <-ch:
+			byIndex[f.i] = f.v
+		case <-deadline:
+			break wait
 		}
 	}
 	var out []*Volume
-	seen := map[string]bool{}
-	for _, r := range roots {
-		if seen[r] {
-			continue
-		}
-		seen[r] = true
-		if v, err := Open(r); err == nil {
+	for _, v := range byIndex {
+		if v != nil {
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// CleanRoot tidies a Kobo location typed by a person: it trims spaces and
+// the quotes Windows' "Copy as path" adds, and on Windows turns a drive
+// letter ("E", "E:") into the drive's root ("E:\"), since "E:" alone means
+// the current folder on drive E.
+func CleanRoot(s string) string { return cleanRoot(s, runtime.GOOS) }
+
+func cleanRoot(s, goos string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if goos == "windows" {
+		letter := len(s) >= 1 && (s[0]|0x20) >= 'a' && (s[0]|0x20) <= 'z'
+		if letter && (len(s) == 1 || (len(s) == 2 && s[1] == ':')) {
+			return strings.ToUpper(s[:1]) + `:\`
+		}
+	}
+	return s
 }
 
 // Baseline counts the books on the device from a read-only copy of its
@@ -336,9 +380,19 @@ func Unpair(v *Volume, now time.Time) (string, error) {
 }
 
 // LANAddresses lists this computer's private IPv4 addresses, the one with
-// the default route first.
+// the default route first. EBSYNC_ADDRESS (IPv4 addresses separated by
+// commas) replaces the detected list, for networks where detection picks
+// the wrong one or finds none.
 func LANAddresses() []string {
 	var out []string
+	if env := os.Getenv("EBSYNC_ADDRESS"); env != "" {
+		for _, s := range strings.Split(env, ",") {
+			if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil && ip.To4() != nil && !contains(out, ip.String()) {
+				out = append(out, ip.String())
+			}
+		}
+		return out
+	}
 	if c, err := net.Dial("udp4", "192.0.2.1:9"); err == nil { // no packet is sent
 		if a, ok := c.LocalAddr().(*net.UDPAddr); ok && a.IP.IsPrivate() {
 			out = append(out, a.IP.String())
