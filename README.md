@@ -5,7 +5,7 @@ and update them in place, on stock firmware. One USB session points the Kobo's s
 your computer. After that, the Kobo's own **Sync** button brings new books, updated editions and
 deletions, under stable IDs, while store purchases keep syncing as before.
 
-**Status: early release, not yet tested on a real Kobo.** Version 0.1.0 for Windows is on the
+**Status: not yet tested on a real Kobo.** Version 1.0.0 for Windows is on the
 [Releases](https://github.com/JonathanJiWu/ebook_sync/releases) page. Everything below runs
 against a simulated Kobo and a fake store (see [Verification](#verification)). The firmware
 behavior it relies on is listed as open questions in section 9 of the [plan](docs/PRODUCT_PLAN.md).

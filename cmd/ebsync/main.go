@@ -31,7 +31,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/web"
 )
 
-// version is set at build time: -ldflags "-X main.version=v0.1.0".
+// version is set at build time: -ldflags "-X main.version=v1.0.0".
 var version = "dev"
 
 const usage = `ebsync: sync DRM-free books to a Kobo over Wi-Fi.

@@ -3,7 +3,7 @@
 # it (the app and the Kobo endpoint answer), and a second start, which finds
 # the running one. Run it in PowerShell 7:
 #
-#   ./scripts/smoke-windows.ps1 -Zip dist/ebook_sync-0.1.0-windows-x64.zip -Version 0.1.0
+#   ./scripts/smoke-windows.ps1 -Zip dist/ebook_sync-1.0.0-windows-x64.zip -Version 1.0.0
 #
 # It uses the default ports (28765 and 28766), which must be free, and a new
 # library in a temporary folder.

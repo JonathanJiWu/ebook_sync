@@ -4,7 +4,7 @@
 #   dist/ebook_sync-VERSION-windows-x64.zip   ebsync.exe, README-Windows.txt, LICENSE.txt
 #   dist/SHA256SUMS.txt
 #
-# Usage: scripts/release-windows.sh VERSION      (like 0.1.0 or 0.2.0-rc.1)
+# Usage: scripts/release-windows.sh VERSION      (like 1.0.0 or 1.1.0-rc.1)
 #
 # Needs Go, zip, and the MinGW binutils (x86_64-w64-mingw32-windres; set
 # WINDRES to use another) for the program's icon, manifest and version
@@ -13,7 +13,7 @@
 # uncommitted changes unless ALLOW_DIRTY=1.
 set -euo pipefail
 
-version="${1:?usage: scripts/release-windows.sh VERSION (like 0.1.0)}"
+version="${1:?usage: scripts/release-windows.sh VERSION (like 1.0.0)}"
 version="${version#v}"
 if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "release-windows: VERSION must look like 1.2.3 or 1.2.3-rc.1, not \"$version\"" >&2
