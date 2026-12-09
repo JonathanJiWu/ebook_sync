@@ -249,7 +249,7 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 		e.PlaceSafe = true // CR2
 		return
 	case "":
-		e.Policy, e.HoldReason = PolicyHoldReading, "You're reading this book and your place in it is unknown." // CR3
+		e.Policy, e.HoldReason = PolicyHoldReading, "You're reading this book, and ebook_sync can't tell which chapter you're on." // CR3
 	default:
 		e.Policy, e.HoldReason = PolicyHoldReading, fmt.Sprintf("You're reading a chapter this update changes (%s).", chapterName(rs.LocationSource)) // CR3
 	}

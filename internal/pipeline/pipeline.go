@@ -68,6 +68,11 @@ func (s *stepper) run(name string, fn func() (string, error)) error {
 	return err
 }
 
+// bookExtensions name binary book formats. A file named like one that holds
+// text is damaged (a download cut short, or a web page saved under the
+// book's name), not a TXT book.
+var bookExtensions = map[string]bool{".epub": true, ".kepub": true, ".mobi": true, ".azw": true, ".azw3": true, ".prc": true}
+
 // Sniff identifies the format of a file by content (then extension).
 func Sniff(data []byte, filename string) (string, error) {
 	ext := strings.ToLower(filepath.Ext(filename))
@@ -78,7 +83,11 @@ func Sniff(data []byte, filename string) (string, error) {
 		return "mobi", nil
 	case bytes.HasPrefix(data, []byte("%PDF")):
 		return "", model.Rejectf("FMT-001", model.RejectUnsupported, "PDF files are not supported; the Kobo can open PDFs copied over USB.")
-	case ext == ".txt" || ext == ".text" || looksLikeText(data):
+	case ext == ".txt" || ext == ".text":
+		return "txt", nil
+	case bookExtensions[ext]:
+		return "", model.Rejectf("FMT-005", model.RejectDamaged, "The file's name ends in %s, but it is not a book in that format. It may be damaged or a download that did not finish; download it again.", ext)
+	case looksLikeText(data):
 		return "txt", nil
 	}
 	return "", model.Rejectf("FMT-002", model.RejectUnsupported, "This file is not an EPUB, MOBI or TXT book.")

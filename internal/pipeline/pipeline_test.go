@@ -17,6 +17,42 @@ import (
 
 const bookID = "0b7e6a52-3c1d-4f8e-9a2b-6c5d4e3f2a10"
 
+func TestSniff(t *testing.T) {
+	text := []byte("Chapter One\n\nIt was a quiet morning at the harbour.\n")
+	page := []byte("<!DOCTYPE html>\n<html><head><title>403 Forbidden</title></head><body>Forbidden</body></html>\n")
+	for _, c := range []struct {
+		data     []byte
+		name     string
+		format   string
+		rejected string
+	}{
+		{[]byte("PK\x03\x04rest"), "a.epub", "epub", ""},
+		{[]byte("PK\x03\x04rest"), "a.zip", "epub", ""},
+		{text, "notes.txt", "txt", ""},
+		{text, "notes.md", "txt", ""},
+		{text, "notes", "txt", ""},
+		// A text file named like a binary book is a damaged download, not a TXT book.
+		{text, "book.epub", "", "FMT-005"},
+		{page, "Book.EPUB", "", "FMT-005"},
+		{page, "book.kepub", "", "FMT-005"},
+		{text, "book.mobi", "", "FMT-005"},
+		{text, "book.azw3", "", "FMT-005"},
+		{[]byte("%PDF-1.7"), "book.pdf", "", "FMT-001"},
+		{[]byte{0, 1, 2, 3, 0xff}, "blob.bin", "", "FMT-002"},
+	} {
+		f, err := Sniff(c.data, c.name)
+		var rej *model.Reject
+		switch {
+		case c.rejected != "":
+			if !errors.As(err, &rej) || rej.Code != c.rejected {
+				t.Errorf("%s: %q %v, want rejection %s", c.name, f, err, c.rejected)
+			}
+		case err != nil || f != c.format:
+			t.Errorf("%s: %q %v, want %s", c.name, f, err, c.format)
+		}
+	}
+}
+
 func TestEPUBPipeline(t *testing.T) {
 	data := testbooks.EPUB(testbooks.Spec{
 		Title: "The Quiet Harbor", Author: "Writer, Ada", Cover: true, Series: "Harbor", SeriesIdx: "2.5",

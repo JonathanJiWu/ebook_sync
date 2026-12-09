@@ -159,6 +159,22 @@ func TestNumberedVolumesAreSeparateBooks(t *testing.T) {
 	}
 }
 
+// A series number tells volumes apart only when both copies have one; a
+// copy whose metadata lacks it is asked about, not added silently.
+func TestSeriesNumberInDuplicateCheck(t *testing.T) {
+	l, _ := newTestLib(t)
+	series := func(uid, idx string, seed uint64) []byte {
+		return testbooks.EPUB(testbooks.Spec{Title: "Harbour Lights", Author: "Ada Writer", UniqueID: uid, Chapters: prose(seed, 3, nil),
+			Series: "Harbour", SeriesIdx: idx})
+	}
+	ingest(t, l, series(uidA, "1", 21), "one.epub", OutcomePublished)
+	ingest(t, l, series(uidB, "2", 22), "two.epub", OutcomePublished)
+	res := ingest(t, l, epubBook("Harbour Lights", "urn:uuid:dddddddd-4444-4444-8444-444444444444", prose(23, 3, nil)), "plain.epub", OutcomeNeedsInput)
+	if res.Reason != ReasonPossibleDup {
+		t.Fatalf("reason %s", res.Reason)
+	}
+}
+
 func TestOwnArtifactRoundTrip(t *testing.T) {
 	l, _ := newTestLib(t)
 	res := ingest(t, l, epubBook("Round Trip", uidA, prose(3, 3, nil)), "rt.epub", OutcomePublished)

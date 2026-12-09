@@ -267,9 +267,9 @@ func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match,
 			message: fmt.Sprintf("This file looks like a new version of %q, but its text is very different (%.0f%% similar). Update that book, or add this as a separate book?", b.Rec.Metadata.Title, sim*100)}, nil
 	}
 	// Rule 5: same title and primary author.
-	key := titleKey(r.Metadata)
 	for _, b := range books {
-		other := titleKey(b.Rec.Metadata)
+		both := hasIndex(r.Metadata) && hasIndex(b.Rec.Metadata)
+		key, other := titleKey(r.Metadata, both), titleKey(b.Rec.Metadata, both)
 		if !slices.Equal(numbers(key), numbers(other)) {
 			continue // "Volume 1" and "Volume 2" are different books
 		}
@@ -326,8 +326,11 @@ func weakIdentifier(v string) bool {
 	return strings.Trim(lv, "urn:uid-0") == "" || len(lv) < 6
 }
 
-// titleKey normalizes title and first author for fuzzy matching.
-func titleKey(m model.Metadata) string {
+// titleKey normalizes title and first author for fuzzy matching. With
+// withIndex, the series number is part of the key; match uses it only when
+// both books have one, since a copy whose metadata lacks the number is
+// more likely the same book than another volume.
+func titleKey(m model.Metadata, withIndex bool) string {
 	author := ""
 	if len(m.Authors) > 0 {
 		f := strings.Fields(m.Authors[0].Name)
@@ -336,7 +339,7 @@ func titleKey(m model.Metadata) string {
 		}
 	}
 	key := m.Title + " " + author
-	if m.Series != nil && m.Series.Index != nil {
+	if withIndex && hasIndex(m) {
 		key += fmt.Sprintf(" %g", *m.Series.Index)
 	}
 	var b strings.Builder
@@ -351,6 +354,8 @@ func titleKey(m model.Metadata) string {
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
 }
+
+func hasIndex(m model.Metadata) bool { return m.Series != nil && m.Series.Index != nil }
 
 // numbers lists the numbers in a title key, without leading zeros.
 func numbers(key string) []string {
