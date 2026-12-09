@@ -5,6 +5,11 @@
 #   dist/SHA256SUMS.txt
 #
 # Usage: scripts/release-windows.sh VERSION      (like 1.0.0 or 1.1.0-rc.1)
+#        scripts/release-windows.sh --check VERSION
+#
+# VERSION may start with a v, as a release tag does (v1.0.0). --check only
+# checks VERSION and builds nothing; CI uses it to check a release tag before
+# the build.
 #
 # Needs Go, zip, and the MinGW binutils (x86_64-w64-mingw32-windres; set
 # WINDRES to use another) for the program's icon, manifest and version
@@ -13,12 +18,15 @@
 # uncommitted changes unless ALLOW_DIRTY=1.
 set -euo pipefail
 
-version="${1:?usage: scripts/release-windows.sh VERSION (like 1.0.0)}"
+check=
+if [[ "${1:-}" == --check ]]; then check=1; shift; fi
+version="${1:?usage: scripts/release-windows.sh [--check] VERSION (like 1.0.0)}"
 version="${version#v}"
 if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "release-windows: VERSION must look like 1.2.3 or 1.2.3-rc.1, not \"$version\"" >&2
   exit 2
 fi
+if [[ -n "$check" ]]; then exit 0; fi
 major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
 windres="${WINDRES:-x86_64-w64-mingw32-windres}"
 for tool in go git zip sha256sum "$windres"; do

@@ -214,12 +214,15 @@ release zip and runs it on Windows with `scripts/smoke-windows.ps1`.
 
 **Releases.** `scripts/release-windows.sh VERSION` builds `dist/ebook_sync-VERSION-windows-x64.zip`
 (the program with the icon, version information and manifest from `build/windows/`, the Windows
-README and the license) and `dist/SHA256SUMS.txt`. It needs MinGW's `windres`, and the build is
-reproducible: the same commit, Go version and VERSION give the same zip. To publish a release,
-write its notes in `docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test,
-builds the zip, runs it on Windows, and then publishes the GitHub release with it. A release
-published by hand on github.com for a new tag `vVERSION` works too: CI adds the zip to it once
-the tests pass.
+README and the license) and `dist/SHA256SUMS.txt`. VERSION looks like `1.2.3`, or `1.2.3-rc.1`
+for a pre-release. It needs MinGW's `windres`, and the build is reproducible: the same commit, Go
+version and VERSION give the same zip. To publish a release, write its notes in
+`docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test, builds the zip, runs
+it on Windows, and then publishes the GitHub release with it. A release published by hand on
+github.com for a new tag `vVERSION` works too: CI adds the zip to it once the tests pass. Release
+tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag whose VERSION
+the script refuses, such as `v1.0`, with an error that says how to fix it: edit the release on
+github.com and change its tag to `vVERSION`.
 
 | Plan acceptance test | Covered by | How far |
 |---|---|---|

@@ -65,15 +65,32 @@ jobs:
           if-no-files-found: ignore
 
   windows-zip:
-    # The Windows release zip, built by scripts/release-windows.sh. A version
-    # tag (v1.2.3) builds that version; anything else builds
-    # 0.0.0-dev.<commit>. The notice gives the zip's SHA-256.
+    # The Windows release zip, built by scripts/release-windows.sh. A release
+    # tag (v1.2.3) builds that version. Any other tag fails here, before the
+    # build, with an error that says how to fix it; publish would otherwise
+    # skip it, leaving the release without a zip. Branches and pull requests
+    # build 0.0.0-dev.<commit>. The notice gives the zip's SHA-256.
     name: Windows release zip
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.build.outputs.version }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+      - name: Version
+        id: version
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/*)
+              # A release tag is v and a VERSION that the release script
+              # accepts. The script gets the whole tag and drops its v.
+              if [[ "$GITHUB_REF_NAME" != v* ]] || ! scripts/release-windows.sh --check "$GITHUB_REF_NAME"; then
+                echo "::error title=Release tag::The tag $GITHUB_REF_NAME is not a release tag, so CI builds no release zip for it. To fix it, edit the release on github.com and change its tag to the v form: release tags look like v1.2.3, or v1.2.3-rc.1 for a pre-release. CI then adds the zip."
+                exit 1
+              fi
+              version="${GITHUB_REF_NAME#v}" ;;
+            *) version="0.0.0-dev.${GITHUB_SHA::7}" ;;
+          esac
+          echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -82,14 +99,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends binutils-mingw-w64-x86-64 zip
       - name: Build
-        id: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          case "$GITHUB_REF" in
-            refs/tags/v*) version="${GITHUB_REF_NAME#v}" ;;
-            *) version="0.0.0-dev.${GITHUB_SHA::7}" ;;
-          esac
-          scripts/release-windows.sh "$version"
-          echo "version=$version" >>"$GITHUB_OUTPUT"
+          scripts/release-windows.sh "$VERSION"
           read -r sum file <dist/SHA256SUMS.txt
           echo "::notice title=$file::sha256 $sum, $(go version | cut -d' ' -f3)"
       - uses: actions/upload-artifact@v7
