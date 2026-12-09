@@ -407,8 +407,19 @@ func TestPairingEndpoints(t *testing.T) {
 		t.Errorf("after pairing: %+v, want this %s", got, out.DeviceID)
 	}
 	if st := stateOf(t, s); len(st.Devices) != 1 || st.Devices[0].ID != out.DeviceID {
-		t.Errorf("devices after pairing: %+v", st.Devices)
+		t.Fatalf("devices after pairing: %+v", st.Devices)
 	}
+
+	// The app warns when this computer no longer has the address the Kobo
+	// was given, as after the router hands out a new one.
+	if d := stateOf(t, s).Devices[0]; d.Host != "192.168.1.20" || !d.AddressOK {
+		t.Errorf("after pairing: host %q, address_ok %v", d.Host, d.AddressOK)
+	}
+	t.Setenv("EBSYNC_ADDRESS", "192.168.1.30")
+	if d := stateOf(t, s).Devices[0]; d.AddressOK {
+		t.Errorf("address_ok after the address changed to 192.168.1.30: %+v", d)
+	}
+	t.Setenv("EBSYNC_ADDRESS", "192.168.1.20")
 
 	w = postJSON(s, "/api/unpair", map[string]any{"volume": root})
 	var un map[string]string
