@@ -3,64 +3,209 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>ebook_sync</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/app.js" defer></script>
 </head>
 <body>
-<header class="top">
-  <h1>ebook_sync</h1>
-  <div id="devices-summary" class="summary"></div>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5z"/><path d="M5 20.5A2.5 2.5 0 0 0 7.5 23H19v-5"/><path d="M9 7.5h6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M19.43 10.42L21.92 10.7v2.6l-2.49.28-1.05 2.56 1.55 1.95-1.84 1.84-1.95-1.55-2.56 1.05-.28 2.49h-2.6l-.28-2.49-2.56-1.05-1.95 1.55-1.84-1.84 1.55-1.95-1.05-2.56-2.49-.28v-2.6l2.49-.28 1.05-2.56-1.55-1.95 1.84-1.84 1.95 1.55 2.56-1.05.28-2.49h2.6l.28 2.49 2.56 1.05 1.95-1.55 1.84 1.84-1.55 1.95z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9 16H3z"/><path d="M12 10v4.2M12 17.2v.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-usb" viewBox="0 0 24 24"><path d="M12 2.5v15"/><path d="M9.2 5.3L12 2.5l2.8 2.8"/><circle cx="12" cy="19.5" r="2"/><path d="M12 14l-4.5-2.2V9M12 12l4.5-2.2V7.5"/><circle cx="7.5" cy="8" r="1"/><path d="M15.5 6.5h2v2h-2z"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2.2"/><path d="M8.5 7h7M8.5 10.5h7M8.5 14h4.5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M5 19.5h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/></symbol>
+  <symbol id="i-sync" viewBox="0 0 24 24"><path d="M19.5 11A7.5 7.5 0 0 0 6.3 6.6L4.5 8.5"/><path d="M4.5 4.5v4h4"/><path d="M4.5 13a7.5 7.5 0 0 0 13.2 4.4l1.8-1.9"/><path d="M19.5 19.5v-4h-4"/></symbol>
+  <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.6M14.5 10.6A10 10 0 0 1 19 13M2 9.5a15 15 0 0 1 4.5-2.7M11 6a15 15 0 0 1 11 3.5"/><path d="M12 20h.01"/></symbol>
+</svg>
+
+<a class="skip" href="#library">Skip to the library</a>
+
+<header class="topbar">
+  <div class="brand"><svg class="icon"><use href="#i-book"/></svg><span>ebook_sync</span></div>
+  <button id="device-chip" class="chip" type="button" hidden></button>
+  <div class="spacer"></div>
+  <button id="add-books" class="btn primary" type="button"><svg class="icon"><use href="#i-plus"/></svg><span>Add books</span></button>
+  <button id="open-settings" class="btn icon-only" type="button" aria-label="Settings" title="Settings"><svg class="icon"><use href="#i-gear"/></svg></button>
+  <input id="file-input" type="file" multiple hidden accept=".epub,.kepub,.txt,.mobi,.azw,.azw3,.prc,application/epub+zip,text/plain">
 </header>
 
-<main>
-  <section id="drop" class="drop" tabindex="0" aria-label="Add books">
-    <p><strong>Drop .epub, .txt or .mobi files here</strong>, or <label class="link">choose files<input id="file-input" type="file" multiple hidden></label>.</p>
-    <p class="muted">Files you put in <code id="folder"></code> are added too. Then tap <strong>Sync</strong> on your Kobo.</p>
-    <ul id="uploads" class="uploads"></ul>
+<div id="offline" class="banner bad" role="alert" hidden>
+  <svg class="icon"><use href="#i-wifi-off"/></svg>
+  <div><strong>ebook_sync is not answering.</strong> It may have been closed. Start it again and this page reconnects by itself.</div>
+</div>
+<div id="banners"></div>
+
+<main id="main">
+  <div id="loading" class="loading"><span class="spinner"></span> Loading…</div>
+
+  <section id="setup" class="panel setup" hidden aria-labelledby="setup-title">
+    <h2 id="setup-title">Set up your Kobo</h2>
+    <p class="lede">Three steps, once. After that, new books reach your Kobo when you tap Sync.</p>
+    <ol class="steps">
+      <li id="step-connect" class="step">
+        <div class="step-num" aria-hidden="true"><span>1</span><svg class="icon"><use href="#i-check"/></svg></div>
+        <div class="step-body">
+          <h3>Connect your Kobo by USB</h3>
+          <p>Plug it into this computer and tap <b>Connect</b> on its screen. ebook_sync changes one setting on it, so it syncs with this computer, and keeps a backup of the original.</p>
+          <div class="pair-slot"></div>
+        </div>
+      </li>
+      <li id="step-sync" class="step">
+        <div class="step-num" aria-hidden="true"><span>2</span><svg class="icon"><use href="#i-check"/></svg></div>
+        <div class="step-body">
+          <h3>Eject it and tap Sync</h3>
+          <p class="eject-text"></p>
+          <div id="sync-wait" class="note" hidden></div>
+        </div>
+      </li>
+      <li id="step-books" class="step">
+        <div class="step-num" aria-hidden="true"><span>3</span><svg class="icon"><use href="#i-check"/></svg></div>
+        <div class="step-body">
+          <h3>Add books</h3>
+          <p>Drop .epub, .txt or .mobi files on this page, click <b>Add books</b>, or put them in your Kobo folder. They arrive at the next Sync.</p>
+        </div>
+      </li>
+    </ol>
   </section>
 
-  <section id="attention" hidden>
-    <h2>Needs your decision</h2>
+  <section id="attention" class="attention" hidden aria-labelledby="attention-title">
+    <h2 id="attention-title">Needs your decision</h2>
     <div id="intake"></div>
     <div id="missing"></div>
   </section>
 
-  <section>
+  <section id="library" class="library" aria-labelledby="library-title" hidden>
     <div class="section-head">
-      <h2>Library <span id="count" class="muted"></span></h2>
-      <input id="filter" type="search" placeholder="Filter by title or author" aria-label="Filter books">
+      <h2 id="library-title">Library <span id="count" class="count"></span></h2>
+      <div class="tools">
+        <input id="filter" type="search" placeholder="Search title or author" aria-label="Search the library">
+        <select id="sort" aria-label="Sort the library">
+          <option value="updated">Recently changed</option>
+          <option value="title">Title</option>
+          <option value="author">Author</option>
+        </select>
+      </div>
     </div>
     <div id="books" class="books"></div>
-    <p id="empty" class="muted" hidden>No books yet.</p>
-  </section>
-
-  <section>
-    <h2>Kobos</h2>
-    <div id="devices"></div>
-    <div class="pair">
-      <h3>Pair a Kobo over USB</h3>
-      <p class="muted">Connect the Kobo with a USB cable and tap <em>Connect</em> on it. Pairing changes one setting on the Kobo and keeps a backup of the original.</p>
-      <button id="find-kobo" type="button">Look for a connected Kobo</button>
-      <div id="volumes"></div>
+    <p id="no-match" class="muted" hidden>No book matches your search.</p>
+    <div id="empty" class="empty" hidden>
+      <svg class="icon"><use href="#i-book"/></svg>
+      <h3>Your library is empty</h3>
+      <p>Drop .epub, .txt or .mobi files anywhere on this page, or put them in your Kobo folder:</p>
+      <p><code id="empty-folder"></code></p>
+      <div class="row-actions center">
+        <button id="empty-add" class="btn primary" type="button"><svg class="icon"><use href="#i-plus"/></svg>Add books</button>
+        <button id="empty-open" class="btn" type="button"><svg class="icon"><use href="#i-folder"/></svg>Open the Kobo folder</button>
+      </div>
     </div>
   </section>
 
-  <section id="trash-section" hidden>
-    <h2>Trash</h2>
-    <p class="muted">Deleted books can be restored for 30 days. Restoring sends them back to your Kobo.</p>
-    <div id="trash"></div>
+  <section id="kobos" class="kobos" aria-labelledby="kobos-title" hidden>
+    <h2 id="kobos-title">Kobo</h2>
+    <div id="devices" class="devices"></div>
+    <details id="usb" class="panel usb">
+      <summary><svg class="icon"><use href="#i-usb"/></svg>Pair, re-pair or unpair a Kobo over USB</summary>
+      <div class="pair-slot"></div>
+    </details>
   </section>
 
-  <section>
-    <h2>Activity</h2>
+  <section id="trash-section" class="trash" hidden aria-labelledby="trash-title">
+    <details id="trash-details">
+      <summary><h2 id="trash-title">Trash <span id="trash-count" class="count"></span></h2></summary>
+      <p class="muted" id="trash-note"></p>
+      <div id="trash" class="rows"></div>
+    </details>
+  </section>
+
+  <section id="activity" class="activity" aria-labelledby="activity-title" hidden>
+    <h2 id="activity-title">Activity</h2>
     <ol id="events" class="events"></ol>
+    <button id="more-events" class="btn link" type="button" hidden>Show more</button>
   </section>
 </main>
 
-<dialog id="detail">
-  <form method="dialog" class="close-row"><button aria-label="Close">Close</button></form>
-  <div id="detail-body"></div>
+<footer class="footer" id="footer" hidden>
+  <span id="version"></span>
+  <span class="sep" aria-hidden="true">·</span>
+  <button id="open-data" class="btn link" type="button">Open the data folder</button>
+  <span class="sep" aria-hidden="true">·</span>
+  <span>Not affiliated with Rakuten Kobo.</span>
+</footer>
+
+<div id="drag-overlay" class="drag-overlay" hidden>
+  <div class="drag-box"><svg class="icon"><use href="#i-plus"/></svg><span>Drop books to add them</span></div>
+</div>
+
+<aside id="uploads" class="uploads" hidden aria-labelledby="uploads-title">
+  <div class="uploads-head">
+    <strong id="uploads-title">Adding books</strong>
+    <button id="uploads-close" class="btn icon-only small" type="button" aria-label="Close the list"><svg class="icon"><use href="#i-x"/></svg></button>
+  </div>
+  <ul id="upload-list" aria-live="polite"></ul>
+</aside>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<dialog id="detail" class="sheet" aria-labelledby="detail-title">
+  <div class="sheet-bar">
+    <button id="detail-close" class="btn icon-only" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+  </div>
+  <div id="detail-head" class="detail-head"></div>
+  <section id="detail-kobo-section"><h3>On your Kobo</h3><div id="detail-kobo"></div></section>
+  <section><h3>Details</h3><div id="detail-form"></div></section>
+  <section id="detail-updates-section"><h3>Updates</h3><div id="detail-updates"></div></section>
+  <section><h3>History</h3><div id="detail-history"></div></section>
+  <div id="detail-actions" class="row-actions spread"></div>
+</dialog>
+
+<dialog id="settings" class="sheet narrow" aria-labelledby="settings-title">
+  <form id="settings-form" novalidate>
+    <div class="sheet-bar">
+      <h2 id="settings-title">Settings</h2>
+      <button id="settings-close" class="btn icon-only" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <label class="field" for="set-folder">
+      <span>Kobo folder</span>
+      <small>Books you put in this folder, or its subfolders, are added to your library.</small>
+    </label>
+    <div class="input-row">
+      <input id="set-folder" type="text" spellcheck="false" autocomplete="off">
+      <button id="set-folder-open" class="btn" type="button"><svg class="icon"><use href="#i-folder"/></svg>Open</button>
+    </div>
+    <label class="field" for="set-cap">
+      <span>New books per Sync</span>
+      <small>Each Sync brings up to this many new books; tap Sync again for the next ones.</small>
+    </label>
+    <input id="set-cap" type="number" min="1" max="50" step="1" inputmode="numeric">
+    <section class="about">
+      <h3>About this computer</h3>
+      <dl id="settings-info" class="kv"></dl>
+    </section>
+    <p id="set-error" class="error-text" role="alert" hidden></p>
+    <div class="row-actions end sheet-foot">
+      <button id="settings-cancel" class="btn" type="button">Cancel</button>
+      <button class="btn primary" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm" class="sheet confirm" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <div id="confirm-body"></div>
+    <div class="row-actions end">
+      <button id="confirm-cancel" class="btn" value="cancel">Cancel</button>
+      <button id="confirm-ok" class="btn primary" value="ok">OK</button>
+    </div>
+  </form>
 </dialog>
 </body>
 </html>
