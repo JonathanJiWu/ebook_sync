@@ -1,0 +1,6 @@
+# Release builds (scripts/release-windows.sh)
+/dist/
+# Windows resources the release script makes for the build
+/cmd/ebsync/*.syso
+# Browser test dependencies (cd e2e && npm install)
+/e2e/node_modules/
