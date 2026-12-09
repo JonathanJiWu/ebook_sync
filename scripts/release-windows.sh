@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Builds the Windows release of ebook_sync:
+#
+#   dist/ebook_sync-VERSION-windows-x64.zip   ebsync.exe, README-Windows.txt, LICENSE.txt
+#   dist/SHA256SUMS.txt
+#
+# Usage: scripts/release-windows.sh VERSION      (like 0.1.0 or 0.2.0-rc.1)
+#
+# Needs Go, zip, and the MinGW binutils (x86_64-w64-mingw32-windres; set
+# WINDRES to use another) for the program's icon, manifest and version
+# information. The build is reproducible: the same commit, Go version and
+# VERSION give the same zip, byte for byte. It refuses a working tree with
+# uncommitted changes unless ALLOW_DIRTY=1.
+set -euo pipefail
+
+version="${1:?usage: scripts/release-windows.sh VERSION (like 0.1.0)}"
+version="${version#v}"
+if ! [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "release-windows: VERSION must look like 1.2.3 or 1.2.3-rc.1, not \"$version\"" >&2
+  exit 2
+fi
+major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+windres="${WINDRES:-x86_64-w64-mingw32-windres}"
+for tool in go git zip sha256sum "$windres"; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "release-windows: $tool not found" >&2
+    exit 1
+  fi
+done
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+if [[ -n "$(git status --porcelain)" && "${ALLOW_DIRTY:-}" != 1 ]]; then
+  echo "release-windows: the working tree has uncommitted changes (ALLOW_DIRTY=1 builds anyway)" >&2
+  exit 1
+fi
+
+name="ebook_sync-$version-windows-x64"
+work="$(mktemp -d)"
+syso="cmd/ebsync/rsrc_windows_amd64.syso" # linked into windows/amd64 builds only
+trap 'rm -rf "$work" "$syso"' EXIT
+stage="$work/$name"
+mkdir -p "$stage" dist
+
+# Icon, manifest and version information. windres runs without a C
+# preprocessor, so the template's comment lines are dropped here.
+grep -v '^[[:space:]]*//' build/windows/ebsync.rc.in | sed \
+  -e "s|@ICON@|$root/build/windows/ebsync.ico|" \
+  -e "s|@MANIFEST@|$root/build/windows/ebsync.manifest|" \
+  -e "s|@MAJOR@|$major|g; s|@MINOR@|$minor|g; s|@PATCH@|$patch|g; s|@VERSION@|$version|g" \
+  >"$work/ebsync.rc"
+"$windres" --preprocessor=cat -i "$work/ebsync.rc" -O coff -o "$syso"
+
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
+  -ldflags "-s -w -X main.version=v$version" -o "$stage/ebsync.exe" ./cmd/ebsync
+
+# Text files get Windows line endings for Notepad.
+sed -e "s/@VERSION@/$version/g" -e 's/$/\r/' build/windows/README-Windows.txt >"$stage/README-Windows.txt"
+sed -e 's/$/\r/' LICENSE >"$stage/LICENSE.txt"
+
+# Fixed modes and file times (the commit's), so the zip is reproducible.
+chmod 0755 "$stage/ebsync.exe"
+chmod 0644 "$stage/README-Windows.txt" "$stage/LICENSE.txt"
+epoch="$(git log -1 --format=%ct)"
+touch -d "@$epoch" "$stage"/*
+rm -f "dist/$name.zip"
+(cd "$stage" && TZ=UTC zip -X -q -9 "$root/dist/$name.zip" ebsync.exe README-Windows.txt LICENSE.txt)
+(cd dist && sha256sum "$name.zip" >SHA256SUMS.txt)
+
+go version -m "$stage/ebsync.exe" | sed -n '1p;/vcs\./p'
+ls -l "dist/$name.zip"
+cat dist/SHA256SUMS.txt

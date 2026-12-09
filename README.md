@@ -5,19 +5,36 @@ and update them in place, on stock firmware. One USB session points the Kobo's s
 your computer. After that, the Kobo's own **Sync** button brings new books, updated editions and
 deletions, under stable IDs, while store purchases keep syncing as before.
 
-**Status: MVP, not yet tested on a real Kobo.** Everything below runs against a simulated Kobo
-and a fake store (see [Verification](#verification)). The firmware behavior it relies on is listed
-as open questions in section 9 of the [plan](docs/PRODUCT_PLAN.md). Check those on a device you can
-afford to reset before trusting it with your library. Not affiliated with Rakuten Kobo.
+**Status: early release, not yet tested on a real Kobo.** Version 0.1.0 for Windows is on the
+[Releases](https://github.com/JonathanJiWu/ebook_sync/releases) page. Everything below runs
+against a simulated Kobo and a fake store (see [Verification](#verification)). The firmware
+behavior it relies on is listed as open questions in section 9 of the [plan](docs/PRODUCT_PLAN.md).
+Check those on a device you can afford to reset before trusting it with your library. Not
+affiliated with Rakuten Kobo.
 
 ## Quick start
+
+### Windows
+
+Download `ebook_sync-<version>-windows-x64.zip` from
+[Releases](https://github.com/JonathanJiWu/ebook_sync/releases), extract it, and double-click
+`ebsync.exe`. The app opens in your browser and takes you through setup: connect the Kobo by USB
+and tap *Connect* on it, click **Find my Kobo** and **Pair this Kobo**, then eject the Kobo and tap
+**Sync** on it. The program is not signed, so SmartScreen may ask first (*More info*, *Run
+anyway*). When Windows asks about the network, allow ebsync on private networks: that is how the
+Kobo reaches your computer. `README-Windows.txt` in the zip has the rest.
+
+### From source, on any system
 
 Building needs Go 1.26. The build is pure Go (no C compiler), so it cross-compiles for macOS,
 Windows and Linux.
 
 ```sh
 go build -o ebsync ./cmd/ebsync
+./ebsync        # starts the hub and opens the app, which takes you through setup
 ```
+
+Or use the command line:
 
 1. **Pair once over USB.** Connect the Kobo, tap *Connect* on it, then run:
 
@@ -76,6 +93,7 @@ file.
 
 | Command | What it does |
 |---|---|
+| `ebsync` | What double-clicking runs: `serve --open`, or, if the hub is already running, open its app |
 | `ebsync serve [--folder DIR] [--port N] [--ui-port N] [--no-watch] [--open] [-v]` | Run the Kobo endpoint, the app and the folder watcher |
 | `ebsync pair [--volume DIR] [--ip ADDR] [--force]` / `unpair [--volume DIR]` | Point a USB-connected Kobo at this computer, or restore it |
 | `ebsync add FILE...` / `resolve INTAKE_ID new\|update\|dismiss\|encoding:NAME` | Add books; answer a question about one |
@@ -83,9 +101,12 @@ file.
 | `ebsync rm [--yes] BOOK` / `restore BOOK` / `rollback BOOK REV` | Trash, restore, republish an earlier revision |
 | `ebsync convert FILE [-o OUT] [--epub]` | Convert one file without adding it |
 | `ebsync devices` / `doctor` | Paired Kobos; a check of ports, addresses, the store and connected Kobos |
+| `ebsync version` / `help` | The version; the list of commands |
 
 `BOOK` is a book ID or a unique prefix of one. `--data DIR` (or `EBSYNC_DATA`) selects the data
-directory.
+directory. `EBSYNC_ADDRESS` (IPv4 addresses separated by commas) replaces the addresses the hub
+detects for this computer, for networks where it picks the wrong one. With `EBSYNC_NO_BROWSER=1`
+it does not open the browser or the file manager, and shows the link or the folder instead.
 
 ## Data and configuration
 
@@ -99,6 +120,7 @@ It holds:
 | `blobs/sha256/` | Content-addressed sources, artifacts and covers; never modified in place |
 | `config.json` | Settings, below |
 | `ui-secret` | The app's sign-in secret (mode 0600) |
+| `ebsync.log` | The hub's log; a hub that starts when it is over 4 MB starts it afresh |
 | `backups/<serial>/` | The Kobo's conf before each pairing, and a copy of its database |
 
 `config.json` (written with defaults on first run):
@@ -143,7 +165,7 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 
 | Package | Role |
 |---|---|
-| `cmd/ebsync` | The command-line tool |
+| `cmd/ebsync` | The program: the app launcher (no command) and the command-line tool |
 | `internal/hub` | Configuration, data directory, servers, pairing workflow |
 | `internal/gateway` | The Kobo sync API: initialization, sync tokens and batches, downloads, covers, state, store passthrough |
 | `internal/library` | Ingest and identity resolution, revisions, delivery policies, rollback, trash, per-device ledger |
@@ -152,13 +174,15 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 | `internal/cover`, `imaging` | Cover normalization and generation, resizing |
 | `internal/store`, `jcs`, `model` | SQLite and blob storage; canonical JSON; the record types of the [schemas](docs/schemas/) |
 | `internal/pairing`, `watch`, `web` | USB pairing; the folder watcher; the local app |
-| `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store, generated books, schema validation |
+| `internal/desktop` | Opening the app in the browser and folders in the file manager |
+| `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store (and the `kobosim` command), generated books (`mkfixtures`), schema validation |
+| `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build and its Windows smoke test |
 
 ## Verification
 
 ```sh
 go test ./...                        # unit, simulated-device and end-to-end tests
-go test -race ./internal/gateway/    # the sync engine under the race detector
+go test -race ./...                  # the same under the race detector
 go test ./internal/pipeline/ -run '^$' -fuzz FuzzEPUBChapter -fuzztime 10m -fuzzminimizetime 50x
 go test ./internal/pipeline/ -run '^$' -fuzz FuzzAnalyze -fuzztime 10m -fuzzminimizetime 50x
 go test ./internal/pairing/ -run '^$' -fuzz FuzzSetKeys -fuzztime 10m
@@ -168,15 +192,36 @@ The simulated Kobo (`internal/kobosim`) behaves the way the plan assumes Nickel 
 entitlements by ID, drops a downloaded copy when the download URL changes, and removes books
 marked `IsRemoved`. A test passing therefore shows that the hub keeps its side of the protocol
 consistent. It does not show that a real Kobo behaves this way; that is what the plan's Phase 0
-is for. Records and manifests are validated against the JSON Schemas in the tests. Before this
-commit the fuzz targets ran for 1–2 minutes each without a failure. One check was run outside the
-test suite: the built binary paired a fake USB volume, imported from the watched folder, served
-sync and downloads to a scripted client, and rendered the app in headless Chromium with no
-console errors.
+is for. Records and manifests are validated against the JSON Schemas in the tests. When the MVP
+was committed, the fuzz targets ran for 1–2 minutes each without a failure. The tests in
+`cmd/ebsync` run the program itself: the library commands, pairing, a start as by double-clicking,
+a second start, and a port in use.
+
+**Browser tests.** `e2e/ui.test.js` builds `ebsync`, starts it the way double-clicking does, and
+drives the app in Chromium while `kobosim` plays the Kobo: setup and pairing over USB, the first
+Sync, adding books (file chooser, drag and drop, the watched folder), batches, editing, held
+updates, questions about a book, delete and restore, a book removed on the Kobo, settings, light,
+dark and narrow windows, a hub that stops and comes back, a second start, and unpairing. It needs
+Node 22:
+
+```sh
+cd e2e && npm install && npx playwright install chromium && npm test
+```
+
+**CI** (`.github/workflows/ci.yml`) runs `go vet` and the tests on Linux, Windows and macOS, the
+race detector on Linux, and the browser tests on Linux and Windows. It also builds the Windows
+release zip and runs it on Windows with `scripts/smoke-windows.ps1`.
+
+**Releases.** `scripts/release-windows.sh VERSION` builds `dist/ebook_sync-VERSION-windows-x64.zip`
+(the program with the icon, version information and manifest from `build/windows/`, the Windows
+README and the license) and `dist/SHA256SUMS.txt`. It needs MinGW's `windres`, and the build is
+reproducible: the same commit, Go version and VERSION give the same zip. To publish a release,
+write its notes in `docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test,
+builds the zip, runs it on Windows, and then publishes the GitHub release.
 
 | Plan acceptance test | Covered by | How far |
 |---|---|---|
-| AT-01 Onboarding | `hub.TestPairSyncUnpair`, `pairing.TestPairAndUnpair` | Simulated: one `api_endpoint`, backups on both sides, first Sync delivers the welcome book |
+| AT-01 Onboarding | `hub.TestPairSyncUnpair`, `pairing.TestPairAndUnpair`, `e2e/ui.test.js` | Simulated: one `api_endpoint`, backups on both sides, first Sync delivers the welcome book; the app's setup steps in a browser |
 | AT-02 Endpoint persistence | none | Needs hardware |
 | AT-03 First EPUB | `gateway.TestFirstSync`, `pipeline.TestEPUBPipeline` | Simulated; timings and the kepub renderer need hardware |
 | AT-04 TXT in Windows-1252 | `pipeline.TestTXT` | Partial: decoding, headings, reflow |
@@ -197,11 +242,13 @@ console errors.
 | AT-20 Crash safety | none | By design (SQLite transactions, atomic blob writes), not tested |
 | AT-24 Rollback | `library.TestEditRollbackTrash`, `web.TestUploadAndActions` | Simulated |
 | AT-25 Device reset | `gateway.TestDeviceReset` | Simulated |
+| AT-26 IP drift | `web.TestPairingEndpoints` | Partial: the app warns when this computer's address changes and offers pairing again over USB |
 
 ## Known limitations and differences from the plan
 
-- A local web app instead of the desktop app in the plan; there is no onboarding wizard beyond
-  `ebsync pair` and the app's pairing panel. Pairing does not eject the Kobo for you.
+- A local web app, opened by double-clicking the program, instead of the desktop app in the plan:
+  no installer, tray icon or start at sign-in (README-Windows.txt explains a Startup shortcut),
+  and the Windows program is not code-signed. Pairing does not eject the Kobo for you.
 - Each sync response carries either one hub batch or one page from the store, never both. The
   plan (section 5.6, step 3) merges them into one response.
 - Device HMAC keys are kept in the SQLite database, not the OS keychain (plan section 7.3), and
@@ -216,8 +263,9 @@ console errors.
 - A corrupt artifact is detected and quarantined, but not rebuilt automatically.
 - Trashed books cannot be restored after 30 days, but their files are not deleted: blob garbage
   collection is not implemented.
-- Not implemented yet: IP-drift and endpoint-reset alerts (AT-26, AT-27), firewall checks
-  (AT-17), trusted-network detection, merging and splitting books, watching `~/Downloads`, and the
+- Not implemented yet: endpoint-reset alerts (AT-27), firewall checks (AT-17), keeping a Kobo
+  syncing when this computer's address changes (the app only warns; AT-26), trusted-network
+  detection, merging and splitting books, watching `~/Downloads`, and the
   Phase 2 and 3 features (automatic re-download, HTTPS endpoint, relay, quick-send, highlight
   export).
 
@@ -226,4 +274,5 @@ console errors.
 | Document | What it covers |
 |---|---|
 | [`docs/PRODUCT_PLAN.md`](docs/PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
+| [`docs/releases/`](docs/releases/) | Release notes, one file per version tag, which CI publishes with the release |
 | [`docs/schemas/`](docs/schemas/) | JSON Schemas (2020-12) for the library manifest and the book revision record; `check_schemas.py` validates the examples (needs `pip install "jsonschema>=4.18"`) |
