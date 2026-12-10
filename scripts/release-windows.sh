@@ -13,9 +13,12 @@
 #
 # Needs Go, zip, and the MinGW binutils (x86_64-w64-mingw32-windres; set
 # WINDRES to use another) for the program's icon, manifest and version
-# information. The build is reproducible: the same commit, Go version and
-# VERSION give the same zip, byte for byte. It refuses a working tree with
-# uncommitted changes unless ALLOW_DIRTY=1.
+# information. The build is reproducible: the same commit, v tag, Go version
+# and VERSION give the same zip, byte for byte. The tag counts because Go
+# writes the module version into the program from git (v1.2.3 on a commit
+# tagged v1.2.3, otherwise a pseudo-version), so rebuild a release in a
+# checkout of its tag. It refuses a working tree with uncommitted changes
+# unless ALLOW_DIRTY=1.
 set -euo pipefail
 
 check=

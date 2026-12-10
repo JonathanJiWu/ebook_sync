@@ -215,8 +215,12 @@ release zip and runs it on Windows with `scripts/smoke-windows.ps1`.
 **Releases.** `scripts/release-windows.sh VERSION` builds `dist/ebook_sync-VERSION-windows-x64.zip`
 (the program with the icon, version information and manifest from `build/windows/`, the Windows
 README and the license) and `dist/SHA256SUMS.txt`. VERSION looks like `1.2.3`, or `1.2.3-rc.1`
-for a pre-release. It needs MinGW's `windres`, and the build is reproducible: the same commit, Go
-version and VERSION give the same zip. To publish a release, write its notes in
+for a pre-release. It needs MinGW's `windres`, and the build is reproducible: the same commit,
+`v` tag, Go version and VERSION give the same zip. The tag counts because Go writes the module
+version into the program from git: `v1.2.3` on a commit tagged `v1.2.3`, and otherwise a
+pseudo-version made from the commit's time and hash. So a zip built before its tag was pushed,
+or in a clone without tags, differs from the released one. To check a release, build it after
+`git checkout vVERSION`. To publish a release, write its notes in
 `docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test, builds the zip, runs
 it on Windows, and then publishes the GitHub release with it. A release published by hand on
 github.com for a new tag `vVERSION` works too: CI adds the zip to it once the tests pass. Release
