@@ -32,6 +32,9 @@ const dirs = {
   vol: path.join(tmp, "KOBOeReader"),
 };
 const LAN = "192.168.1.20"; // what the hub offers the Kobo (EBSYNC_ADDRESS)
+// The app writes paths on the Kobo as this computer writes them (\ on Windows).
+const confShown = path.join(".kobo", "Kobo", "Kobo eReader.conf");
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const ports = {};
 let hub = null;
 let hubOut = "";
@@ -238,7 +241,7 @@ describe("ebook_sync app", () => {
     assert.match(await vol.textContent(), /Syncs with the Kobo store/);
     assert.match(await vol.textContent(), new RegExp(`reach this computer at ${LAN.replaceAll(".", "\\.")}`));
     await page.click(".pair > .explain summary");
-    assert.match(await page.textContent(".pair > .explain"), /One line in one file: api_endpoint in \.kobo\/Kobo\/Kobo eReader\.conf/);
+    assert.match(await page.textContent(".pair > .explain"), new RegExp(`One line in one file: api_endpoint in ${escapeRe(confShown)},`));
     stockConf = conf();
     await vol.locator("text=Pair this Kobo").click();
     await page.locator(".success", { hasText: "Paired" }).waitFor();
@@ -250,7 +253,8 @@ describe("ebook_sync app", () => {
     assert.equal(await page.textContent(".success .diff .del"), "Before: api_endpoint=https://storeapi.kobo.com");
     assert.equal(await page.textContent(".success .diff .ins"), `Now: api_endpoint=http://${LAN}:${ports.kobo}/kobo/…`);
     const changed = await page.textContent(".success .explain");
-    assert.match(changed, /on the Kobo: \.kobo\/Kobo\/Kobo eReader\.conf\.ebsync-\d{8}T\d{6}Z/);
+    assert.match(changed, new RegExp(`One line in ${escapeRe(confShown)}, the Kobo's settings file`));
+    assert.match(changed, new RegExp(`on the Kobo: ${escapeRe(confShown)}\\.ebsync-\\d{8}T\\d{6}Z`));
     assert.match(changed, /on this computer: .*backups.*Kobo eReader\.conf\.ebsync-/);
     assert.equal(await page.isVisible(".pair > .explain"), false, "the general explanation gives way to the card");
     await page.locator("#step-connect.done").waitFor();
