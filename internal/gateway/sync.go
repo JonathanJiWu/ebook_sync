@@ -28,6 +28,7 @@ type syncToken struct {
 	Sess      string  `json:"sess"`
 	Batch     *string `json:"batch"`
 	NewInSess int     `json:"new_in_sess"`
+	Pages     int     `json:"pages,omitempty"` // hub pages sent in this session
 	Store     *string `json:"store"`
 	Cont      bool    `json:"cont"` // the response carrying this token said "continue"
 }
@@ -108,7 +109,7 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 	kind, tok := decodeToken(dev.HMACKey, dev.ID, raw)
 
 	storeTok := ""
-	sess, newIn, newSession := "", 0, true
+	sess, newIn, pages, newSession := "", 0, 0, true
 	var events [][2]string
 	err := g.S.Tx(r.Context(), func(tx *sql.Tx) error {
 		switch kind {
@@ -135,7 +136,7 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 				events = append(events, [2]string{"batch_lost", "a response did not reach the Kobo; resending"})
 			}
 			if tok.Cont {
-				sess, newIn, newSession = tok.Sess, tok.NewInSess, false
+				sess, newIn, pages, newSession = tok.Sess, tok.NewInSess, tok.Pages, false
 			}
 		case tokForeign, tokNone:
 			if kind == tokForeign {
@@ -173,6 +174,16 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 		return
 	}
 	picks, newCount := g.pick(st, newIn)
+	if len(picks) > 0 && pages >= g.cfg.MaxHubPages {
+		// A safety stop: one Sync never runs on past MaxHubPages hub pages,
+		// whatever the hub has to send, so the Kobo is never kept syncing.
+		// The rest goes with the next Sync.
+		if pages == g.cfg.MaxHubPages {
+			g.L.Event(dev.ID, "", "sync_paused", "sent %d pages in one Sync; the rest comes with the next Sync", pages)
+			pages++ // noted once per session
+		}
+		picks, newCount = nil, 0
+	}
 	if len(picks) > 0 {
 		envs, ledger := g.envelopes(picks, dev)
 		batchID := randomID()
@@ -186,12 +197,11 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "internal error"})
 			return
 		}
-		nt := syncToken{V: 1, Dev: dev.ID, Sess: sess, Batch: &batchID, NewInSess: newIn + newCount, Store: strPtr(storeTok), Cont: true}
+		nt := syncToken{V: 1, Dev: dev.ID, Sess: sess, Batch: &batchID, NewInSess: newIn + newCount, Pages: pages + 1, Store: strPtr(storeTok), Cont: true}
 		h := w.Header()
-		h.Set("Content-Type", "application/json; charset=utf-8")
 		h.Set("X-Kobo-Synctoken", encodeToken(dev.HMACKey, nt))
 		h.Set("X-Kobo-Sync", "continue")
-		_, _ = w.Write(ej)
+		writeBody(w, http.StatusOK, jsonType, ej)
 		g.L.Event(dev.ID, "", "batch_sent", "%d change(s)", len(picks))
 		return
 	}
@@ -215,14 +225,13 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 			w.Header()[k] = v
 		}
 	}
-	nt := syncToken{V: 1, Dev: dev.ID, Sess: sess, NewInSess: newIn, Store: strPtr(storeTok), Cont: more}
+	nt := syncToken{V: 1, Dev: dev.ID, Sess: sess, NewInSess: newIn, Pages: pages, Store: strPtr(storeTok), Cont: more}
 	h := w.Header()
-	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("X-Kobo-Synctoken", encodeToken(dev.HMACKey, nt))
 	if more {
 		h.Set("X-Kobo-Sync", "continue")
 	}
-	_, _ = w.Write(body)
+	writeBody(w, http.StatusOK, jsonType, body)
 }
 
 type pickItem struct {

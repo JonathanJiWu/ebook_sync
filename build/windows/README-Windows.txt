@@ -9,6 +9,10 @@ It has been tested with a simulated Kobo that makes the requests of a
 Kobo Libra 2 on firmware 4.x, but not yet with a real Kobo. Try it on a
 Kobo whose library you can download again.
 
+On the Kobo, pairing changes one line in one settings file, and keeps
+copies of the file on the Kobo and on this computer. "Going back to the
+Kobo store" below says how to undo it, with or without ebook_sync.
+
 Not affiliated with Rakuten Kobo.
 
 
@@ -75,6 +79,11 @@ If the Kobo does not get your books
   browser). If the page does not load, the Kobo cannot reach this computer.
 - If this computer's address changed, the app says so. Pair the Kobo again
   over USB.
+- The Kobo's first Sync needs this computer to reach the Kobo store once.
+  If the app says the store could not be reached, check that this
+  computer is online, then tap Sync again.
+- Do not sign out of the Kobo or reset it to fix syncing: a reset erases
+  books and notes that were not synced. Unpair it instead (below).
 
 
 Going back to the Kobo store
@@ -84,6 +93,40 @@ In the app, open "Pair, re-pair or unpair a Kobo over USB" with the Kobo
 connected, and click "Unpair". This restores the Kobo's original sync
 settings. Then you can delete the ebook_sync folder and
 %LOCALAPPDATA%\ebook_sync.
+
+Without ebook_sync: connect the Kobo and tap Connect. In File Explorer,
+turn on "Hidden items" in the View menu, and open the folder .kobo\Kobo
+on the Kobo's drive. Open the file "Kobo eReader.conf" with Notepad (not
+a word processor). Under [OneStoreServices], change the line that starts
+with api_endpoint= to:
+
+    api_endpoint=https://storeapi.kobo.com
+
+Save the file, eject the Kobo, and tap Sync on it.
+
+
+If the Kobo is stuck or will not start
+--------------------------------------
+
+These are Kobo's own steps for the Libra 2.
+
+- Restart it: charge it for at least an hour, hold the power button for
+  at least 10 seconds until it turns off, then press it for about
+  2 seconds.
+- If one book makes it crash and it still gets to the Home screen, remove
+  that book from My Books (press and hold the book). ebook_sync does not
+  send a book removed on the Kobo again.
+- Factory reset: More > Settings > Device information > Factory reset
+  (under Advanced) > Reset now.
+- If it will not start: charge it for at least an hour. If its light
+  flashes, hold the power button for at least 10 seconds until the light
+  goes off. Then hold a page-turn button and press and hold the power
+  button until the screen flashes (about 30 seconds), and set the Kobo up
+  again.
+
+A reset erases the books on the Kobo (store purchases can be downloaded
+again), notes that were not synced, the sign-in and the settings.
+ebook_sync keeps your books: pair the Kobo again and tap Sync.
 
 
 More

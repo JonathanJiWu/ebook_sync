@@ -111,6 +111,11 @@ func (d *Device) Do(method, path string, body []byte, hdr map[string]string) (*h
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
+	if err == nil && resp.ContentLength < 0 && !resp.Uncompressed && method != http.MethodHead {
+		// Nickel has been seen to fail on chunked replies, so the simulated
+		// device refuses any reply that does not say its length.
+		err = fmt.Errorf("kobosim: %s %s: the reply has no Content-Length", method, path)
+	}
 	return resp, b, err
 }
 
@@ -262,7 +267,7 @@ func (d *Device) Visible() map[string]*Book {
 }
 
 // Download fetches a book the user tapped and checks it the way the
-// device would: the size must match the entitlement.
+// device would: the Content-Length and the size must match the entitlement.
 func (d *Device) Download(id string) error {
 	b := d.Books[id]
 	if b == nil || b.Removed {
@@ -274,6 +279,9 @@ func (d *Device) Download(id string) error {
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("download: %s", resp.Status)
+	}
+	if resp.ContentLength != b.Size {
+		return fmt.Errorf("download: Content-Length %d, entitlement says %d", resp.ContentLength, b.Size)
 	}
 	return d.finish(b, resp, body)
 }

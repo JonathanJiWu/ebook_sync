@@ -3,19 +3,28 @@
 // takes a read-only baseline of KoboReader.sqlite, backs up the conf file on
 // the device and on the laptop, and sets [OneStoreServices] api_endpoint,
 // leaving every other byte of the file untouched.
+//
+// That conf file is the only file on the Kobo this package changes. Besides
+// it, it only adds backups of it next to it, in .kobo/Kobo. It never writes
+// the device database, the firmware or the files the firmware installs
+// itself (such as .kobo/KoboRoot.tgz), and it refuses to edit a conf file
+// that does not look like a Kobo's.
 package pairing
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -77,6 +86,26 @@ func Open(root string) (*Volume, error) {
 		return nil, errors.New("the Kobo's version file has no serial number")
 	}
 	return v, nil
+}
+
+// OnKobo returns the root of the Kobo that holds path, or "" if path is not
+// on a Kobo (no folder from it up to its drive holds .kobo/version). The
+// folder itself need not exist yet.
+func OnKobo(path string) string {
+	p, err := filepath.Abs(path)
+	if err != nil {
+		return ""
+	}
+	for {
+		if fi, err := os.Stat(filepath.Join(p, ".kobo", "version")); err == nil && fi.Mode().IsRegular() {
+			return p
+		}
+		up := filepath.Dir(p)
+		if up == p {
+			return ""
+		}
+		p = up
+	}
 }
 
 // FindTimeout bounds how long FindVolumes waits for a drive to answer; a
@@ -272,6 +301,123 @@ func replaceFile(path string, data []byte) error {
 	return nil
 }
 
+// sameAs reads path back and fails unless it holds exactly want.
+func sameAs(path string, want []byte) error {
+	got, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(got, want) {
+		return fmt.Errorf("%s did not read back as written", filepath.Base(path))
+	}
+	return nil
+}
+
+// MaxConfBytes is the largest settings file pairing edits. A Kobo's is a
+// few kilobytes; a much larger file is not one pairing should touch.
+const MaxConfBytes = 1 << 20
+
+// ErrNotKoboConf means the settings file does not look like a Kobo's, so
+// ebook_sync leaves it alone.
+var ErrNotKoboConf = errors.New("the Kobo's settings file does not look like one ebook_sync can safely change")
+
+// CheckConf fails for a settings file that pairing must not edit: empty,
+// too large, binary, or without any [section]; with a line that QSettings,
+// which reads the file on the Kobo, would not read as one line, or that it
+// may read otherwise than parseLines does; with a comment; or setting one of
+// the keys pairing changes outside its section, where which of the two
+// QSettings uses depends on the order the Kobo reads its settings in. The
+// Kobo never writes such a file itself: QSettings writes no comments, and
+// writes each key once, in its section.
+func CheckConf(conf []byte) error {
+	switch {
+	case len(conf) == 0:
+		return fmt.Errorf("%w: it is empty", ErrNotKoboConf)
+	case len(conf) > MaxConfBytes:
+		return fmt.Errorf("%w: it is %d bytes, much larger than a Kobo's", ErrNotKoboConf, len(conf))
+	case bytes.IndexByte(conf, 0) >= 0:
+		return fmt.Errorf("%w: it holds binary data", ErrNotKoboConf)
+	}
+	headers := false
+	general := true // the keys before the first header are [General]'s
+	for i, ln := range parseLines(conf) {
+		if cr := bytes.Count(ln.raw, []byte("\r")); cr > 1 || cr == 1 && !bytes.HasSuffix(ln.raw, []byte("\r\n")) {
+			return fmt.Errorf("%w: line %d has a carriage return that does not end it", ErrNotKoboConf, i+1)
+		}
+		if ln.more {
+			return fmt.Errorf("%w: line %d runs on into the next one (it leaves a double quote open or ends in a backslash)", ErrNotKoboConf, i+1)
+		}
+		if ln.comment {
+			return fmt.Errorf("%w: line %d has a comment (a ; outside double quotes), which the Kobo never writes", ErrNotKoboConf, i+1)
+		}
+		if ln.odd {
+			return fmt.Errorf("%w: line %d has a name with a %% that is not followed by a character code", ErrNotKoboConf, i+1)
+		}
+		if ln.header {
+			general = ln.general
+			headers = true
+		}
+		if k, ok := strings.CutPrefix(ln.key, Section+"/"); ok && general && ln.hasKey && slices.Contains(RestoreKeys, k) {
+			return fmt.Errorf("%w: line %d sets %s outside its [%s] section", ErrNotKoboConf, i+1, k, Section)
+		}
+	}
+	if !headers {
+		return fmt.Errorf("%w: it has no [sections]", ErrNotKoboConf)
+	}
+	return nil
+}
+
+// checkEndpoint fails unless endpoint is an http(s) URL that QSettings
+// reads back as the same text: plain ASCII without spaces, and without the
+// characters its INI format gives a meaning (; , " and \).
+func checkEndpoint(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	special := func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`;,"\`, r) }
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || strings.ContainsFunc(endpoint, special) {
+		return fmt.Errorf("bad endpoint %q", endpoint)
+	}
+	return nil
+}
+
+// checkEdit is the last check before ebook_sync writes a Kobo's settings
+// file: before and after must both pass CheckConf (so that they read here as
+// they read on the Kobo), and after must differ from before only in the
+// keys of set and hold each of them as set.
+func checkEdit(before, after []byte, set map[string]*string) error {
+	keys := slices.Sorted(maps.Keys(set))
+	err := CheckConf(before)
+	if err == nil {
+		err = CheckOnlyKeysChanged(before, after, Section, keys)
+	}
+	if err == nil {
+		err = CheckConf(after)
+	}
+	for _, k := range keys {
+		if err != nil {
+			break
+		}
+		if v, n := GetKey(after, Section, k); set[k] == nil && n != 0 || set[k] != nil && (n != 1 || v != *set[k]) {
+			err = fmt.Errorf("the edit would not set %s as intended", k)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("ebook_sync stopped before changing anything on the Kobo: %w", err)
+	}
+	return nil
+}
+
+// checkVolume fails unless the volume has what every Kobo that has been set
+// up has: its settings file and its database.
+func checkVolume(v *Volume) error {
+	for _, p := range []string{v.ConfPath(), v.DBPath()} {
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			return fmt.Errorf("%s does not look like a Kobo that has been set up (%s is missing or empty)", v.Root, filepath.Base(p))
+		}
+	}
+	return nil
+}
+
 // PairResult describes a completed pairing write.
 type PairResult struct {
 	DeviceBackup string `json:"device_backup"`
@@ -279,40 +425,69 @@ type PairResult struct {
 	Previous     string `json:"previous_endpoint"`
 }
 
-// Pair backs up the conf (on the device and in backupDir) and points
-// api_endpoint at endpoint. On any failure the original file is restored.
+// Pair backs up the conf (in backupDir and on the device) and points
+// api_endpoint at endpoint. Before writing anything on the Kobo it checks
+// that the file is a Kobo's and that the edit changes only that one line;
+// it verifies the backup and the edited file byte for byte, and on any
+// failure it puts the original file back.
 func Pair(v *Volume, endpoint, backupDir string, now time.Time) (*PairResult, error) {
-	if u, err := url.Parse(endpoint); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("bad endpoint %q", endpoint)
+	if err := checkEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	if err := checkVolume(v); err != nil {
+		return nil, err
 	}
 	conf := v.ConfPath()
 	orig, err := os.ReadFile(conf)
 	if err != nil {
 		return nil, fmt.Errorf("read the Kobo's settings file: %w", err)
 	}
+	if err := CheckConf(orig); err != nil {
+		return nil, err
+	}
+	set := map[string]*string{"api_endpoint": &endpoint}
+	updated := SetKeys(orig, Section, set)
+	if err := checkEdit(orig, updated, set); err != nil {
+		return nil, err
+	}
 	stamp := backupStamp(now)
 	res := &PairResult{}
 	res.Previous, _ = GetKey(orig, Section, "api_endpoint")
-	if res.DeviceBackup, err = writeBackup(conf+".ebsync-"+stamp, orig, 0o644); err != nil {
-		return nil, fmt.Errorf("back up the settings file on the Kobo: %w", err)
-	}
+	// The backup on this computer comes first: if it fails, nothing has
+	// been written on the Kobo.
 	if err := os.MkdirAll(backupDir, 0o700); err != nil {
 		return nil, err
 	}
-	if res.LaptopBackup, err = writeBackup(filepath.Join(backupDir, "Kobo eReader.conf.ebsync-"+stamp), orig, 0o600); err != nil {
+	if res.LaptopBackup, err = writeBackup(filepath.Join(backupDir, "Kobo eReader.conf.ebsync-"+stamp), orig, 0o600); err == nil {
+		err = sameAs(res.LaptopBackup, orig)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("back up the settings file on this computer: %w", err)
 	}
-	updated := SetKeys(orig, Section, map[string]*string{"api_endpoint": &endpoint})
-	if err := replaceFile(conf, updated); err != nil {
-		_ = replaceFile(conf, orig)
-		return nil, fmt.Errorf("write the Kobo's settings file: %w", err)
+	if res.DeviceBackup, err = writeBackup(conf+".ebsync-"+stamp, orig, 0o644); err == nil {
+		if err = sameAs(res.DeviceBackup, orig); err != nil {
+			os.Remove(res.DeviceBackup)
+		}
 	}
-	back, err := os.ReadFile(conf)
-	if val, n := GetKey(back, Section, "api_endpoint"); err != nil || n != 1 || val != endpoint {
-		_ = replaceFile(conf, orig)
-		return nil, errors.New("the Kobo's settings file did not read back correctly; it was restored")
+	if err != nil {
+		return nil, fmt.Errorf("back up the settings file on the Kobo: %w", err)
+	}
+	if err := replaceFile(conf, updated); err != nil {
+		return nil, restore(conf, orig, res.DeviceBackup, fmt.Errorf("write the Kobo's settings file: %w", err))
+	}
+	if err := sameAs(conf, updated); err != nil {
+		return nil, restore(conf, orig, res.DeviceBackup, err)
 	}
 	return res, nil
+}
+
+// restore puts the original settings file back after a failed edit and
+// says whether that worked.
+func restore(conf string, orig []byte, backup string, cause error) error {
+	if err := replaceFile(conf, orig); err == nil && sameAs(conf, orig) == nil {
+		return fmt.Errorf("%w; the Kobo's settings file was put back as it was", cause)
+	}
+	return fmt.Errorf("%w; putting the Kobo's settings file back also failed: copy %s over %s", cause, filepath.Base(backup), filepath.Base(conf))
 }
 
 // Backups lists the pairing backups on the device taken since the last
@@ -335,46 +510,68 @@ const StoreEndpoint = "https://storeapi.kobo.com"
 
 // Unpair restores the keys the hub changed from the oldest backup (the
 // state before the first pairing), leaving the rest of the file as it is,
-// and retires the backups it has used. With no backup on the device (it was
-// deleted), it sets api_endpoint back to StoreEndpoint and leaves the image
-// keys for the store's next Initialization to rewrite. It returns the backup
-// it restored from, or "".
+// and retires the backups it has used. With no usable backup on the device
+// (it was deleted, or is not a settings file ebook_sync can read safely), it
+// sets api_endpoint back to StoreEndpoint and leaves the image keys for the
+// store's next Initialization to rewrite. It returns the backup it restored
+// from, by the name it has once retired, or "".
 func Unpair(v *Volume, now time.Time) (string, error) {
 	cur, err := os.ReadFile(v.ConfPath())
 	if err != nil {
 		return "", err
 	}
+	if err := CheckConf(cur); err != nil {
+		return "", err
+	}
 	backups := Backups(v)
 	set := map[string]*string{}
 	from := ""
-	if len(backups) == 0 {
-		ep := StoreEndpoint
-		set["api_endpoint"] = &ep
-	} else {
-		from = backups[0]
-		orig, err := os.ReadFile(from)
+	if len(backups) > 0 {
+		orig, err := os.ReadFile(backups[0])
 		if err != nil {
 			return "", err
 		}
-		for _, k := range RestoreKeys {
-			if val, n := GetKey(orig, Section, k); n > 0 {
-				set[k] = &val
-			} else {
-				set[k] = nil
+		if CheckConf(orig) == nil {
+			from = backups[0]
+			for _, k := range RestoreKeys {
+				if val, n := GetKey(orig, Section, k); n > 0 {
+					set[k] = &val
+				} else {
+					set[k] = nil
+				}
 			}
 		}
 	}
-	if _, err := writeBackup(v.ConfPath()+".ebsync-unpair-"+backupStamp(now), cur, 0o644); err != nil {
+	if from == "" {
+		ep := StoreEndpoint
+		set["api_endpoint"] = &ep
+	}
+	restored := SetKeys(cur, Section, set)
+	if err := checkEdit(cur, restored, set); err != nil {
 		return "", err
 	}
-	if err := replaceFile(v.ConfPath(), SetKeys(cur, Section, set)); err != nil {
-		_ = replaceFile(v.ConfPath(), cur)
-		return "", err
+	saved, err := writeBackup(v.ConfPath()+".ebsync-unpair-"+backupStamp(now), cur, 0o644)
+	if err == nil {
+		if err = sameAs(saved, cur); err != nil {
+			os.Remove(saved)
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("back up the settings file on the Kobo: %w", err)
+	}
+	if err := replaceFile(v.ConfPath(), restored); err != nil {
+		return "", restore(v.ConfPath(), cur, saved, fmt.Errorf("write the Kobo's settings file: %w", err))
+	}
+	if err := sameAs(v.ConfPath(), restored); err != nil {
+		return "", restore(v.ConfPath(), cur, saved, err)
 	}
 	// The next pairing starts a new chain of backups.
 	for _, b := range backups {
 		dir, name := filepath.Split(b)
-		_ = os.Rename(b, filepath.Join(dir, strings.Replace(name, ".ebsync-", ".ebsync-used-", 1)))
+		used := filepath.Join(dir, strings.Replace(name, ".ebsync-", ".ebsync-used-", 1))
+		if os.Rename(b, used) == nil && b == from {
+			from = used
+		}
 	}
 	return from, nil
 }

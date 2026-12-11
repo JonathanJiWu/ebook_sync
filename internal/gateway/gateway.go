@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +34,7 @@ const (
 	DefaultUpstream        = "https://storeapi.kobo.com"
 	DefaultMaxEnvelopes    = 5
 	DefaultNewBookCap      = 5
+	DefaultMaxHubPages     = 100
 	DefaultUpstreamTimeout = 15 * time.Second
 	ConnectTimeout         = 5 * time.Second
 	BindWindow             = 7 * 24 * time.Hour
@@ -46,6 +48,7 @@ type Config struct {
 	Upstream        string        // Kobo store API base URL
 	MaxEnvelopes    int           // hub envelopes per sync page
 	NewBookCap      int           // new books per sync session [H6]
+	MaxHubPages     int           // hub pages per sync session: a Sync never runs on past it
 	SocialEnabled   bool          // BookMetadata.IsSocialEnabled [H8]
 	UpstreamTimeout time.Duration // per upstream request
 	Transport       http.RoundTripper
@@ -93,6 +96,9 @@ func New(l *library.Library, cfg Config) (*Gateway, error) {
 	if cfg.MaxEnvelopes <= 0 {
 		cfg.MaxEnvelopes = DefaultMaxEnvelopes
 	}
+	if cfg.MaxHubPages <= 0 {
+		cfg.MaxHubPages = DefaultMaxHubPages
+	}
 	if cfg.NewBookCap <= 0 {
 		cfg.NewBookCap = DefaultNewBookCap
 	}
@@ -108,6 +114,13 @@ func New(l *library.Library, cfg Config) (*Gateway, error) {
 	}
 	tr := cfg.Transport
 	if tr == nil {
+		// HTTP/1.1 only, without transparent decompression: a passed-through
+		// store reply keeps the framing (Content-Length or chunked) and the
+		// encoding the store chose, as if the Kobo had asked the store itself.
+		// HTTP/2, or Go's own gzip handling, could turn the store's
+		// Content-Length into chunked framing on the way to the Kobo.
+		var http1 http.Protocols
+		http1.SetHTTP1(true)
 		tr = &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           (&net.Dialer{Timeout: ConnectTimeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -115,7 +128,8 @@ func New(l *library.Library, cfg Config) (*Gateway, error) {
 			ResponseHeaderTimeout: cfg.UpstreamTimeout,
 			MaxIdleConns:          16,
 			IdleConnTimeout:       90 * time.Second,
-			ForceAttemptHTTP2:     true,
+			Protocols:             &http1,
+			DisableCompression:    true,
 		}
 	}
 	g := &Gateway{L: l, S: l.S, cfg: cfg, upstream: u, log: cfg.Logger,
@@ -163,9 +177,8 @@ const staticPage = `<!DOCTYPE html>
 // ServeHTTP routes a request from a Kobo.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = io.WriteString(w, staticPage)
+		writeBody(w, http.StatusOK, "text/html; charset=utf-8", []byte(staticPage))
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/kobo/")
@@ -338,15 +351,29 @@ func (g *Gateway) deviceLock(id string) *sync.Mutex {
 	return m.(*sync.Mutex)
 }
 
+const jsonType = "application/json; charset=utf-8"
+
+// writeBody sends a whole reply with an explicit Content-Length. Without one,
+// Go sends any reply over 2 KiB chunked, and chunked replies have been seen to
+// break a Kobo's sync, so every reply the hub writes itself goes through here
+// (downloads and covers set their own length). An empty contentType sends
+// none.
+func writeBody(w http.ResponseWriter, status int, contentType string, body []byte) {
+	h := w.Header()
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
+		status, b = http.StatusInternalServerError, []byte(`{"Error":"internal error"}`)
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_, _ = w.Write(b)
+	writeBody(w, status, jsonType, b)
 }
 
 // NewDevice registers a device and returns its token, a 256-bit random

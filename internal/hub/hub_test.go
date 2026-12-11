@@ -187,6 +187,7 @@ func TestUpdateSettings(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	onKobo := filepath.Join(testVolume(t, "4.38.21908").Root, "Books")
 	for _, c := range []struct {
 		name string
 		s    Settings
@@ -199,10 +200,14 @@ func TestUpdateSettings(t *testing.T) {
 		{"inside the data folder", Settings{KoboFolder: filepath.Join(h.Dir, "books"), NewBookCap: 5}, "data folder"},
 		{"holds the data folder", Settings{KoboFolder: filepath.Dir(h.Dir), NewBookCap: 5}, "data folder"},
 		{"a file", Settings{KoboFolder: file, NewBookCap: 5}, "cannot use"},
+		{"on the Kobo", Settings{KoboFolder: onKobo, NewBookCap: 5}, "is on the Kobo"},
 	} {
 		if _, err := h.UpdateSettings(c.s); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want an error with %q", c.name, err, c.want)
 		}
+	}
+	if _, err := os.Stat(onKobo); !os.IsNotExist(err) {
+		t.Errorf("a refused folder was made on the Kobo: %v", err)
 	}
 	if h.Config() != before || h.G.NewBookCap() != before.NewBookCap {
 		t.Errorf("refused settings changed the config: %+v", h.Config())
@@ -309,6 +314,23 @@ func freePort(t *testing.T) int {
 
 // TestSettingsMoveTheWatcher changes the Kobo folder while the hub serves:
 // the folder watcher follows it and leaves the old folder alone.
+// TestNoWatcherOnTheKobo: a Kobo folder on a Kobo, set before the hub
+// refused one, is not watched, so the hub writes nothing on the Kobo.
+func TestNoWatcherOnTheKobo(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	folder := filepath.Join(testVolume(t, "4.38.21908").Root, "Books")
+	h.Cfg.KoboFolder, h.Cfg.Watch = folder, true
+	h.serveCtx = context.Background()
+	h.restartWatcher()
+	defer h.stopServing()
+	if h.watchStop != nil || !strings.Contains(h.WatchError(), "is on the Kobo") {
+		t.Fatalf("watcher started: %v, error %q", h.watchStop != nil, h.WatchError())
+	}
+	if _, err := os.Stat(folder); !os.IsNotExist(err) {
+		t.Errorf("the folder was made on the Kobo: %v", err)
+	}
+}
+
 func TestSettingsMoveTheWatcher(t *testing.T) {
 	h := testHub(t, "http://127.0.0.1:1")
 	h.Cfg.GatewayPort, h.Cfg.UIPort, h.Cfg.Watch = freePort(t), freePort(t), true

@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
@@ -142,38 +144,49 @@ func (g *Gateway) metadata(b *library.Book, base string) koboMetadata {
 		Language:                model.PrimaryLanguage(m.Language),
 		PublicationDate:         publicationDate(m.Published),
 		RevisionID:              b.BookID,
-		Title:                   m.Title,
+		Title:                   koboText(m.Title),
 		WorkID:                  b.BookID,
 	}
 	for _, a := range m.Authors {
 		if a.Role == "" || a.Role == "author" {
-			md.ContributorRoles = append(md.ContributorRoles, koboContributor{Name: a.Name})
-			md.Contributors = append(md.Contributors, a.Name)
+			md.ContributorRoles = append(md.ContributorRoles, koboContributor{Name: koboText(a.Name)})
+			md.Contributors = append(md.Contributors, koboText(a.Name))
 		}
 	}
 	if len(md.Contributors) == 0 {
 		for _, a := range m.Authors {
-			md.ContributorRoles = append(md.ContributorRoles, koboContributor{Name: a.Name})
-			md.Contributors = append(md.Contributors, a.Name)
+			md.ContributorRoles = append(md.ContributorRoles, koboContributor{Name: koboText(a.Name)})
+			md.Contributors = append(md.Contributors, koboText(a.Name))
 		}
 	}
 	if rec.Cover != nil {
 		md.CoverImageID = rec.Cover.ImageID
 	}
 	if m.DescriptionHTML != nil {
-		md.Description = *m.DescriptionHTML
+		md.Description = koboText(*m.DescriptionHTML)
 	}
 	if m.Publisher != nil {
-		md.Publisher.Name = *m.Publisher
+		md.Publisher.Name = koboText(*m.Publisher)
 	}
 	if m.Series != nil && m.Series.Name != "" {
 		idx := 1.0
 		if m.Series.Index != nil {
 			idx = *m.Series.Index
 		}
-		md.Series = &koboSeries{Name: m.Series.Name, Number: idx, NumberFloat: idx, ID: library.SeriesID(m.Series.Name)}
+		md.Series = &koboSeries{Name: koboText(m.Series.Name), Number: idx, NumberFloat: idx, ID: library.SeriesID(m.Series.Name)}
 	}
 	return md
+}
+
+// koboText turns control characters, which no title, name or description
+// needs, into spaces, so that the Kobo is never sent one.
+func koboText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
 }
 
 // downloadURLs lists the artifact under the format names Nickel expects:

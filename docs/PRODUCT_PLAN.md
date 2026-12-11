@@ -724,7 +724,7 @@ The base URL is `http://<laptop-ip>:28765/kobo/<device-token>`. A "hub ID" is a 
 
 | Method and path | For hub books | For everything else |
 |---|---|---|
-| `GET /v1/initialization` | Takes Kobo's `Resources` (or the last cached copy if Kobo is unreachable) and overrides only `image_host`, `image_url_template` and `image_url_quality_template` to point at the hub. Never drops a key (P10) [H14] | Proxied |
+| `GET /v1/initialization` | Takes Kobo's `Resources` (or the last cached copy if Kobo is unreachable) and overrides only `image_host`, `image_url_template` and `image_url_quality_template` to point at the hub. Never drops a key (P10) [H14]. If Kobo has never been reachable there is no copy, and the hub answers 503, as if the device were offline, rather than a partial list | Proxied |
 | `POST /v1/auth/device`, `POST /v1/auth/refresh` | — | Proxied; tokens are never stored or logged |
 | `GET /v1/library/sync` | Merges Kobo's page with one hub batch (§5.6) under a combined sync token, with `x-kobo-sync: continue` while either side has more | The store part is proxied |
 | `GET /v1/library/{id}/metadata` | `BookMetadata` of the current revision | Proxied |

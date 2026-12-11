@@ -57,6 +57,9 @@ func run(vol, host, stateFile string, noDownload bool, args []string) error {
 	if err != nil {
 		return err
 	}
+	if !kobosim.IsSimulated(vol) {
+		return fmt.Errorf("%s is not a test volume (it has no .kobo/%s): kobosim plays a Kobo for tests and never runs on a real one", vol, kobosim.Marker)
+	}
 	conf, err := os.ReadFile(v.ConfPath())
 	if err != nil {
 		return err

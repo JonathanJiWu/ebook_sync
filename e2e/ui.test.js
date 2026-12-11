@@ -10,8 +10,11 @@
 
 const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFile, execFileSync, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
+const execFileP = promisify(execFile);
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
@@ -37,6 +40,34 @@ let browser = null;
 let page = null;
 const problems = [];
 let expectNetErrors = false;
+let stockConf = ""; // the Kobo's settings file before pairing
+let store = null;
+let storeDown = false;
+
+// startStore runs a stand-in for the Kobo store with no store books. While
+// storeDown is set it drops every connection, like an unreachable store.
+function startStore() {
+  store = http.createServer((req, res) => {
+    if (storeDown) {
+      req.socket.destroy();
+      return;
+    }
+    let reply = {};
+    if (req.url.startsWith("/v1/initialization")) {
+      reply = { Resources: {
+        image_host: "//cdn.kobo.com/book-images/",
+        image_url_template: "https://cdn.kobo.com/book-images/{ImageId}/{Width}/{Height}/false/image.jpg",
+        library_sync: "https://storeapi.kobo.com/v1/library/sync",
+      } };
+    } else if (req.url.startsWith("/v1/library/sync")) {
+      reply = [];
+    }
+    const body = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, { "Content-Type": "application/json", "Content-Length": body.length });
+    res.end(body);
+  });
+  return new Promise((resolve) => store.listen(0, "127.0.0.1", () => resolve(store.address().port)));
+}
 // Requests that are meant to fail, each once (the settings test types a
 // folder that is not a full path).
 const allowedFailures = new Set(["400 POST /api/settings"]);
@@ -81,8 +112,12 @@ async function stopHub() {
   await exited;
 }
 
-function kobo(...args) {
-  return execFileSync(exe("kobosim"), ["-volume", dirs.vol, "-host", `127.0.0.1:${ports.kobo}`, ...args], { encoding: "utf8" });
+// kobo runs kobosim and resolves to what it printed; a failure rejects, with
+// kobosim's error in the message. It must not block: this process serves the
+// stand-in store that the hub asks while kobosim syncs.
+async function kobo(...args) {
+  const { stdout } = await execFileP(exe("kobosim"), ["-volume", dirs.vol, "-host", `127.0.0.1:${ports.kobo}`, ...args], { encoding: "utf8" });
+  return stdout;
 }
 
 function conf() {
@@ -129,6 +164,7 @@ async function settings(fields) {
 before(async () => {
   ports.kobo = await freePort();
   ports.app = await freePort();
+  ports.store = await startStore();
   for (const [name, pkg] of [["ebsync", "./cmd/ebsync"], ["kobosim", "./internal/kobosim/cmd/kobosim"], ["mkfixtures", "./internal/testbooks/cmd/mkfixtures"]]) {
     execFileSync("go", ["build", "-ldflags", "-X main.version=e2e", "-o", exe(name), pkg], { cwd: ROOT, stdio: "inherit" });
   }
@@ -136,7 +172,7 @@ before(async () => {
   fs.mkdirSync(dirs.data, { recursive: true });
   fs.writeFileSync(path.join(dirs.data, "config.json"), JSON.stringify({
     kobo_folder: dirs.kobo, gateway_port: ports.kobo, ui_port: ports.app,
-    upstream: "http://127.0.0.1:9", // no Kobo store: hub books still sync
+    upstream: `http://127.0.0.1:${ports.store}`,
     new_book_cap: 5, watch_folder: true, welcome_book: true, social_enabled: true,
   }));
   await startHub();
@@ -162,6 +198,7 @@ before(async () => {
 after(async () => {
   if (browser) await browser.close();
   await stopHub();
+  if (store) store.close();
   if (process.env.E2E_KEEP) console.log("kept", tmp);
   else fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 });
@@ -200,17 +237,44 @@ describe("ebook_sync app", () => {
     assert.match(await vol.textContent(), /Kobo Libra 2/);
     assert.match(await vol.textContent(), /Syncs with the Kobo store/);
     assert.match(await vol.textContent(), new RegExp(`reach this computer at ${LAN.replaceAll(".", "\\.")}`));
+    await page.click(".pair > .explain summary");
+    assert.match(await page.textContent(".pair > .explain"), /One line in one file: api_endpoint in \.kobo\/Kobo\/Kobo eReader\.conf/);
+    stockConf = conf();
     await vol.locator("text=Pair this Kobo").click();
     await page.locator(".success", { hasText: "Paired" }).waitFor();
-    assert.match(conf(), new RegExp(`api_endpoint=http://${LAN.replaceAll(".", "\\.")}:${ports.kobo}/kobo/[A-Za-z0-9_-]{43}\\r\\n`));
+    assert.match(conf(), new RegExp(`api_endpoint=http://${LAN.replaceAll(".", "\\.")}:${ports.kobo}/kobo/[A-Za-z0-9_-]{43}\\n`));
+    const endpointLine = /^api_endpoint=.*$/m;
+    assert.equal(conf().replace(endpointLine, ""), stockConf.replace(endpointLine, ""), "pairing changed only the api_endpoint line");
+    // The card says which line changed, where the backups are and how to undo it.
+    await page.click(".success .explain summary");
+    assert.equal(await page.textContent(".success .diff .del"), "Before: api_endpoint=https://storeapi.kobo.com");
+    assert.equal(await page.textContent(".success .diff .ins"), `Now: api_endpoint=http://${LAN}:${ports.kobo}/kobo/…`);
+    const changed = await page.textContent(".success .explain");
+    assert.match(changed, /on the Kobo: \.kobo\/Kobo\/Kobo eReader\.conf\.ebsync-\d{8}T\d{6}Z/);
+    assert.match(changed, /on this computer: .*backups.*Kobo eReader\.conf\.ebsync-/);
+    assert.equal(await page.isVisible(".pair > .explain"), false, "the general explanation gives way to the card");
     await page.locator("#step-connect.done").waitFor();
     await waitText("#sync-wait", "Waiting for your Kobo");
     await waitText("#device-chip", "Waiting for its first Sync");
     await shot("02-paired", { fullPage: true });
   });
 
+  it("explains a first Sync while the Kobo store is unreachable", async () => {
+    storeDown = true;
+    try {
+      await assert.rejects(kobo("sync"), /initialization: 503/);
+    } finally {
+      storeDown = false;
+    }
+    await waitText("#sync-wait.note.warn", "this computer could not reach the Kobo store");
+    await waitText("#device-chip", "Waiting for the Kobo store");
+    await waitText("#events li", "The Kobo store could not be reached from this computer");
+    assert.equal(await page.isVisible("#setup"), true, "setup stays open until a Sync gets through");
+    await shot("02b-store-unreachable", { fullPage: true });
+  });
+
   it("finishes setup at the Kobo's first Sync", async () => {
-    assert.match(kobo("sync"), /downloaded 1/);
+    assert.match(await kobo("sync"), /downloaded 1/);
     await page.locator("#setup").waitFor({ state: "hidden" });
     await waitText("#device-chip", "Last Sync");
     await card("Welcome to ebook_sync").locator(".pill", { hasText: "On Kobo" }).waitFor();
@@ -248,11 +312,11 @@ describe("ebook_sync app", () => {
     await settings({ cap: 2 });
     await page.locator("#settings").waitFor({ state: "hidden" });
     await waitText(".toast", "Settings saved");
-    assert.match(kobo("sync"), /downloaded 2/);
+    assert.match(await kobo("sync"), /downloaded 2/);
     await waitText("#books .pill", "Arrives at a later Sync (2 new books per Sync)");
     await settings({ cap: 5 });
     await page.locator("#settings").waitFor({ state: "hidden" });
-    assert.match(kobo("sync"), /downloaded 3/);
+    assert.match(await kobo("sync"), /downloaded 3/);
     await until(async () => (await page.locator("#books .pill.ok").count()) === 6, 8000, "all six books on the Kobo");
     await waitText("#events li", "changes sent to the Kobo");
   });
@@ -288,19 +352,19 @@ describe("ebook_sync app", () => {
     // A book already on the Kobo gets new details with its next text
     // update, unless they are sent now (plan section 2.4, [H5]).
     await waitText("#detail-kobo", "wait for the book's next text update");
-    kobo("sync");
-    assert.doesNotMatch(kobo("list"), /Winter Orchard: A Novel/);
+    await kobo("sync");
+    assert.doesNotMatch(await kobo("list"), /Winter Orchard: A Novel/);
     await page.click("text=Send new details now");
     await confirm("Send");
     await page.locator("#detail-kobo", { hasText: "wait for the book's next text update" }).waitFor({ state: "detached" }).catch(() => {});
     await closeBook();
     assert.match(await card("Winter Orchard: A Novel").textContent(), /Seasons #2/);
-    kobo("sync");
-    assert.match(kobo("list"), /Winter Orchard: A Novel/);
+    await kobo("sync");
+    assert.match(await kobo("list"), /Winter Orchard: A Novel/);
   });
 
   it("holds an update to a book being read until asked", async () => {
-    kobo("read", "Lighthouse", "40");
+    await kobo("read", "Lighthouse", "40");
     await page.setInputFiles("#file-input", path.join(dirs.books, "updates", "The Lighthouse Keeper.epub"));
     await card("The Lighthouse Keeper").locator(".pill", { hasText: "Version 2 held back" }).waitFor({ timeout: 10000 });
     await openBook("The Lighthouse Keeper");
@@ -309,7 +373,7 @@ describe("ebook_sync app", () => {
     await page.click("text=Send the update now");
     await waitText("#detail-kobo", "Version 2 arrives at the next Sync");
     await closeBook();
-    kobo("sync");
+    await kobo("sync");
     await card("The Lighthouse Keeper").locator(".pill", { hasText: "On Kobo (version 2)" }).waitFor();
   });
 
@@ -352,13 +416,13 @@ describe("ebook_sync app", () => {
   });
 
   it("shows a book removed on the Kobo and sends it again", async () => {
-    kobo("delete", "Field Guide");
+    await kobo("delete", "Field Guide");
     await card("A Field Guide to Small Rivers").locator(".pill", { hasText: "Removed on the Kobo" }).waitFor();
     await openBook("A Field Guide to Small Rivers");
     await page.click("text=Send to this Kobo again");
     await closeBook();
-    kobo("sync");
-    assert.match(kobo("list"), /A Field Guide to Small Rivers/);
+    await kobo("sync");
+    assert.match(await kobo("list"), /A Field Guide to Small Rivers/);
   });
 
   it("asks before deleting a book whose file left the Kobo folder", async () => {
@@ -438,7 +502,8 @@ describe("ebook_sync app", () => {
     await page.click("#usb .vol >> text=Unpair");
     await confirm("Unpair");
     await waitText(".success", "Unpaired");
-    assert.match(conf(), /api_endpoint=https:\/\/storeapi\.kobo\.com\r\n/);
+    await waitText(".success", "put back from Kobo eReader.conf.ebsync-used-");
+    assert.equal(conf(), stockConf, "unpairing gave back the settings file as it was before pairing");
     await page.locator("#setup").waitFor(); // no Kobo paired any more
   });
 

@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// stockConf is a Kobo's settings file with CRLF line ends, as an editor on
+// Windows may save it: keeping a file's own line ends is the harder case.
+// The Kobo itself writes LF (kobosim.StockConf, which the hub tests use).
 const stockConf = "[ApplicationPreferences]\r\nLanguage=en\r\n\r\n[OneStoreServices]\r\naccount_page=https://secure.kobobooks.com/profile\r\n" +
 	"api_endpoint=https://storeapi.kobo.com\r\nimage_host=//cdn.kobo.com/book-images/\r\n" +
 	"image_url_template=https://cdn.kobo.com/book-images/{ImageId}/{Width}/{Height}/false/image.jpg\r\n\r\n[PowerOptions]\r\nAutoOffMinutes=60\r\n"

@@ -250,6 +250,15 @@ func (h *Hub) restartWatcher() {
 	if h.serveCtx == nil || !cfg.Watch {
 		return
 	}
+	// A Kobo folder on the Kobo itself (set in an older version, or in
+	// config.json by hand) is not watched: the hub writes nothing there.
+	if root := pairing.OnKobo(cfg.KoboFolder); root != "" {
+		h.mu.Lock()
+		h.watchErr = fmt.Sprintf("%s is on the Kobo connected at %s, so ebook_sync does not watch it. Choose a folder on this computer in Settings.", cfg.KoboFolder, root)
+		h.mu.Unlock()
+		h.Log.Error("Kobo folder is on a Kobo; not watching it", "folder", cfg.KoboFolder)
+		return
+	}
 	ctx, cancel := context.WithCancel(h.serveCtx)
 	done := make(chan struct{})
 	w := watch.New(h.L, cfg.KoboFolder, h.Log)
@@ -312,6 +321,9 @@ func (h *Hub) UpdateSettings(s Settings) (Config, error) {
 	folder = filepath.Clean(folder)
 	if inside(h.Dir, folder) || inside(folder, h.Dir) {
 		return Config{}, errors.New("the Kobo folder cannot hold, or be inside, the app's own data folder")
+	}
+	if root := pairing.OnKobo(folder); root != "" {
+		return Config{}, fmt.Errorf("%s is on the Kobo connected at %s. Choose a folder on this computer: ebook_sync sends its books to the Kobo over Wi-Fi", folder, root)
 	}
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return Config{}, fmt.Errorf("cannot use %s: %w", folder, err)
@@ -379,8 +391,12 @@ type PairOutcome struct {
 	Endpoint string              `json:"endpoint"` // with the token hidden
 	Volume   *pairing.Volume     `json:"volume"`
 	Baseline pairing.Baseline    `json:"baseline"`
-	Result   *pairing.PairResult `json:"result"`
+	Result   *pairing.PairResult `json:"result"` // Previous with any token hidden
 	Warnings []string            `json:"warnings"`
+	// The settings file pairing changed and its backup on the Kobo, as
+	// paths from the Kobo's top folder.
+	ConfFile         string `json:"conf_file"`
+	DeviceBackupFile string `json:"device_backup_file"`
 }
 
 // RedactEndpoint hides the token in an endpoint URL.
@@ -437,7 +453,10 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 		_, _ = h.S.DB.Exec(`DELETE FROM devices WHERE device_id = ?`, devID)
 		return nil, err
 	}
+	res.Previous = RedactEndpoint(res.Previous)
 	out.Result, out.DeviceID, out.Endpoint = res, devID, RedactEndpoint(endpoint)
+	out.ConfFile, _ = filepath.Rel(v.Root, v.ConfPath())
+	out.DeviceBackupFile, _ = filepath.Rel(v.Root, res.DeviceBackup)
 	bl, _ := json.Marshal(out.Baseline)
 	// Re-pairing the same Kobo replaces its old token.
 	_, _ = h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ? AND device_id != ?`, v.Serial, devID)

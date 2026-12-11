@@ -42,15 +42,14 @@ func (g *Gateway) removedOnKobo(w http.ResponseWriter, dev *Device, bookID strin
 	}
 	g.L.Event(dev.ID, bookID, "removed_on_kobo", "removed from My Books on the Kobo")
 	g.L.Changed()
-	w.WriteHeader(http.StatusOK) // plan sections 5.5 and 5.9: always 200
+	writeBody(w, http.StatusOK, "", nil) // plan sections 5.5 and 5.9: always 200
 }
 
 func (g *Gateway) getState(w http.ResponseWriter, dev *Device, bookID string) {
 	var raw string
 	err := g.S.DB.QueryRow(`SELECT raw_json FROM reading_states WHERE device_id = ? AND book_id = ?`, dev.ID, bookID).Scan(&raw)
 	if err == nil && json.Valid([]byte(raw)) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte("[" + raw + "]"))
+		writeBody(w, http.StatusOK, jsonType, []byte("["+raw+"]"))
 		return
 	}
 	b, err := g.L.Book(nil, bookID)

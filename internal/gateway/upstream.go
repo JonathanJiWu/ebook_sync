@@ -124,8 +124,19 @@ func (g *Gateway) stripHubIDs(body []byte) ([]byte, bool) {
 // initialization answers GET /v1/initialization: the store's Resources (or
 // the last copy, if the store is unreachable) with only the cover image
 // templates pointing at the hub (P10) [H14].
+//
+// Before the store has been reached once there is no copy, and the hub
+// answers 503, as if the Kobo were offline. It never makes up a partial
+// list: the Kobo saves some of these keys in its settings, and one left out
+// has been seen to be wiped there (P10).
 func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *Device) {
 	res := g.fetchResources(r)
+	if res == nil {
+		g.L.Event(dev.ID, "", "store_unreachable", "the Kobo store could not be reached; it is needed once before the first Sync")
+		g.L.Changed()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"Error": "The Kobo store could not be reached."})
+		return
+	}
 	out := maps.Clone(res)
 	out["image_host"] = "http://" + dev.Host
 	out["image_url_template"] = dev.Base + "/img/{ImageId}/{Width}/{Height}/false/image.jpg"
@@ -136,6 +147,8 @@ func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *De
 
 const resourcesKey = "kobo_resources"
 
+// fetchResources returns the store's Resources, the last copy if the store
+// cannot be reached now, or nil if it never could be.
 func (g *Gateway) fetchResources(r *http.Request) map[string]any {
 	ctx, cancel := context.WithTimeout(r.Context(), g.cfg.UpstreamTimeout)
 	defer cancel()
@@ -159,10 +172,7 @@ func (g *Gateway) fetchResources(r *http.Request) map[string]any {
 	} else {
 		g.log.Warn("store initialization failed", "err", err)
 	}
-	if res := g.cachedResources(); res != nil {
-		return res
-	}
-	return fallbackResources()
+	return g.cachedResources()
 }
 
 func (g *Gateway) cachedResources() map[string]any {
@@ -177,32 +187,6 @@ func (g *Gateway) cachedResources() map[string]any {
 		return res
 	}
 	return nil
-}
-
-// fallbackResources is used only if the store has never been reachable.
-// The library endpoints use the configured api_endpoint, so they reach the
-// hub regardless; the rest point at the store [H14].
-func fallbackResources() map[string]any {
-	const s = "https://storeapi.kobo.com"
-	return map[string]any{
-		"image_host":                 "https://cdn.kobo.com/book-images/",
-		"image_url_template":         defaultImageTemplate,
-		"image_url_quality_template": defaultImageQualityTemplate,
-		"library_book":               s + "/v1/user/library/books/{LibraryItemId}",
-		"library_items":              s + "/v1/user/library",
-		"library_metadata":           s + "/v1/library/{Ids}/metadata",
-		"library_prices":             s + "/v1/user/library/previews/prices",
-		"library_search":             s + "/v1/library/search",
-		"library_sync":               s + "/v1/library/sync",
-		"reading_state":              s + "/v1/library/{Ids}/state",
-		"tags":                       s + "/v1/library/tags",
-		"user_profile":               s + "/v1/user/profile",
-		"user_wishlist":              s + "/v1/user/wishlist",
-		"get_tests_request":          s + "/v1/analytics/gettests",
-		"post_analytics_event":       s + "/v1/analytics/event",
-		"device_auth":                s + "/v1/auth/device",
-		"device_refresh":             s + "/v1/auth/refresh",
-	}
 }
 
 // imageTemplate is the store's cover URL template, for covers that are not

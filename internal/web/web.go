@@ -181,6 +181,10 @@ type deviceView struct {
 	// when this computer no longer has it (a new address from the router).
 	Host      string `json:"host"`
 	AddressOK bool   `json:"address_ok"`
+	// StoreWait: the Kobo tried to sync, but has never finished a Sync
+	// because the Kobo store could not be reached from this computer, and
+	// the hub needs it once first.
+	StoreWait bool `json:"store_wait,omitempty"`
 }
 
 type bookDeviceView struct {
@@ -220,7 +224,8 @@ type bookView struct {
 
 func (s *Server) devices() ([]deviceView, error) {
 	rows, err := s.H.S.DB.Query(`SELECT device_id, name, serial, model, firmware, endpoint_url, created_at, COALESCE(bound_at,''),
-		COALESCE(last_contact_at,''), COALESCE(last_sync_at,''), COALESCE(last_ip,''), COALESCE(baseline_json,'')
+		COALESCE(last_contact_at,''), COALESCE(last_sync_at,''), COALESCE(last_ip,''), COALESCE(baseline_json,''),
+		CASE WHEN last_sync_at IS NULL THEN EXISTS (SELECT 1 FROM events e WHERE e.device_id = devices.device_id AND e.kind = 'store_unreachable') ELSE 0 END
 		FROM devices WHERE revoked = 0 ORDER BY created_at`)
 	if err != nil {
 		return nil, err
@@ -233,7 +238,7 @@ func (s *Server) devices() ([]deviceView, error) {
 		var d deviceView
 		var bl string
 		if err := rows.Scan(&d.ID, &d.Name, &d.Serial, &d.Model, &d.Firmware, &d.Endpoint, &d.CreatedAt, &d.BoundAt,
-			&d.LastContact, &d.LastSync, &d.LastIP, &bl); err != nil {
+			&d.LastContact, &d.LastSync, &d.LastIP, &bl, &d.StoreWait); err != nil {
 			return nil, err
 		}
 		if bl != "" {

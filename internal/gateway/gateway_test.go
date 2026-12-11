@@ -323,6 +323,33 @@ func TestNewBookCap(t *testing.T) {
 	e.checkConsistent()
 }
 
+// A safety stop: one Sync sends at most MaxHubPages hub pages, so the hub
+// can never keep a Kobo syncing; the next Sync carries on where it stopped.
+func TestSyncStopsAfterMaxHubPages(t *testing.T) {
+	e := setup(t, func(c *gateway.Config) { c.MaxEnvelopes = 1; c.NewBookCap = 50; c.MaxHubPages = 3 })
+	for i := range 7 {
+		e.add(fmt.Sprintf("Book %02d", i), uint64(300+i), nil)
+	}
+	// One book per page: each Sync stops after 3 hub pages, so 3 books.
+	for _, want := range []int{3, 6, 7} {
+		e.sync()
+		if n := len(e.hubVisible()); n != want {
+			t.Fatalf("%d books after this Sync, want %d", n, want)
+		}
+	}
+	paused := 0
+	evs, _ := e.lib.Events("", 500)
+	for _, ev := range evs {
+		if ev.Kind == "sync_paused" {
+			paused++
+		}
+	}
+	if paused != 2 {
+		t.Errorf("%d sync_paused events, want 2 (one per Sync that hit the stop)", paused)
+	}
+	e.checkConsistent()
+}
+
 // The app changes the cap while the hub serves; the next session uses it.
 func TestNewBookCapChangesWhileServing(t *testing.T) {
 	e := setup(t, nil)
@@ -539,19 +566,27 @@ func TestDeleteAnswers200(t *testing.T) {
 
 func TestStoreOutageAndAuthExpiry(t *testing.T) {
 	e := setup(t, nil)
+	e.sync() // the store is reached once, and the hub keeps its Resources
+	if n := len(e.dev.Visible()); n != 3 {
+		t.Fatalf("%d books", n)
+	}
 	id := e.add("Offline Store", 41, nil)
 	e.store.SetDown(true)
+	e.store.AddBook(kobosim.StoreBookID(7))
 	e.sync()
 	if e.dev.Books[id] == nil {
 		t.Fatal("hub book not delivered while the store is down")
 	}
-	if n := len(e.dev.Visible()); n != 1 {
+	if n := len(e.dev.Visible()); n != 4 {
 		t.Fatalf("%d books", n)
+	}
+	if e.dev.Resources["store_only_key"] != "kept" {
+		t.Fatalf("Resources while the store is down: %v", e.dev.Resources)
 	}
 	e.store.SetDown(false)
 	e.sync()
-	if n := len(e.dev.Visible()); n != 4 {
-		t.Fatalf("store books did not arrive after the outage: %d books", n)
+	if e.dev.Books[kobosim.StoreBookID(7)] == nil {
+		t.Fatal("the store book bought during the outage did not arrive after it")
 	}
 
 	// Expired store credentials: the 401 reaches the device, which refreshes
@@ -569,6 +604,80 @@ func TestStoreOutageAndAuthExpiry(t *testing.T) {
 		t.Fatal("store book bought during the outage is missing")
 	}
 	e.checkConsistent()
+}
+
+// Until the store has been reached once, the hub has no Resources to give:
+// it answers initialization with 503, as if the Kobo were offline, and never
+// a partial list, because the Kobo saves some keys of the list in its
+// settings and loses one left out (P10). Once reached, the Resources are
+// kept, across restarts too.
+func TestFirstSyncNeedsTheStore(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Waiting", 42, nil)
+	e.store.SetDown(true)
+	if _, err := e.dev.Sync(); err == nil || !strings.Contains(err.Error(), "initialization: 503") {
+		t.Fatalf("the first Sync with the store down: %v, want a 503 for initialization", err)
+	}
+	if len(e.dev.Books) != 0 || e.dev.Resources != nil {
+		t.Fatalf("the Kobo got %d books and Resources %v", len(e.dev.Books), e.dev.Resources)
+	}
+	evs, err := e.lib.Events("", 5)
+	if err != nil || len(evs) == 0 || evs[0].Kind != "store_unreachable" || evs[0].DeviceID != e.devID {
+		t.Fatalf("events %+v %v", evs, err)
+	}
+
+	e.store.SetDown(false)
+	e.sync()
+	if e.dev.Books[id] == nil || len(e.dev.Visible()) != 4 {
+		t.Fatalf("after the store was reached: %d books", len(e.dev.Visible()))
+	}
+
+	// A restarted hub has the Resources while the store is down.
+	e.store.SetDown(true)
+	gw, err := gateway.New(e.lib, gateway.Config{Upstream: e.store.URL(), UpstreamTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/kobo/"+e.token+"/v1/initialization", nil))
+	var init struct{ Resources map[string]any }
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &init) != nil || init.Resources["store_only_key"] != "kept" {
+		t.Fatalf("a restarted hub with the store down: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Every reply the hub writes says its length: Go sends a reply over 2 KiB
+// chunked otherwise, and chunked replies have been seen to break a Kobo's
+// sync. The simulated Kobo refuses replies without a length, so every test
+// checks this; here the replies are large.
+func TestRepliesSayTheirLength(t *testing.T) {
+	e := setup(t, nil)
+	var ids []string
+	for i := range 6 {
+		ids = append(ids, e.add(fmt.Sprintf("A Rather Long Title for Book Number %d", i), uint64(60+i), nil))
+	}
+	if err := e.dev.Init(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path string
+		min  int
+	}{
+		{"/v1/library/sync", 2049},
+		{"/v1/library/" + ids[0] + "/metadata", 1},
+		{"/v1/library/" + ids[0] + "/state", 1},
+	} {
+		resp, body, err := e.dev.Do(http.MethodGet, c.path, nil, nil)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: %v %v", c.path, resp, err)
+		}
+		if resp.ContentLength != int64(len(body)) || len(resp.TransferEncoding) != 0 {
+			t.Errorf("%s: Content-Length %d for %d bytes, Transfer-Encoding %v", c.path, resp.ContentLength, len(body), resp.TransferEncoding)
+		}
+		if len(body) < c.min {
+			t.Errorf("%s: %d bytes; the test needs at least %d", c.path, len(body), c.min)
+		}
+	}
 }
 
 func TestHubOffline(t *testing.T) {

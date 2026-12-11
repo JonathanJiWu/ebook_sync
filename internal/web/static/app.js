@@ -219,8 +219,14 @@ function render() {
 
 // ---- header and banners ----
 
+// storeWaitText explains a first Sync that stopped because this computer
+// could not reach the Kobo store.
+const storeWaitText = ["Your Kobo reached this computer, but this computer could not reach the Kobo store. ",
+  "ebook_sync needs the store once, before the Kobo's first Sync. Check that this computer is online, then tap Sync on the Kobo again."];
+
 function deviceStatus(d) {
   if (!d.bound_at) return { cls: "wait", text: "Waiting for its first Sync" };
+  if (d.store_wait) return { cls: "warn", text: "Waiting for the Kobo store" };
   if (d.host && !d.address_ok) return { cls: "warn", text: "Can't reach this computer: its address changed" };
   return { cls: "ok", text: d.last_sync ? `Last Sync ${ago(d.last_sync)}` : "Connected" };
 }
@@ -280,7 +286,7 @@ function setStep(sel, st) {
 
 function renderSetup() {
   const devs = state.devices;
-  const synced = devs.some((d) => d.bound_at);
+  const synced = devs.some((d) => d.bound_at && !d.store_wait);
   $("#setup").hidden = synced;
   if (synced) {
     placePairUI($("#usb .pair-slot"));
@@ -293,7 +299,11 @@ function renderSetup() {
   $(".eject-text").textContent = `${ejectHow()}. On the Kobo, wait for the Home screen, check that Wi-Fi is on, and tap Sync. The first book to arrive is a short welcome book.`;
   const wait = $("#sync-wait");
   wait.hidden = !paired;
-  if (paired) {
+  const storeWait = paired && devs[devs.length - 1].store_wait;
+  wait.className = storeWait ? "note warn" : "note";
+  if (storeWait) {
+    wait.replaceChildren(el("strong", {}, storeWaitText[0]), storeWaitText[1]);
+  } else if (paired) {
     const d = devs[devs.length - 1];
     const test = d.host ? `http://${d.host}:${state.ports[0]}/` : "";
     wait.replaceChildren(el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
@@ -315,13 +325,25 @@ const pairUI = (() => {
     el("p", { class: "muted small" }, "Check the cable, and that the Kobo shows that it is connected to a computer. If it is, type where it appears on this computer: its drive letter, like E:, or its folder."),
     el("form", { class: "inline-form", onsubmit: (e) => { e.preventDefault(); find(manualIn.value); } },
       manualIn, el("button", { type: "submit", class: "btn" }, "Check this location")));
-  const root = el("div", { class: "pair" }, el("div", { class: "row-actions" }, findBtn), results, manual);
+  const confName = el("code", {}, ".kobo/Kobo/Kobo eReader.conf");
+  const explain = el("details", { class: "explain" }, el("summary", {}, "What does pairing change on my Kobo?"),
+    el("p", {}, "One line in one file: ", el("code", {}, "api_endpoint"), " in ", confName,
+      ", the Kobo's settings file. That line tells the Kobo where to sync. Pairing points it at this computer, which answers for your ebook_sync books and passes everything else on to the Kobo store, so store books keep syncing as before."),
+    el("p", {}, "Before it writes, ebook_sync checks that the file is a Kobo settings file and that the edit changes nothing else in it, and it keeps a copy of the file on the Kobo and on this computer. It changes nothing else on the Kobo: not its software, not its database, not its books."),
+    el("p", {}, "While paired, the Kobo syncs through this computer, so Sync works while ebook_sync is running. Unpair puts the line back."));
+  const root = el("div", { class: "pair" }, el("div", { class: "row-actions" }, findBtn), results, explain, manual);
+
+  // The settings file's name as this computer shows it.
+  function showPlatform() {
+    confName.textContent = state && state.platform === "windows" ? ".kobo\\Kobo\\Kobo eReader.conf" : ".kobo/Kobo/Kobo eReader.conf";
+  }
 
   async function find(path) {
     if (path !== undefined && !path.trim()) {
       manualIn.focus();
       return;
     }
+    manual.hidden = explain.hidden = false;
     findBtn.disabled = true;
     results.replaceChildren(el("p", { class: "searching" }, el("span", { class: "spinner" }), "Looking for a Kobo…"));
     let r;
@@ -380,7 +402,8 @@ const pairUI = (() => {
     try {
       const res = await api("POST", "/api/pair", { volume: v.root, ip, force });
       card.replaceWith(pairedCard(res));
-      manual.open = false;
+      manual.open = explain.open = false;
+      manual.hidden = explain.hidden = true; // the card says what changed
       scheduleRefresh();
     } catch (e) {
       btn.disabled = false;
@@ -403,30 +426,57 @@ const pairUI = (() => {
           el("li", {}, "On the Kobo, wait for the Home screen and check that Wi-Fi is on."),
           el("li", {}, "Tap Sync. The welcome book arrives first.")),
         bl.error ? null : el("p", { class: "muted small" }, `Before pairing, the Kobo had ${plural(bl.store_books || 0, "store book")} and ${plural(bl.sideloaded_books || 0, "sideloaded book")}. Store books keep syncing as before.`),
-        (res.warnings || []).map((w) => el("p", { class: "note warn" }, w))));
+        (res.warnings || []).map((w) => el("p", { class: "note warn" }, w)),
+        changes(res)));
+  }
+
+  // changes shows the one line pairing changed, where the backups are and
+  // how to undo it.
+  function changes(res) {
+    const r = res.result || {};
+    return el("details", { class: "explain" }, el("summary", {}, "What changed on your Kobo, and how to undo it"),
+      el("p", {}, "One line in ", el("code", {}, res.conf_file), ", the Kobo's settings file:"),
+      el("div", { class: "diff" },
+        el("div", { class: "del" }, el("span", { class: "sr-only" }, "Before: "), r.previous_endpoint ? `api_endpoint=${r.previous_endpoint}` : "(no api_endpoint line)"),
+        el("div", { class: "ins" }, el("span", { class: "sr-only" }, "Now: "), `api_endpoint=${res.endpoint}`)),
+      el("p", {}, "Nothing else on the Kobo changed. Copies of the file as it was before pairing:"),
+      el("ul", {},
+        el("li", {}, "on the Kobo: ", el("code", {}, res.device_backup_file)),
+        el("li", {}, "on this computer: ", el("code", {}, r.laptop_backup))),
+      el("p", {}, "To undo it, connect the Kobo by USB, click Find my Kobo and then Unpair. Without ebook_sync, open the settings file in a plain text editor, change that line back, save it and eject the Kobo."));
   }
 
   async function unpair(v) {
     const yes = await ask({
       title: "Unpair this Kobo?",
-      body: ["ebook_sync puts back the Kobo's original sync setting, so it syncs with the Kobo store again instead of this computer."],
+      body: ["ebook_sync puts back the line it changed in the Kobo's settings file, from the copy it kept, so that the Kobo syncs with the Kobo store again instead of this computer.",
+        "Nothing else on the Kobo changes."],
       ok: "Unpair", danger: true,
     });
     if (!yes) return;
     try {
-      await api("POST", "/api/unpair", { volume: v.root });
+      const r = await api("POST", "/api/unpair", { volume: v.root });
+      const how = r.restored_from
+        ? ["The sync setting was put back from ", el("code", {}, r.restored_from), "."]
+        : ["No copy was found on the Kobo, so its sync address was set back to the Kobo store's, ", el("code", {}, r.endpoint), "."];
       results.replaceChildren(el("div", { class: "success", role: "status" }, icon("check"),
-        el("div", {}, el("strong", {}, "Unpaired. "), `${ejectHow()}; the Kobo syncs with the Kobo store again.`)));
-      scheduleRefresh();
+        el("div", {}, el("strong", {}, "Unpaired. "), how,
+          el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`))));
+      manual.hidden = explain.hidden = true;
+      // Unpairing the last Kobo brings back the setup steps, which this
+      // message moves into: keep it in view.
+      await refresh();
+      results.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (e) {
       fail(e);
     }
   }
 
-  return { root, find };
+  return { root, find, showPlatform };
 })();
 
 function placePairUI(slot) {
+  pairUI.showPlatform();
   if (slot && pairUI.root.parentNode !== slot) slot.append(pairUI.root);
 }
 
@@ -550,6 +600,7 @@ function deviceCard(d) {
         el("dd", {}, `${plural(d.baseline.store_books, "store book")}, ${plural(d.baseline.sideloaded_books, "sideloaded book")}`)] : null),
     !d.bound_at ? el("div", { class: "note" }, "On the Kobo, tap Sync to finish setting it up.",
       test ? [" To test the connection, open ", el("code", {}, test), " in the Kobo's web browser."] : null) : null,
+    d.store_wait ? el("div", { class: "note warn" }, el("strong", {}, storeWaitText[0]), storeWaitText[1]) : null,
     el("div", { class: "row-actions" },
       button("Re-pair or unpair over USB", openUSB),
       button("Forget this Kobo", () => forgetDevice(d), "danger")));
@@ -623,6 +674,8 @@ const eventText = {
     return Number.isNaN(n) ? `Sync: ${e.detail}` : `Sync: ${plural(n, "change")} sent to the Kobo`;
   }],
   batch_lost: ["warn", () => "A Sync was interrupted; its books are sent again"],
+  sync_paused: ["", () => "A long Sync stopped at its safety limit; the rest comes with the next Sync"],
+  store_unreachable: ["warn", () => "The Kobo store could not be reached from this computer; it is needed once before the first Sync"],
   device_reset: ["warn", (e) => e.detail],
   bad_token: ["warn", () => "The Kobo's sync state was unreadable; everything was checked again"],
   bind_expired: ["warn", () => "The pairing expired before the Kobo synced; pair it again"],
@@ -644,6 +697,8 @@ function renderEvents() {
         el("span", {}, titles.has(e.book_id) ? el("strong", {}, `${titles.get(e.book_id)}: `) : null,
           state.devices.length > 1 && names.has(e.device_id) ? `${names.get(e.device_id)}: ` : null, text(e))));
   }) : [el("li", {}, el("span", { class: "empty-row" }, "Nothing yet."))]));
+  // A first run shows the setup steps, not an empty Activity list.
+  $("#activity").hidden = !state.events.length && !$("#setup").hidden;
   const more = $("#more-events");
   more.hidden = state.events.length <= 12;
   more.textContent = showAllEvents ? "Show less" : "Show more";

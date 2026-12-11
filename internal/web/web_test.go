@@ -421,6 +421,22 @@ func TestPairingEndpoints(t *testing.T) {
 	}
 	t.Setenv("EBSYNC_ADDRESS", "192.168.1.20")
 
+	// A Kobo whose first Sync stopped because this computer could not reach
+	// the store is shown as waiting for the store, until a Sync gets through.
+	if d := stateOf(t, s).Devices[0]; d.StoreWait {
+		t.Errorf("store_wait before any Sync: %+v", d)
+	}
+	s.H.L.Event(out.DeviceID, "", "store_unreachable", "test")
+	if d := stateOf(t, s).Devices[0]; !d.StoreWait {
+		t.Errorf("no store_wait after the store was unreachable: %+v", d)
+	}
+	if _, err := s.H.S.DB.Exec(`UPDATE devices SET last_sync_at = '2026-12-01T12:00:00Z' WHERE device_id = ?`, out.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if d := stateOf(t, s).Devices[0]; d.StoreWait {
+		t.Errorf("store_wait after a Sync got through: %+v", d)
+	}
+
 	w = postJSON(s, "/api/unpair", map[string]any{"volume": root})
 	var un map[string]string
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &un) != nil || un["endpoint"] != pairing.StoreEndpoint ||

@@ -712,7 +712,7 @@ func doctor(data string) error {
 		resp.Body.Close()
 		ok(true, "the Kobo store answers (%s)", resp.Status)
 	} else {
-		ok(false, "the Kobo store is unreachable: %v (hub books still sync; store books wait)", err)
+		ok(false, "the Kobo store is unreachable: %v (a Kobo's first Sync needs it; after that, hub books still sync while store books wait)", err)
 	}
 	if h.Cfg.MobiTool != "" {
 		_, err := exec.LookPath(h.Cfg.MobiTool)

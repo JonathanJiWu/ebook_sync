@@ -200,7 +200,22 @@ main > section { margin: 1.6rem 0; }
 .vol-head > .icon { width: 2rem; height: 2rem; color: var(--accent); }
 .vol-head > div { flex: 1; min-width: 12rem; }
 .manual { margin-top: .9rem; }
-.manual summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.manual summary, .explain summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.explain { margin-top: .8rem; }
+.explain > p, .explain > ul { font-size: .93rem; color: var(--ink-2); max-width: 46rem; }
+.explain > :nth-child(2) { margin-top: .5rem; }
+.explain ul { margin: .3rem 0; padding-left: 1.2rem; }
+.explain li code { display: block; width: fit-content; max-width: 100%; margin: .1rem 0 .3rem; }
+.diff { font: .86rem/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; margin: .4rem 0 .6rem; max-width: 46rem; }
+.diff > div { padding: .2rem .6rem .2rem 1.6rem; position: relative; overflow-wrap: anywhere; }
+.diff > div::before { position: absolute; left: .55rem; font-weight: 700; }
+.diff .del { background: var(--bad-soft); }
+.diff .del::before { content: "−"; color: var(--bad); }
+.diff .ins { background: var(--ok-soft); border-top: 1px solid var(--line); }
+.diff .ins::before { content: "+"; color: var(--ok); }
+.success .explain { margin-top: .6rem; }
+.success .explain > p, .success .explain > ul { color: var(--ink); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .inline-form { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .4rem; }
 .inline-form input { width: 18rem; }
 .spinner { display: inline-block; width: 1rem; height: 1rem; border: 2px solid var(--line-2); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -.15em; }
