@@ -51,7 +51,14 @@ jobs:
         run: |
           node --version
           npm install --no-audit --no-fund
-          if [ "$RUNNER_OS" = Linux ]; then npx playwright install --with-deps chromium; else npx playwright install chromium; fi
+          if [ "$RUNNER_OS" != Linux ]; then npx playwright install chromium; exit; fi
+          # --with-deps runs apt-get update, which now and then fails on a
+          # package list the runner image adds (Microsoft's answered 403 once).
+          for try in 1 2 3; do
+            npx playwright install --with-deps chromium && exit
+            sleep 20
+          done
+          exit 1
       - name: Run the app tests
         shell: bash
         env:
@@ -96,7 +103,10 @@ jobs:
           go-version-file: go.mod
       - name: Install windres
         run: |
-          sudo apt-get update -qq
+          # Only Ubuntu's own package lists matter here. One the runner image
+          # adds (Microsoft's answered 403 once) must not stop a release, so a
+          # failed update is a warning; the install fails if it matters.
+          sudo apt-get update -qq || echo "::warning title=apt-get update::Some package lists could not be updated; installing anyway."
           sudo apt-get install -y -qq --no-install-recommends binutils-mingw-w64-x86-64 zip
       - name: Build
         env:
