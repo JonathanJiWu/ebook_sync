@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -302,18 +303,33 @@ func TestVolumeStatus(t *testing.T) {
 	}
 }
 
+// freePort returns a port that nothing listens on, a different one each
+// time. It counts up from 24000, below the ports the system hands out by
+// itself (from 32768 on Linux, 49152 on Windows and macOS, by default): a
+// port the system handed out could go to another test's connection before
+// the hub listens on it. The tests of cmd/ebsync, which run at the same
+// time, count up from 21000.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ports.Lock()
+	defer ports.Unlock()
+	for ports.next < 3000 {
+		p := 24000 + ports.next
+		ports.next++
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			l.Close()
+			return p
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port from 24000 to 26999")
+	return 0
 }
 
-// TestSettingsMoveTheWatcher changes the Kobo folder while the hub serves:
-// the folder watcher follows it and leaves the old folder alone.
+var ports struct {
+	sync.Mutex
+	next int
+}
+
 // TestNoWatcherOnTheKobo: a Kobo folder on a Kobo, set before the hub
 // refused one, is not watched, so the hub writes nothing on the Kobo.
 func TestNoWatcherOnTheKobo(t *testing.T) {
@@ -331,6 +347,8 @@ func TestNoWatcherOnTheKobo(t *testing.T) {
 	}
 }
 
+// TestSettingsMoveTheWatcher changes the Kobo folder while the hub serves:
+// the folder watcher follows it and leaves the old folder alone.
 func TestSettingsMoveTheWatcher(t *testing.T) {
 	h := testHub(t, "http://127.0.0.1:1")
 	h.Cfg.GatewayPort, h.Cfg.UIPort, h.Cfg.Watch = freePort(t), freePort(t), true

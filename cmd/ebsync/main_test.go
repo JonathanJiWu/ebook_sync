@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,14 +54,31 @@ func ebsync(t *testing.T, env []string, args ...string) (string, int) {
 	return string(out), 0
 }
 
+// freePort returns a port that nothing listens on, a different one each
+// time. It counts up from 21000, below the ports the system hands out by
+// itself (from 32768 on Linux, 49152 on Windows and macOS, by default): a
+// port the system handed out could go to another test's connection before
+// the program under test listens on it. The hub's tests, which run at the
+// same time, count up from 24000.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ports.Lock()
+	defer ports.Unlock()
+	for ports.next < 3000 {
+		p := 21000 + ports.next
+		ports.next++
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			l.Close()
+			return p
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port from 21000 to 23999")
+	return 0
+}
+
+var ports struct {
+	sync.Mutex
+	next int
 }
 
 // dataDir makes a data folder whose hub uses free ports and an unreachable
