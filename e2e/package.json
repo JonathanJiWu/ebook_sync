@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test --test-reporter=spec ui.test.js"
+    "test": "node --test --test-reporter=spec ui.test.js online.test.js"
   },
   "devDependencies": {
     "playwright": "^1.63.0"

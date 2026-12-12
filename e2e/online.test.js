@@ -1,0 +1,299 @@
+"use strict";
+// End-to-end tests of ebook_sync online ("ebsync host"): the app behind its
+// password, a Kobo paired from the browser, and kobosim syncing through the
+// server's public address. The browser's private file system stands in for
+// the Kobo's USB drive: the folder picker returns a folder there that holds
+// a copy of a fake Kobo's files.
+//
+// Run from the repository root (needs Go and Playwright):
+//   node --test e2e/online.test.js
+// Screenshots go to $E2E_SCREENSHOTS/online (default: a temporary folder).
+
+const { describe, it, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { execFile, execFileSync, spawn } = require("node:child_process");
+const { promisify } = require("node:util");
+const execFileP = promisify(execFile);
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const net = require("node:net");
+const { chromium, devices } = require("playwright");
+
+const ROOT = path.resolve(__dirname, "..");
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ebsync-online-"));
+const OUT = path.join(process.env.E2E_SCREENSHOTS || path.join(tmp, "screenshots"), "online");
+const exe = (n) => path.join(tmp, process.platform === "win32" ? `${n}.exe` : n);
+const dirs = { data: path.join(tmp, "data"), books: path.join(tmp, "books"), vol: path.join(tmp, "KOBOeReader") };
+const PASSWORD = "correct horse battery staple";
+const KOBO_FILES = [".kobo/version", ".kobo/KoboReader.sqlite", ".kobo/Kobo/Kobo eReader.conf"];
+let origin = "";
+let hub = null;
+let hubOut = "";
+let store = null;
+let browser = null;
+let context = null;
+let page = null;
+let stockConf = "";
+const problems = [];
+// Answers that are meant to fail: the sign-in page before signing in, and a
+// wrong password.
+const allowedFailures = ["401 GET /", "401 POST /signin"];
+let signedOut = false;
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.on("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+}
+
+async function until(fn, ms, what) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+// startStore runs a stand-in for the Kobo store with no store books.
+function startStore() {
+  store = http.createServer((req, res) => {
+    let reply = {};
+    if (req.url.startsWith("/v1/initialization")) {
+      reply = { Resources: { image_host: "//cdn.kobo.com/book-images/", library_sync: "https://storeapi.kobo.com/v1/library/sync" } };
+    } else if (req.url.startsWith("/v1/library/sync")) {
+      reply = [];
+    }
+    const body = Buffer.from(JSON.stringify(reply));
+    res.writeHead(200, { "Content-Type": "application/json", "Content-Length": body.length });
+    res.end(body);
+  });
+  return new Promise((resolve) => store.listen(0, "127.0.0.1", () => resolve(store.address().port)));
+}
+
+// kobo runs kobosim on the fake Kobo, whose settings file is a copy of the
+// one the browser wrote.
+async function kobo(...args) {
+  const { stdout } = await execFileP(exe("kobosim"), ["-volume", dirs.vol, ...args], { encoding: "utf8" });
+  return stdout;
+}
+
+async function shot(name, p, opts) {
+  fs.mkdirSync(OUT, { recursive: true });
+  await (p || page).waitForTimeout(250);
+  await (p || page).screenshot({ path: path.join(OUT, `${name}.png`), ...(opts || {}) });
+}
+
+// koboFiles lists the Kobo's settings folder in the browser's file system.
+function koboFiles() {
+  return page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const dir = await (await (await root.getDirectoryHandle("KOBOeReader")).getDirectoryHandle(".kobo")).getDirectoryHandle("Kobo");
+    const out = {};
+    for await (const [name, h] of dir.entries()) out[name] = await (await h.getFile()).text();
+    return out;
+  });
+}
+
+// chooseKobo picks the Kobo in the folder picker, and waits for what the
+// app reads on it.
+async function chooseKobo(status) {
+  await page.click("text=Choose my Kobo…");
+  await page.locator(".vol .pill", { hasText: status }).waitFor();
+}
+
+before(async () => {
+  const port = await freePort();
+  origin = `http://127.0.0.1:${port}`;
+  const storePort = await startStore();
+  for (const [name, pkg] of [["ebsync", "./cmd/ebsync"], ["kobosim", "./internal/kobosim/cmd/kobosim"], ["mkfixtures", "./internal/testbooks/cmd/mkfixtures"]]) {
+    execFileSync("go", ["build", "-ldflags", "-X main.version=e2e", "-o", exe(name), pkg], { cwd: ROOT, stdio: "inherit" });
+  }
+  execFileSync(exe("mkfixtures"), ["-books", dirs.books, "-volume", dirs.vol]);
+  stockConf = fs.readFileSync(path.join(dirs.vol, ".kobo", "Kobo", "Kobo eReader.conf"), "utf8");
+  fs.mkdirSync(dirs.data, { recursive: true });
+  fs.writeFileSync(path.join(dirs.data, "config.json"), JSON.stringify({
+    upstream: `http://127.0.0.1:${storePort}`, new_book_cap: 5, welcome_book: true, social_enabled: true,
+  }));
+  hub = spawn(exe("ebsync"), ["--data", dirs.data, "host"], {
+    env: { ...process.env, EBSYNC_PUBLIC_URL: origin, EBSYNC_PASSWORD: PASSWORD, PORT: String(port) },
+  });
+  hub.stdout.on("data", (b) => { hubOut += b; });
+  hub.stderr.on("data", (b) => { hubOut += b; });
+  await until(() => /is running online/.test(hubOut), 15000, "the server to start");
+
+  browser = await chromium.launch();
+  context = await browser.newContext({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2 });
+  // The folder picker returns the fake Kobo in the browser's file system.
+  await context.addInitScript(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("KOBOeReader");
+  });
+  page = await context.newPage();
+  page.on("console", (m) => {
+    if (m.type() !== "error" && m.type() !== "warning") return;
+    if (/Failed to load resource/.test(m.text())) return; // checked below, with their URLs
+    problems.push(`${m.type()}: ${m.text()}`);
+  });
+  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  page.on("response", (r) => {
+    if (r.status() < 400 || (signedOut && r.status() === 401)) return;
+    const key = `${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`;
+    const i = allowedFailures.indexOf(key);
+    if (i >= 0) allowedFailures.splice(i, 1); // each one expected once
+    else problems.push(`HTTP ${key}`);
+  });
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  if (hub && hub.exitCode === null) {
+    const exited = new Promise((r) => hub.once("exit", r));
+    hub.kill("SIGINT");
+    await exited;
+  }
+  if (store) store.close();
+  if (process.env.E2E_KEEP) console.log("kept", tmp);
+  else fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+});
+
+describe("ebook_sync online", () => {
+  it("asks for the password", async () => {
+    const r = await page.goto(`${origin}/`);
+    assert.equal(r.status(), 401);
+    await page.locator("#password").waitFor();
+    await shot("01-sign-in");
+    await page.fill("#password", "not the password");
+    await page.click("button[type=submit]");
+    assert.equal(await page.textContent(".error-text"), "That is not the password.");
+    await page.fill("#password", PASSWORD);
+    await page.click("button[type=submit]");
+    await page.locator("#setup").waitFor();
+    assert.match(await page.textContent("#device-chip"), /No Kobo paired yet/);
+    assert.equal(await page.isVisible("#sign-out"), true);
+    assert.equal(await page.isVisible("#empty-open"), false, "no Kobo folder to open online");
+    assert.match(await page.textContent(".connect-text"), /syncs with your ebook_sync server/);
+  });
+
+  it("pairs a Kobo from the browser", async () => {
+    // The fake Kobo's files, in the browser's file system.
+    const files = Object.fromEntries(KOBO_FILES.map((rel) => [rel, fs.readFileSync(path.join(dirs.vol, rel)).toString("base64")]));
+    await page.evaluate(async (files) => {
+      const root = await navigator.storage.getDirectory();
+      const vol = await root.getDirectoryHandle("KOBOeReader", { create: true });
+      for (const [rel, b64] of Object.entries(files)) {
+        const parts = rel.split("/");
+        let dir = vol;
+        for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true });
+        const w = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
+        await w.write(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+        await w.close();
+      }
+    }, files);
+    await chooseKobo("Syncs with the Kobo store");
+    const vol = page.locator(".vol");
+    assert.match(await vol.textContent(), /Kobo Libra 2/);
+    await vol.locator("text=Pair this Kobo").click();
+    await page.locator(".success", { hasText: "Paired" }).waitFor({ timeout: 15000 });
+    await page.locator("#step-connect.done").waitFor();
+
+    const after = await koboFiles();
+    const conf = after["Kobo eReader.conf"];
+    const endpoint = new RegExp(`^api_endpoint=${origin.replaceAll(".", "\\.")}/kobo/[A-Za-z0-9_-]{43}$`, "m");
+    assert.match(conf, endpoint);
+    const line = /^api_endpoint=.*$/m;
+    assert.equal(conf.replace(line, ""), stockConf.replace(line, ""), "pairing changed only the api_endpoint line");
+    const backups = Object.keys(after).filter((n) => /^Kobo eReader\.conf\.ebsync-\d{8}T\d{6}Z$/.test(n));
+    assert.equal(backups.length, 1, `one backup on the Kobo: ${Object.keys(after)}`);
+    assert.equal(after[backups[0]], stockConf, "the backup is the file as it was");
+    await page.click(".success .explain summary");
+    assert.match(await page.textContent(".success .explain"), /on the server, in its data folder/);
+    await shot("02-paired", page, { fullPage: true });
+
+    // The Kobo is ejected with the settings the browser wrote.
+    fs.writeFileSync(path.join(dirs.vol, ".kobo", "Kobo", "Kobo eReader.conf"), conf);
+  });
+
+  it("syncs the Kobo through the public address", async () => {
+    assert.match(await kobo("sync"), /downloaded 1/);
+    await page.locator("#device-chip", { hasText: "Last Sync" }).waitFor({ timeout: 10000 });
+    await page.locator("#books .card", { hasText: "Welcome to ebook_sync" }).locator("text=On Kobo").waitFor({ timeout: 10000 });
+    assert.equal(await page.isVisible("#setup"), false, "setup is done");
+  });
+
+  it("adds a book in the browser that reaches the Kobo at its next Sync", async () => {
+    await page.setInputFiles("#file-input", path.join(dirs.books, "Winter Orchard.epub"));
+    await page.locator("#books .card", { hasText: "Winter Orchard" }).waitFor({ timeout: 15000 });
+    assert.match(await kobo("sync"), /downloaded 1/);
+    await page.locator("#books .card", { hasText: "Winter Orchard" }).locator("text=On Kobo").waitFor({ timeout: 10000 });
+    await shot("03-synced", page, { fullPage: true });
+  });
+
+  it("checks that a Kobo can sync through the public address", async () => {
+    // The first check runs soon after the server starts.
+    await until(async () => {
+      const s = await (await page.request.get(`${origin}/api/state`)).json();
+      return s.online && s.online.check;
+    }, 15000, "the address check");
+    await page.click("#open-settings");
+    await page.locator("#settings[open]").waitFor();
+    const info = await page.textContent("#settings-info");
+    assert.match(info, /Kobo check\s*passed/);
+    assert.match(info, /This address is not https/);
+    assert.equal(await page.isVisible("#set-folder"), false, "no Kobo folder online");
+    await shot("04-settings");
+    await page.keyboard.press("Escape");
+    await page.locator("#settings").waitFor({ state: "hidden" });
+    assert.equal(await page.locator("#banners .banner").count(), 0, "no warning when the check passed");
+  });
+
+  it("unpairs the Kobo from the browser", async () => {
+    await page.click("text=Re-pair or unpair over USB");
+    await chooseKobo("Paired with this server");
+    await page.locator(".vol").locator("text=Unpair").click();
+    await page.click("#confirm-ok");
+    await page.locator(".success", { hasText: "Unpaired" }).waitFor({ timeout: 15000 });
+    const files = await koboFiles();
+    assert.equal(files["Kobo eReader.conf"], stockConf, "unpairing put the settings file back as it was");
+    const names = Object.keys(files);
+    assert.ok(names.some((n) => /\.ebsync-used-\d{8}T\d{6}Z$/.test(n)), `the used backup: ${names}`);
+    assert.ok(names.some((n) => /\.ebsync-unpair-\d{8}T\d{6}Z$/.test(n)), `the copy of the paired file: ${names}`);
+    await page.locator("#device-chip", { hasText: "No Kobo paired yet" }).waitFor();
+    await shot("05-unpaired", page, { fullPage: true });
+  });
+
+  it("works on a phone", async () => {
+    const phone = await browser.newContext({ ...devices["Pixel 7"] });
+    const p = await phone.newPage();
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(`${origin}/`);
+    await p.fill("#password", PASSWORD);
+    await p.click("button[type=submit]");
+    await p.locator("#books .card", { hasText: "Winter Orchard" }).waitFor();
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scrolling");
+    await shot("06-phone", p, { fullPage: true });
+    assert.deepEqual(errors, []);
+    await phone.close();
+  });
+
+  it("logged no errors in the page", () => {
+    assert.deepEqual(problems, []);
+    assert.deepEqual(allowedFailures, [], "an expected failure did not happen");
+    assert.doesNotMatch(hubOut, /level=ERROR/);
+  });
+
+  it("signs out", async () => {
+    signedOut = true;
+    await page.click("#sign-out");
+    await page.locator("#password").waitFor();
+    assert.equal((await page.request.get(`${origin}/api/state`)).status(), 401);
+  });
+});

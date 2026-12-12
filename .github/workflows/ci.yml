@@ -64,6 +64,13 @@ jobs:
         env:
           E2E_SCREENSHOTS: ${{ runner.temp }}/screenshots
         run: node --test --test-reporter=spec e2e/ui.test.js
+      - name: Run the online app tests
+        # ebsync host, with a Kobo paired from the browser.
+        if: success() || failure()
+        shell: bash
+        env:
+          E2E_SCREENSHOTS: ${{ runner.temp }}/screenshots
+        run: node --test --test-reporter=spec e2e/online.test.js
       - uses: actions/upload-artifact@v7
         if: always()
         with:
