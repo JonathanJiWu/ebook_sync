@@ -1,0 +1,39 @@
+# ebook_sync online on a server of your own with a domain name, and Caddy in
+# front of it for https. See docs/ONLINE.md ("With a domain name").
+#
+# 1. Point the domain name at the server, and let ports 80 and 443 through to
+#    it (on a home network, forward them in your router).
+# 2. Put the name in Caddyfile and below, and fill in the password. If it has
+#    a $ in it, write it twice: $$.
+# 3. docker compose up -d
+#
+# The library is kept in the data folder next to this file.
+
+services:
+  ebsync:
+    image: ghcr.io/jonathanjiwu/ebook_sync:latest
+    restart: unless-stopped
+    environment:
+      EBSYNC_PUBLIC_URL: https://books.example.com
+      # The app's password: 12 characters or more.
+      EBSYNC_PASSWORD: ""
+    volumes:
+      - ./data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      # On a NAS whose own pages use ports 80 and 443 (Synology, QNAP),
+      # publish others, like "8880:80" and "8443:443", and forward the
+      # router's ports 80 and 443 to those.
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

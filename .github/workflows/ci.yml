@@ -78,6 +78,35 @@ jobs:
           path: ${{ runner.temp }}/screenshots
           if-no-files-found: ignore
 
+  container:
+    # The image that runs ebook_sync online (Dockerfile), started the way a
+    # host or a NAS starts it, with a volume: the health check, the app
+    # asking for the password, the check of its own address, and a clean
+    # stop.
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        run: docker build --build-arg VERSION="0.0.0-dev.${GITHUB_SHA::7}" -t ebook_sync:ci .
+      - name: Run
+        run: |
+          docker run -d --name ebsync --network host -e PORT=28080 \
+            -e EBSYNC_PUBLIC_URL=http://127.0.0.1:28080 -e EBSYNC_PASSWORD=ci-password-not-secret \
+            -v ebsync-data:/data ebook_sync:ci
+          # grep reads all of the log: with -q, docker logs could fail on
+          # the closed pipe, and pipefail with it.
+          passed() { docker logs ebsync 2>&1 | grep "public address check passed" >/dev/null; }
+          for i in $(seq 60); do passed && break; sleep 1; done
+          docker logs ebsync
+          passed
+          test "$(curl -fsS http://127.0.0.1:28080/healthz)" = ok
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:28080/)" = 401
+          docker exec ebsync wget -qO- http://127.0.0.1:28080/healthz
+          docker stop -t 10 ebsync
+          test "$(docker inspect -f '{{.State.ExitCode}}' ebsync)" = 0
+          docker logs ebsync 2>&1 | tail -n 1 | grep "ebook_sync stopped." >/dev/null
+
   windows-zip:
     # The Windows release zip, built by scripts/release-windows.sh. A release
     # tag (v1.2.3) builds that version. Any other tag fails here, before the
@@ -148,6 +177,45 @@ jobs:
           VERSION: ${{ needs.windows-zip.outputs.version }}
         run: ./scripts/smoke-windows.ps1 -Zip "dist/ebook_sync-$env:VERSION-windows-x64.zip" -Version $env:VERSION
 
+  image:
+    # On a version tag, once every job above has passed: the container image
+    # for x86-64, 64-bit ARM and 32-bit ARM (a NAS, a Raspberry Pi), pushed
+    # to GitHub's container registry as ghcr.io/<owner>/ebook_sync:<version>,
+    # and as :latest unless it is a pre-release. The Dockerfile compiles the
+    # program for each on the runner, without emulation.
+    name: Publish the container image
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [go, app, container, windows-zip, windows-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.windows-zip.outputs.version }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=(-t "$image:$VERSION")
+          case "$VERSION" in 0.* | *-*) ;; *) tags+=(-t "$image:latest") ;; esac
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          description="ebook_sync online: the app and a Kobo's sync endpoint, on your own server"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use --driver docker-container
+          docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 \
+            --build-arg VERSION="$VERSION" "${tags[@]}" \
+            --label org.opencontainers.image.source="$source" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.licenses=MIT \
+            --label org.opencontainers.image.description="$description" \
+            --annotation "index:org.opencontainers.image.source=$source" \
+            --annotation "index:org.opencontainers.image.description=$description" \
+            --provenance=false --push .
+          echo "::notice title=Container image::$image:$VERSION"
+
   publish:
     # On a version tag, once every job above has passed: a GitHub release
     # with the zip the smoke test ran and the notes in docs/releases/<tag>.md.
@@ -156,7 +224,7 @@ jobs:
     # the zip, and the notes if it has none.
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [go, app, windows-zip, windows-smoke]
+    needs: [go, app, container, windows-zip, windows-smoke, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write

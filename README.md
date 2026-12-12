@@ -3,7 +3,9 @@
 Send DRM-free `.epub`, `.txt` and `.mobi` books from your computer to a Kobo Libra 2 over Wi-Fi,
 and update them in place, on stock firmware. One USB session points the Kobo's sync endpoint at
 your computer. After that, the Kobo's own **Sync** button brings new books, updated editions and
-deletions, under stable IDs, while store purchases keep syncing as before.
+deletions, under stable IDs, while store purchases keep syncing as before. It can also run
+online, on a home NAS or a small server: the Kobo then syncs from anywhere, with your computer
+off (see [Run ebook_sync online](docs/ONLINE.md)).
 
 **Status: not yet tested on a real Kobo.** Version 1.0.1 for Windows is on the
 [Releases](https://github.com/JonathanJiWu/ebook_sync/releases) page. Everything below runs
@@ -24,6 +26,15 @@ and tap *Connect* on it, click **Find my Kobo** and **Pair this Kobo**, then eje
 **Sync** on it. The program is not signed, so SmartScreen may ask first (*More info*, *Run
 anyway*). When Windows asks about the network, allow ebsync on private networks: that is how the
 Kobo reaches your computer. `README-Windows.txt` in the zip has the rest.
+
+### Online, on a home NAS or a server
+
+`ebsync host` runs the app and the Kobo's sync endpoint on one port, at an https address, behind
+a password: you add books from any browser, and the Kobo syncs wherever it has internet. You pair
+the Kobo from Chrome or Edge. [Run ebook_sync online](docs/ONLINE.md) has the steps for a
+home NAS (with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): nothing to open on your
+router), a server with a domain name, Fly.io and Railway. The container image is
+`ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, from version 1.1.0.
 
 ### From source, on any system
 
@@ -216,6 +227,7 @@ Reports and notes, not confirmed by Kobo: [Kobo sync API notes](https://code.bas
 |---|---|
 | `ebsync` | What double-clicking runs: `serve --open`, or, if the hub is already running, open its app |
 | `ebsync serve [--folder DIR] [--port N] [--ui-port N] [--no-watch] [--open] [-v]` | Run the Kobo endpoint, the app and the folder watcher |
+| `ebsync host [--public-url URL] [--listen ADDR] [-v]` | Run online: the app, behind `EBSYNC_PASSWORD`, and the Kobo endpoint on one port, at `EBSYNC_PUBLIC_URL` ([docs/ONLINE.md](docs/ONLINE.md)) |
 | `ebsync pair [--volume DIR] [--ip ADDR] [--force]` / `unpair [--volume DIR]` | Point a USB-connected Kobo at this computer, or restore it |
 | `ebsync add FILE...` / `resolve INTAKE_ID new\|update\|dismiss\|encoding:NAME` | Add books; answer a question about one |
 | `ebsync list` / `show BOOK` | The library; one book's revisions and delivery status per Kobo |
@@ -270,6 +282,9 @@ It holds:
   (against DNS rebinding). It needs the sign-in cookie (HttpOnly, SameSite=Strict); changes need
   an `X-EBS` header and a same-origin `Origin` (against CSRF). It is served with a strict
   Content-Security-Policy and writes book-supplied text with `textContent` only.
+- **Online** (`ebsync host`), the app and the Kobo endpoint share one https address, and the app
+  needs a password of 12 characters or more, with a limit on wrong guesses.
+  [Security](docs/ONLINE.md#security) in the online guide has the details.
 
 ## Architecture
 
@@ -294,10 +309,11 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 | `internal/epub`, `txt`, `mobi` | EPUB reading, sanitizing, KEPUB conversion and diffs; TXT and MOBI conversion |
 | `internal/cover`, `imaging` | Cover normalization and generation, resizing |
 | `internal/store`, `jcs`, `model` | SQLite and blob storage; canonical JSON; the record types of the [schemas](docs/schemas/) |
-| `internal/pairing`, `watch`, `web` | USB pairing; the folder watcher; the local app |
+| `internal/pairing`, `watch`, `web` | Pairing (over USB, or planned for the browser); the folder watcher; the app, local or online behind a password |
 | `internal/desktop` | Opening the app in the browser and folders in the file manager |
 | `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store (and the `kobosim` command), generated books (`mkfixtures`), schema validation |
 | `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build and its Windows smoke test |
+| `Dockerfile`, `deploy/`, `fly.toml` | The container image for running online, and how to run it: on a NAS with Tailscale Funnel, with Caddy, on Fly.io |
 
 ## Verification
 
@@ -332,15 +348,20 @@ and pairing over USB, a first Sync while the store is unreachable, the first Syn
 (file chooser, drag and drop, the watched folder), batches, editing, held updates, questions about
 a book, delete and restore, a book removed on the Kobo, settings, light, dark and narrow windows, a
 hub that stops and comes back, a second start, and unpairing, after which the Kobo's settings file
-must be byte for byte what it was. It needs Node 22:
+must be byte for byte what it was. `e2e/online.test.js` does the same for `ebsync host`: the
+password, pairing from the browser (with the browser's private file system standing in for the
+Kobo's drive), a Sync through the public address, adding a book, the check of the address,
+unpairing, and a phone-sized window. They need Node 22:
 
 ```sh
 cd e2e && npm install && npx playwright install chromium && npm test
 ```
 
 **CI** (`.github/workflows/ci.yml`) runs `go vet` and the tests on Linux, Windows and macOS, the
-race detector on Linux, and the browser tests on Linux and Windows. It also builds the Windows
-release zip and runs it on Windows with `scripts/smoke-windows.ps1`.
+race detector on Linux, and the browser tests on Linux and Windows. It builds the container
+image and starts it as a host would, and builds the Windows release zip and runs it on Windows
+with `scripts/smoke-windows.ps1`. The tests also pass on 64-bit and 32-bit ARM, run under
+emulation (`GOARCH=arm64 go test ./...` with QEMU), though CI does not run them there.
 
 **Releases.** `scripts/release-windows.sh VERSION` builds `dist/ebook_sync-VERSION-windows-x64.zip`
 (the program with the icon, version information and manifest from `build/windows/`, the Windows
@@ -352,8 +373,12 @@ pseudo-version made from the commit's time and hash. So a zip built before its t
 or in a clone without tags, differs from the released one. To check a release, build it after
 `git checkout vVERSION`. To publish a release, write its notes in
 `docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test, builds the zip, runs
-it on Windows, and then publishes the GitHub release with it. A release published by hand on
-github.com for a new tag `vVERSION` works too: CI adds the zip to it once the tests pass. Release
+it on Windows, pushes the container image for x86-64, arm64 and arm/v7 to
+`ghcr.io/<owner>/ebook_sync` (tagged `VERSION`, and `latest` unless it is a pre-release), and then
+publishes the GitHub release with the zip. A release published by hand on github.com for a new
+tag `vVERSION` works too: CI adds the zip to it once the tests pass. After the first image is
+pushed, check on the package's page (under *Packages* on the owner's profile) that its
+visibility is public, so that a NAS can pull it without signing in. Release
 tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag whose VERSION
 the script refuses, such as `v1.0`, with an error that says how to fix it: edit the release on
 github.com and change its tag to `vVERSION`.
@@ -404,16 +429,19 @@ github.com and change its tag to `vVERSION`.
 - A corrupt artifact is detected and quarantined, but not rebuilt automatically.
 - Trashed books cannot be restored after 30 days, but their files are not deleted: blob garbage
   collection is not implemented.
+- Online, pairing from the browser needs Chrome or Edge (other browsers show the line to type
+  in), and a library cannot yet be moved into a volume on Fly.io or Railway.
 - Not implemented yet: endpoint-reset alerts (AT-27), firewall checks (AT-17), keeping a Kobo
   syncing when this computer's address changes (the app only warns; AT-26), trusted-network
   detection, merging and splitting books, watching `~/Downloads`, and the
-  Phase 2 and 3 features (automatic re-download, HTTPS endpoint, relay, quick-send, highlight
-  export).
+  Phase 2 and 3 features (automatic re-download, quick-send, highlight export). Running online
+  (`ebsync host`) stands in for the plan's HTTPS endpoint and relay.
 
 ## Documents
 
 | Document | What it covers |
 |---|---|
+| [`docs/ONLINE.md`](docs/ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, the address check, security, moving from the Windows app |
 | [`docs/PRODUCT_PLAN.md`](docs/PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
 | [`docs/releases/`](docs/releases/) | Release notes, one file per version tag, which CI publishes with the release |
 | [`docs/schemas/`](docs/schemas/) | JSON Schemas (2020-12) for the library manifest and the book revision record; `check_schemas.py` validates the examples (needs `pip install "jsonschema>=4.18"`) |

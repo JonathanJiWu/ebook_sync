@@ -1,0 +1,43 @@
+# ebook_sync online on Fly.io. The steps are in docs/ONLINE.md ("On Fly.io"):
+# create the app and its volume, set EBSYNC_PUBLIC_URL and EBSYNC_PASSWORD
+# as secrets, then deploy with --app and --ha=false.
+
+app = "ebook-sync"
+# The volume must be in this region: create it with --region iad, or change
+# this to the region you create it in.
+primary_region = "iad"
+
+# The program stops cleanly on SIGTERM.
+kill_signal = "SIGTERM"
+kill_timeout = 10
+
+[env]
+  # Has Go free unused memory sooner as the program nears the machine's
+  # memory (below). Keep it about 100 MiB under memory if you change that.
+  GOMEMLIMIT = "400MiB"
+
+[mounts]
+  # The library: books, the database and settings. One volume, so one machine.
+  source = "ebsync_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stops the machine when nothing has used it for a few minutes, and starts
+  # it again for the next request (the Kobo's Sync, or the app).
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/healthz"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

@@ -1,0 +1,5 @@
+# Caddy gets a certificate for the name and passes requests on to ebook_sync
+# with their Host. Leave out "encode": the Kobo needs replies uncompressed.
+books.example.com {
+	reverse_proxy ebsync:8080
+}

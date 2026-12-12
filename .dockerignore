@@ -1,0 +1,8 @@
+# The image is built from the Go sources alone.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+# Windows resources the release script makes
+cmd/ebsync/*.syso
