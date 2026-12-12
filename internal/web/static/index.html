@@ -39,7 +39,7 @@
 
 <div id="offline" class="banner bad" role="alert" hidden>
   <svg class="icon"><use href="#i-wifi-off"/></svg>
-  <div><strong>ebook_sync is not answering.</strong> It may have been closed. Start it again and this page reconnects by itself.</div>
+  <div id="offline-text"><strong>ebook_sync is not answering.</strong> It may have been closed. Start it again and this page reconnects by itself.</div>
 </div>
 <div id="banners"></div>
 
@@ -54,7 +54,7 @@
         <div class="step-num" aria-hidden="true"><span>1</span><svg class="icon"><use href="#i-check"/></svg></div>
         <div class="step-body">
           <h3>Connect your Kobo by USB</h3>
-          <p>Plug it into this computer and tap <b>Connect</b> on its screen. ebook_sync then changes one line in the Kobo's settings, so that it syncs through this computer, and keeps a copy of the original.</p>
+          <p class="connect-text">Plug it into this computer and tap <b>Connect</b> on its screen. ebook_sync then changes one line in the Kobo's settings, so that it syncs through this computer, and keeps a copy of the original.</p>
           <div class="pair-slot"></div>
         </div>
       </li>
@@ -70,7 +70,7 @@
         <div class="step-num" aria-hidden="true"><span>3</span><svg class="icon"><use href="#i-check"/></svg></div>
         <div class="step-body">
           <h3>Add books</h3>
-          <p>Drop .epub, .txt or .mobi files on this page, click <b>Add books</b>, or put them in your Kobo folder. They arrive at the next Sync.</p>
+          <p class="books-text">Drop .epub, .txt or .mobi files on this page, click <b>Add books</b>, or put them in your Kobo folder. They arrive at the next Sync.</p>
         </div>
       </li>
     </ol>
@@ -99,8 +99,8 @@
     <div id="empty" class="empty" hidden>
       <svg class="icon"><use href="#i-book"/></svg>
       <h3>Your library is empty</h3>
-      <p>Drop .epub, .txt or .mobi files anywhere on this page, or put them in your Kobo folder:</p>
-      <p><code id="empty-folder"></code></p>
+      <p class="empty-text">Drop .epub, .txt or .mobi files anywhere on this page, or put them in your Kobo folder:</p>
+      <p class="empty-folder-row"><code id="empty-folder"></code></p>
       <div class="row-actions center">
         <button id="empty-add" class="btn primary" type="button"><svg class="icon"><use href="#i-plus"/></svg>Add books</button>
         <button id="empty-open" class="btn" type="button"><svg class="icon"><use href="#i-folder"/></svg>Open the Kobo folder</button>
@@ -136,6 +136,7 @@
   <span id="version"></span>
   <span class="sep" aria-hidden="true">·</span>
   <button id="open-data" class="btn link" type="button">Open the data folder</button>
+  <button id="sign-out" class="btn link" type="button" hidden>Sign out</button>
   <span class="sep" aria-hidden="true">·</span>
   <span>Not affiliated with Rakuten Kobo.</span>
 </footer>
@@ -172,13 +173,15 @@
       <h2 id="settings-title">Settings</h2>
       <button id="settings-close" class="btn icon-only" type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
-    <label class="field" for="set-folder">
-      <span>Kobo folder</span>
-      <small>Books you put in this folder, or its subfolders, are added to your library.</small>
-    </label>
-    <div class="input-row">
-      <input id="set-folder" type="text" spellcheck="false" autocomplete="off">
-      <button id="set-folder-open" class="btn" type="button"><svg class="icon"><use href="#i-folder"/></svg>Open</button>
+    <div id="set-folder-field">
+      <label class="field" for="set-folder">
+        <span>Kobo folder</span>
+        <small>Books you put in this folder, or its subfolders, are added to your library.</small>
+      </label>
+      <div class="input-row">
+        <input id="set-folder" type="text" spellcheck="false" autocomplete="off">
+        <button id="set-folder-open" class="btn" type="button"><svg class="icon"><use href="#i-folder"/></svg>Open</button>
+      </div>
     </div>
     <label class="field" for="set-cap">
       <span>New books per Sync</span>
@@ -186,7 +189,7 @@
     </label>
     <input id="set-cap" type="number" min="1" max="50" step="1" inputmode="numeric">
     <section class="about">
-      <h3>About this computer</h3>
+      <h3 id="about-title">About this computer</h3>
       <dl id="settings-info" class="kv"></dl>
     </section>
     <p id="set-error" class="error-text" role="alert" hidden></p>

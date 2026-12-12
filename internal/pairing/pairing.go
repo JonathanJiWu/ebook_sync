@@ -70,8 +70,26 @@ func Open(root string) (*Volume, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s does not look like a Kobo (no .kobo/version): %w", root, err)
 	}
+	v, err := ParseVersion(b)
+	if err != nil {
+		return nil, err
+	}
+	v.Root = root
+	return v, nil
+}
+
+// MaxVersionBytes bounds a .kobo/version file; a Kobo's is one short line.
+const MaxVersionBytes = 4096
+
+// ParseVersion reads the contents of a Kobo's .kobo/version file: its
+// serial number, firmware version and model, separated by commas. The
+// volume it returns has no Root.
+func ParseVersion(b []byte) (*Volume, error) {
+	if len(b) > MaxVersionBytes || bytes.IndexByte(b, 0) >= 0 {
+		return nil, errors.New("the Kobo's version file does not look like one")
+	}
 	f := strings.Split(strings.TrimSpace(string(b)), ",")
-	v := &Volume{Root: root, Serial: strings.TrimSpace(f[0])}
+	v := &Volume{Serial: strings.TrimSpace(f[0])}
 	if len(f) > 2 {
 		v.Firmware = strings.TrimSpace(f[2])
 	}
@@ -85,8 +103,14 @@ func Open(root string) (*Volume, error) {
 	if v.Serial == "" {
 		return nil, errors.New("the Kobo's version file has no serial number")
 	}
+	// The serial names the folder its backups are kept in.
+	if !serialRE.MatchString(v.Serial) || strings.Contains(v.Serial, "..") {
+		return nil, fmt.Errorf("the Kobo's serial number %q is not one ebook_sync can use", v.Serial)
+	}
 	return v, nil
 }
+
+var serialRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // OnKobo returns the root of the Kobo that holds path, or "" if path is not
 // on a Kobo (no folder from it up to its drive holds .kobo/version). The
@@ -425,6 +449,59 @@ type PairResult struct {
 	Previous     string `json:"previous_endpoint"`
 }
 
+// ConfName is the name of the Kobo's settings file, in .kobo/Kobo.
+const ConfName = "Kobo eReader.conf"
+
+// PairBackupName is the name of the backup Pair keeps of the settings file,
+// next to it on the Kobo and in the backup folder.
+func PairBackupName(now time.Time) string { return ConfName + ".ebsync-" + backupStamp(now) }
+
+// UnpairBackupName is the name of the copy Unpair keeps of the paired file.
+func UnpairBackupName(now time.Time) string { return ConfName + ".ebsync-unpair-" + backupStamp(now) }
+
+// IsPairBackup reports whether name is that of a backup Pair wrote that
+// Unpair has not used yet.
+func IsPairBackup(name string) bool {
+	return strings.HasPrefix(name, ConfName+".") && pairingBackup.MatchString(name)
+}
+
+// UsedBackupName is what Unpair renames a pairing backup it has used to.
+func UsedBackupName(name string) string { return strings.Replace(name, ".ebsync-", ".ebsync-used-", 1) }
+
+// PlanPair checks a Kobo's settings file and returns it with api_endpoint
+// set to endpoint, and the endpoint it had. Pair writes what it returns; a
+// pairing done in the browser writes it too, so both pass the same checks:
+// the file is a Kobo's, and the edit changes that one line and nothing else.
+func PlanPair(orig []byte, endpoint string) (updated []byte, previous string, err error) {
+	if err := checkEndpoint(endpoint); err != nil {
+		return nil, "", err
+	}
+	if err := CheckConf(orig); err != nil {
+		return nil, "", err
+	}
+	set := map[string]*string{"api_endpoint": &endpoint}
+	updated = SetKeys(orig, Section, set)
+	if err := checkEdit(orig, updated, set); err != nil {
+		return nil, "", err
+	}
+	previous, _ = GetKey(orig, Section, "api_endpoint")
+	return updated, previous, nil
+}
+
+// SaveBackup keeps a copy of a Kobo's settings file in dir, under a name
+// no other backup has, and checks that it reads back as written. It
+// returns the copy's path.
+func SaveBackup(dir string, orig []byte, now time.Time) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	p, err := writeBackup(filepath.Join(dir, PairBackupName(now)), orig, 0o600)
+	if err == nil {
+		err = sameAs(p, orig)
+	}
+	return p, err
+}
+
 // Pair backs up the conf (in backupDir and on the device) and points
 // api_endpoint at endpoint. Before writing anything on the Kobo it checks
 // that the file is a Kobo's and that the edit changes only that one line;
@@ -442,29 +519,17 @@ func Pair(v *Volume, endpoint, backupDir string, now time.Time) (*PairResult, er
 	if err != nil {
 		return nil, fmt.Errorf("read the Kobo's settings file: %w", err)
 	}
-	if err := CheckConf(orig); err != nil {
+	updated, previous, err := PlanPair(orig, endpoint)
+	if err != nil {
 		return nil, err
 	}
-	set := map[string]*string{"api_endpoint": &endpoint}
-	updated := SetKeys(orig, Section, set)
-	if err := checkEdit(orig, updated, set); err != nil {
-		return nil, err
-	}
-	stamp := backupStamp(now)
-	res := &PairResult{}
-	res.Previous, _ = GetKey(orig, Section, "api_endpoint")
+	res := &PairResult{Previous: previous}
 	// The backup on this computer comes first: if it fails, nothing has
 	// been written on the Kobo.
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		return nil, err
-	}
-	if res.LaptopBackup, err = writeBackup(filepath.Join(backupDir, "Kobo eReader.conf.ebsync-"+stamp), orig, 0o600); err == nil {
-		err = sameAs(res.LaptopBackup, orig)
-	}
-	if err != nil {
+	if res.LaptopBackup, err = SaveBackup(backupDir, orig, now); err != nil {
 		return nil, fmt.Errorf("back up the settings file on this computer: %w", err)
 	}
-	if res.DeviceBackup, err = writeBackup(conf+".ebsync-"+stamp, orig, 0o644); err == nil {
+	if res.DeviceBackup, err = writeBackup(filepath.Join(filepath.Dir(conf), PairBackupName(now)), orig, 0o644); err == nil {
 		if err = sameAs(res.DeviceBackup, orig); err != nil {
 			os.Remove(res.DeviceBackup)
 		}
@@ -524,33 +589,21 @@ func Unpair(v *Volume, now time.Time) (string, error) {
 		return "", err
 	}
 	backups := Backups(v)
-	set := map[string]*string{}
-	from := ""
+	var oldest []byte
 	if len(backups) > 0 {
-		orig, err := os.ReadFile(backups[0])
-		if err != nil {
+		if oldest, err = os.ReadFile(backups[0]); err != nil {
 			return "", err
 		}
-		if CheckConf(orig) == nil {
-			from = backups[0]
-			for _, k := range RestoreKeys {
-				if val, n := GetKey(orig, Section, k); n > 0 {
-					set[k] = &val
-				} else {
-					set[k] = nil
-				}
-			}
-		}
 	}
-	if from == "" {
-		ep := StoreEndpoint
-		set["api_endpoint"] = &ep
-	}
-	restored := SetKeys(cur, Section, set)
-	if err := checkEdit(cur, restored, set); err != nil {
+	restored, used, err := PlanUnpair(cur, oldest)
+	if err != nil {
 		return "", err
 	}
-	saved, err := writeBackup(v.ConfPath()+".ebsync-unpair-"+backupStamp(now), cur, 0o644)
+	from := ""
+	if used {
+		from = backups[0]
+	}
+	saved, err := writeBackup(filepath.Join(filepath.Dir(v.ConfPath()), UnpairBackupName(now)), cur, 0o644)
 	if err == nil {
 		if err = sameAs(saved, cur); err != nil {
 			os.Remove(saved)
@@ -568,12 +621,46 @@ func Unpair(v *Volume, now time.Time) (string, error) {
 	// The next pairing starts a new chain of backups.
 	for _, b := range backups {
 		dir, name := filepath.Split(b)
-		used := filepath.Join(dir, strings.Replace(name, ".ebsync-", ".ebsync-used-", 1))
+		used := filepath.Join(dir, UsedBackupName(name))
 		if os.Rename(b, used) == nil && b == from {
 			from = used
 		}
 	}
 	return from, nil
+}
+
+// PlanUnpair checks a Kobo's settings file and returns it with the keys
+// pairing changed set back as oldest has them: oldest is the oldest pairing
+// backup (the file before the hub was first paired), or nil if there is
+// none. If oldest is not a settings file ebook_sync can read safely, it
+// sets api_endpoint back to StoreEndpoint and leaves the image keys for the
+// store's next Initialization to rewrite. used tells whether oldest was.
+// Unpair writes what it returns; an unpairing done in the browser writes it
+// too.
+func PlanUnpair(cur, oldest []byte) (restored []byte, used bool, err error) {
+	if err := CheckConf(cur); err != nil {
+		return nil, false, err
+	}
+	set := map[string]*string{}
+	if oldest != nil && CheckConf(oldest) == nil {
+		used = true
+		for _, k := range RestoreKeys {
+			if val, n := GetKey(oldest, Section, k); n > 0 {
+				set[k] = &val
+			} else {
+				set[k] = nil
+			}
+		}
+	}
+	if !used {
+		ep := StoreEndpoint
+		set["api_endpoint"] = &ep
+	}
+	restored = SetKeys(cur, Section, set)
+	if err := checkEdit(cur, restored, set); err != nil {
+		return nil, false, err
+	}
+	return restored, used, nil
 }
 
 // LANAddresses lists this computer's private IPv4 addresses, the one with

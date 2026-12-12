@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/desktop"
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
@@ -40,6 +41,8 @@ Usage: ebsync [--data DIR] [command] [arguments]
 
   (no command)          run the hub and open the app; if it already runs, open the app
   serve                 run the hub: the Kobo endpoint, the app and the folder watcher
+  host                  run the hub online: the app and the Kobo endpoint on one port,
+                        at EBSYNC_PUBLIC_URL, behind the password in EBSYNC_PASSWORD
   pair                  point a USB-connected Kobo at this computer (one time)
   unpair                restore the Kobo's original settings over USB
   add FILE...           add books to the library
@@ -81,6 +84,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve(*data, args)
+	case "host":
+		err = host(*data, args)
 	case "pair":
 		err = pair(*data, args)
 	case "unpair":
@@ -222,6 +227,70 @@ func serve(data string, args []string) error {
 	ui := web.New(h, secret, cfg.UIPort)
 	ui.Version = version
 	err = h.Serve(ctx, ui)
+	if err == nil {
+		fmt.Println("ebook_sync stopped.")
+	}
+	return err
+}
+
+// host runs the hub online, as in a container on a hosting service: the app
+// and the Kobo's endpoint share one port behind the host's HTTPS proxy, the
+// app asks for a password, and Kobos are paired from the browser.
+func host(data string, args []string) error {
+	fs := flag.NewFlagSet("host", flag.ExitOnError)
+	publicURL := fs.String("public-url", os.Getenv("EBSYNC_PUBLIC_URL"), "the address the app and the Kobo reach this server at, like https://books.example.com (default $EBSYNC_PUBLIC_URL)")
+	listen := fs.String("listen", "", "the address to listen on (default :$PORT, or :8080)")
+	verbose := fs.Bool("v", false, "log every request")
+	_ = fs.Parse(args)
+	origin, err := hub.ParseOrigin(*publicURL)
+	if err != nil {
+		return err
+	}
+	password := os.Getenv("EBSYNC_PASSWORD")
+	if utf8.RuneCountInString(password) < web.MinPasswordLength {
+		return fmt.Errorf("set EBSYNC_PASSWORD to the password of the app, at least %d characters long", web.MinPasswordLength)
+	}
+	addr := *listen
+	if addr == "" {
+		port := os.Getenv("PORT")
+		if port == "" {
+			port = "8080"
+		}
+		addr = ":" + port
+	}
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	h, err := hub.Open(data, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	h.Cfg.Watch = false
+	h.Online = &hub.Online{Origin: origin}
+	h.G.SetOrigin(origin)
+	secret, err := h.UISecret()
+	if err != nil {
+		return err
+	}
+	ui := web.New(h, secret, 0)
+	ui.Version = version
+	ui.Online = &web.Online{Origin: origin, Password: password}
+	h.OnListening = func() {
+		fmt.Printf("\n  ebook_sync %s is running online.\n\n", version)
+		fmt.Printf("  App and Kobo address:  %s\n", origin)
+		fmt.Printf("  Listening on:          %s\n", addr)
+		fmt.Printf("  Library data:          %s\n\n", data)
+		if !h.Online.Secure() {
+			fmt.Println("  The address is not https: the password, your books and the Kobo's sync")
+			fmt.Println("  link travel unencrypted. Use it only on a network you trust.")
+			fmt.Println()
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err = h.ServeOnline(ctx, addr, ui)
 	if err == nil {
 		fmt.Println("ebook_sync stopped.")
 	}

@@ -105,10 +105,18 @@ type Hub struct {
 	L   *library.Library
 	G   *gateway.Gateway
 	Log *slog.Logger
-	// OnListening, if set, runs once Serve listens on both ports.
+	// OnListening, if set, runs once Serve listens on both ports, or once
+	// ServeOnline listens.
 	OnListening func()
+	// Online is set for a hub run as an online server; set it before
+	// serving.
+	Online *Online
 
-	mu sync.Mutex // guards Cfg while serving, and watchErr
+	mu    sync.Mutex // guards Cfg while serving, watchErr and check
+	check *gateway.OriginCheck
+	// checkTransport, if set, replaces the transport of the public address
+	// check (in tests).
+	checkTransport http.RoundTripper
 
 	wmu       sync.Mutex // serializes watcher starts and stops
 	serveCtx  context.Context
@@ -306,6 +314,10 @@ const MaxNewBookCap = 50
 // the folder watcher to a new Kobo folder. Other keys in config.json, and
 // options given on the command line, are left as they are.
 func (h *Hub) UpdateSettings(s Settings) (Config, error) {
+	if h.Online != nil {
+		// An online hub has no Kobo folder: books are added in the app.
+		return h.updateBookCap(s.NewBookCap)
+	}
 	folder := strings.TrimSpace(s.KoboFolder)
 	if len(folder) >= 2 && folder[0] == '"' && folder[len(folder)-1] == '"' {
 		folder = strings.TrimSpace(folder[1 : len(folder)-1])
@@ -357,6 +369,31 @@ func (h *Hub) UpdateSettings(s Settings) (Config, error) {
 	return cfg, nil
 }
 
+func (h *Hub) updateBookCap(n int) (Config, error) {
+	if n < 1 || n > MaxNewBookCap {
+		return Config{}, fmt.Errorf("new books per Sync must be between 1 and %d", MaxNewBookCap)
+	}
+	disk, err := LoadConfig(h.Dir)
+	if err != nil {
+		return Config{}, err
+	}
+	disk.NewBookCap = n
+	if err := SaveConfig(h.Dir, disk); err != nil {
+		return Config{}, err
+	}
+	h.mu.Lock()
+	changed := h.Cfg.NewBookCap != n
+	h.Cfg.NewBookCap = n
+	cfg := h.Cfg
+	h.mu.Unlock()
+	h.G.SetNewBookCap(n)
+	if changed {
+		h.L.Event("", "", "settings", "new books per Sync set to %d", n)
+	}
+	h.L.Changed()
+	return cfg, nil
+}
+
 // inside reports whether p is dir or inside it.
 func inside(dir, p string) bool {
 	rel, err := filepath.Rel(dir, p)
@@ -371,6 +408,11 @@ func (h *Hub) VolumeStatus(v *pairing.Volume) (status, deviceID string) {
 	if err != nil {
 		return "unknown", ""
 	}
+	return h.ConfStatus(conf)
+}
+
+// ConfStatus is VolumeStatus for the contents of a Kobo's settings file.
+func (h *Hub) ConfStatus(conf []byte) (status, deviceID string) {
 	ep, _ := pairing.GetKey(conf, pairing.Section, "api_endpoint")
 	i := strings.Index(ep, "/kobo/")
 	if i < 0 {
@@ -378,7 +420,7 @@ func (h *Hub) VolumeStatus(v *pairing.Volume) (status, deviceID string) {
 	}
 	token := strings.TrimRight(ep[i+len("/kobo/"):], "/")
 	var revoked int
-	err = h.S.DB.QueryRow(`SELECT device_id, revoked FROM devices WHERE token_hash = ?`, gateway.TokenHash(token)).Scan(&deviceID, &revoked)
+	err := h.S.DB.QueryRow(`SELECT device_id, revoked FROM devices WHERE token_hash = ?`, gateway.TokenHash(token)).Scan(&deviceID, &revoked)
 	if err != nil || revoked != 0 {
 		return "other", ""
 	}

@@ -138,7 +138,7 @@ func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *De
 		return
 	}
 	out := maps.Clone(res)
-	out["image_host"] = "http://" + dev.Host
+	out["image_host"] = dev.Origin
 	out["image_url_template"] = dev.Base + "/img/{ImageId}/{Width}/{Height}/false/image.jpg"
 	out["image_url_quality_template"] = dev.Base + "/img/{ImageId}/{Width}/{Height}/{Quality}/{IsGreyscale}/image.jpg"
 	w.Header().Set("X-Kobo-Apitoken", "e30=")

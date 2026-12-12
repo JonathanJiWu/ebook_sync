@@ -161,8 +161,30 @@ function closeOnBackdrop(d) {
   });
 }
 
+// online tells whether ebook_sync runs online (on a server, not this
+// computer): the Kobo is then plugged into the computer this page runs on.
+function online() {
+  return !!(state && state.online);
+}
+
+// The operating system of the computer the Kobo is plugged into.
+function platform() {
+  if (!online()) return state && state.platform;
+  const p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "").toLowerCase();
+  if (p.startsWith("win")) return "windows";
+  if (p.startsWith("mac")) return "darwin";
+  return "linux";
+}
+
+// confPath is a file in the Kobo's settings folder, as this computer
+// writes paths.
+function confPath(name) {
+  const sep = platform() === "windows" ? "\\" : "/";
+  return [".kobo", "Kobo", name || "Kobo eReader.conf"].join(sep);
+}
+
 function ejectHow() {
-  switch (state && state.platform) {
+  switch (platform()) {
     case "windows": return "In File Explorer, right-click the Kobo's drive and choose Eject";
     case "darwin": return "In Finder, click the eject button next to KOBOeReader";
     default: return "Eject or unmount the KOBOeReader drive in your file manager";
@@ -178,7 +200,7 @@ async function refresh() {
   try {
     s = await api("GET", "/api/state");
   } catch (e) {
-    if (e.status === 401) signedOut();
+    if (e.status === 401) signedOut(e.data);
     return;
   }
   for (const k of ["books", "trash", "intake", "missing", "devices", "events", "addresses"]) s[k] = s[k] || [];
@@ -193,7 +215,12 @@ function scheduleRefresh() {
   pending = setTimeout(refresh, 120);
 }
 
-function signedOut() {
+function signedOut(data) {
+  // Online, the server's own page asks for the password.
+  if (data && data.signin) {
+    location.assign(data.signin);
+    return;
+  }
   $("#main").replaceChildren(el("section", { class: "panel setup" },
     el("h2", {}, "Signed out"),
     el("p", {}, "This page opens from ebook_sync itself, which signs you in."),
@@ -204,6 +231,7 @@ function signedOut() {
 function render() {
   $("#loading").hidden = true;
   for (const id of ["#library", "#activity", "#footer"]) $(id).hidden = false;
+  renderMode();
   renderChip();
   renderBanners();
   renderSetup();
@@ -217,6 +245,37 @@ function render() {
   if (detail.id && $("#detail").open) loadDetail(detail.id, true);
 }
 
+// renderMode adapts the page's fixed text to where ebook_sync runs: online
+// there is no Kobo folder, no folder to open on this computer, and the
+// Kobo syncs with the server rather than this computer.
+let modeShown = null;
+function renderMode() {
+  const on = online();
+  if (modeShown === on) return;
+  modeShown = on;
+  if (!on) return; // the page's own text is the local app's
+  $("#offline-text").replaceChildren(el("strong", {}, "The ebook_sync server is not answering. "),
+    "Check this computer's internet connection. This page reconnects by itself.");
+  $(".connect-text").replaceChildren("Plug it into this computer and tap ", el("b", {}, "Connect"),
+    " on its screen. ebook_sync then changes one line in the Kobo's settings, so that it syncs with your ebook_sync server, and keeps a copy of the original.");
+  $(".books-text").replaceChildren("Drop .epub, .txt or .mobi files on this page, or click ", el("b", {}, "Add books"),
+    ", from any computer or phone. They arrive at the next Sync, wherever your Kobo is.");
+  $(".empty-text").textContent = "Drop .epub, .txt or .mobi files anywhere on this page, or click Add books.";
+  $(".empty-folder-row").hidden = true;
+  $("#empty-open").hidden = true;
+  $("#open-data").hidden = true;
+  $("#sign-out").hidden = false;
+  $("#set-folder-field").hidden = true;
+  $("#about-title").textContent = "About this server";
+}
+
+async function signOut() {
+  try {
+    await api("POST", "/api/signout");
+  } catch { /* signed out anyway */ }
+  location.assign("/");
+}
+
 // ---- header and banners ----
 
 // storeWaitText explains a first Sync that stopped because this computer
@@ -227,7 +286,7 @@ const storeWaitText = ["Your Kobo reached this computer, but this computer could
 function deviceStatus(d) {
   if (!d.bound_at) return { cls: "wait", text: "Waiting for its first Sync" };
   if (d.store_wait) return { cls: "warn", text: "Waiting for the Kobo store" };
-  if (d.host && !d.address_ok) return { cls: "warn", text: "Can't reach this computer: its address changed" };
+  if (d.host && !d.address_ok) return { cls: "warn", text: online() ? "Set up with an old address of the server" : "Can't reach this computer: its address changed" };
   return { cls: "ok", text: d.last_sync ? `Last Sync ${ago(d.last_sync)}` : "Connected" };
 }
 
@@ -257,6 +316,10 @@ function banner(kind, iconName, content, actions) {
 }
 
 function renderBanners() {
+  if (online()) {
+    $("#banners").replaceChildren(...onlineBanners());
+    return;
+  }
   const out = [];
   if (state.watch_error) {
     out.push(banner("warn", "alert", [el("strong", {}, "Your Kobo folder is not being watched. "), state.watch_error],
@@ -276,6 +339,37 @@ function renderBanners() {
     }
   }
   $("#banners").replaceChildren(...out);
+}
+
+function onlineBanners() {
+  const out = [];
+  const c = state.online.check;
+  if (c && !c.ok) {
+    out.push(banner("warn", "alert", [el("strong", {}, "Your Kobo may not be able to sync through this server's address. "), c.problem,
+      el("span", { class: "muted small" }, ` (checked ${ago(c.at)}: ${c.url})`)],
+    [button("Check again", checkAddress)]));
+  }
+  for (const d of state.devices) {
+    if (d.host && !d.address_ok) {
+      out.push(banner("warn", "alert", [el("strong", {}, `${d.name} syncs with an old address of this server. `),
+        `It was set up to connect to ${d.host}, but the server's address is now ${state.online.origin}. `,
+        "Connect the Kobo by USB and pair it again."],
+      [button("Pair again", openUSB)]));
+    }
+  }
+  return out;
+}
+
+// checkAddress checks again that a Kobo can sync through the server's
+// public address.
+async function checkAddress() {
+  try {
+    const c = await api("POST", "/api/online/check");
+    toast(c.ok ? "The check passed: your Kobo can sync through this address." : c.problem, c.ok ? "ok" : "error");
+    scheduleRefresh();
+  } catch (e) {
+    fail(e);
+  }
 }
 
 // ---- setup ----
@@ -303,6 +397,11 @@ function renderSetup() {
   wait.className = storeWait ? "note warn" : "note";
   if (storeWait) {
     wait.replaceChildren(el("strong", {}, storeWaitText[0]), storeWaitText[1]);
+  } else if (paired && online()) {
+    wait.replaceChildren(el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
+      el("p", { class: "muted small" }, "This page updates by itself. If nothing happens after you tap Sync, open ",
+        el("code", {}, state.online.origin), " in the Kobo's web browser (in Beta Features). If it shows the ebook_sync sign-in page, the Kobo can reach your server; you need not sign in there. ",
+        "Otherwise, check that the Kobo's Wi-Fi is connected to the internet."));
   } else if (paired) {
     const d = devs[devs.length - 1];
     const test = d.host ? `http://${d.host}:${state.ports[0]}/` : "";
@@ -475,9 +574,436 @@ const pairUI = (() => {
   return { root, find, showPlatform };
 })();
 
+// ---- pairing from the browser (ebook_sync online) ----
+
+// koboFiles reads and writes the Kobo's files through the browser (the File
+// System Access API of Chrome and Edge). The server decides every byte to
+// write, with the checks pairing over USB makes; this code writes only the
+// settings file and copies of it in .kobo/Kobo, reads each file back, and
+// puts the settings file back as it was if anything goes wrong.
+const koboFiles = (() => {
+  const CONF = "Kobo eReader.conf";
+  const MAX_CONF = 1 << 20;
+  const pairBackup = /^Kobo eReader\.conf\.ebsync-[0-9]{8}T[0-9]{6}Z(-[0-9]{2})?$/;
+  // The only names written: the settings file and ebook_sync's copies.
+  const ours = (name) => name === CONF || /^Kobo eReader\.conf\.ebsync-[A-Za-z0-9-]+$/.test(name);
+
+  const supported = () => typeof window.showDirectoryPicker === "function" && window.isSecureContext;
+
+  function b64(u8) {
+    let s = "";
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  function unb64(s) {
+    const bin = atob(s || "");
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function same(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  // explain turns the browser's errors into what to do.
+  function explain(e) {
+    switch (e && e.name) {
+      case "NotAllowedError": return new Error("Your browser did not allow ebook_sync to use the Kobo's files. Choose the Kobo again, and allow ebook_sync to edit files on it.");
+      case "SecurityError": return new Error("Your browser does not let web pages use that folder. Choose the Kobo's drive, or the .kobo folder on it.");
+      case "NotReadableError":
+      case "InvalidStateError": return new Error("The Kobo's files could not be read. Check that the Kobo is still connected, and choose it again.");
+      case "NoModificationAllowedError": return new Error("The Kobo's files cannot be changed: check that the Kobo is not read-only, and that no other program has the file open.");
+      case "QuotaExceededError": return new Error("The Kobo is full: there is no room for a copy of its settings file.");
+    }
+    return e;
+  }
+
+  async function bytes(h) {
+    return new Uint8Array(await (await h.getFile()).arrayBuffer());
+  }
+
+  async function exists(dir, name) {
+    try {
+      await dir.getFileHandle(name);
+      return true;
+    } catch (e) {
+      if (e.name === "NotFoundError") return false;
+      if (e.name === "TypeMismatchError") return true; // a folder has the name
+      throw e;
+    }
+  }
+
+  async function write(h, data) {
+    const w = await h.createWritable();
+    try {
+      await w.write(data);
+      await w.close(); // the browser swaps the new file in only now
+    } catch (e) {
+      await w.abort().catch(() => {});
+      throw e;
+    }
+  }
+
+  // choose asks for the Kobo's drive, or its .kobo folder. It resolves to
+  // null if the user closes the window.
+  async function choose() {
+    let picked;
+    try {
+      picked = await window.showDirectoryPicker({ id: "ebsync-kobo", mode: "readwrite" });
+    } catch (e) {
+      if (e.name === "AbortError") return null;
+      throw explain(e);
+    }
+    let kobo = null;
+    try {
+      kobo = await picked.getDirectoryHandle(".kobo");
+    } catch (e) {
+      if (e.name !== "NotFoundError" && e.name !== "TypeMismatchError") throw explain(e);
+    }
+    if (!kobo) {
+      if (!(await exists(picked, "version").catch(() => false))) {
+        throw new Error(`“${picked.name}” is not a Kobo. Choose the Kobo's drive (KOBOeReader), or the .kobo folder on it.`);
+      }
+      kobo = picked; // the .kobo folder itself
+    }
+    return { name: picked.name, kobo };
+  }
+
+  // read reads what the server needs to know about the Kobo.
+  async function read(k) {
+    const need = async (what, fn) => {
+      try {
+        return await fn();
+      } catch (e) {
+        if (e.name === "NotFoundError" || e.name === "TypeMismatchError") {
+          throw new Error(`This Kobo has no ${what}. ebook_sync pairs only a Kobo that has been set up.`);
+        }
+        throw explain(e);
+      }
+    };
+    const version = await need(".kobo/version file", async () => (await (await k.kobo.getFileHandle("version")).getFile()).text());
+    const db = await need("database (.kobo/KoboReader.sqlite)", async () => (await k.kobo.getFileHandle("KoboReader.sqlite")).getFile());
+    const dir = await need("settings folder (.kobo/Kobo)", () => k.kobo.getDirectoryHandle("Kobo"));
+    const file = await need(`settings file (${confPath()})`, async () => (await dir.getFileHandle(CONF)).getFile());
+    if (file.size > MAX_CONF) throw new Error("The Kobo's settings file is much larger than a Kobo's, so ebook_sync leaves it alone.");
+    const conf = await need(`settings file (${confPath()})`, async () => new Uint8Array(await file.arrayBuffer()));
+    return { version, dbSize: db.size, conf, dir };
+  }
+
+  // writable makes sure the browser lets this page write on the Kobo.
+  async function writable(k) {
+    if (typeof k.kobo.queryPermission !== "function") return;
+    if ((await k.kobo.queryPermission({ mode: "readwrite" })) === "granted") return;
+    if ((await k.kobo.requestPermission({ mode: "readwrite" })) !== "granted") {
+      throw new Error("ebook_sync needs your permission to edit files on the Kobo. Choose the Kobo again, and allow it.");
+    }
+  }
+
+  // unchanged fails if the settings file is not as read: nothing is
+  // written then.
+  async function unchanged(cur) {
+    const now = await bytes(await cur.dir.getFileHandle(CONF));
+    if (!same(now, cur.conf)) throw new Error("The Kobo's settings file changed while ebook_sync read it. Nothing was changed on the Kobo; try again.");
+  }
+
+  // createNew writes data to a new file named base, or base-02, base-03 …
+  // if that name is taken: no file is ever overwritten. It returns the name.
+  async function createNew(dir, base, data) {
+    if (!ours(base)) throw new Error(`ebook_sync does not write a file named ${base}`);
+    for (let i = 1; i < 100; i++) {
+      const name = i === 1 ? base : `${base}-${String(i).padStart(2, "0")}`;
+      if (await exists(dir, name)) continue;
+      const h = await dir.getFileHandle(name, { create: true });
+      try {
+        await write(h, data);
+        if (!same(await bytes(h), data)) throw new Error(`${name} did not read back as written`);
+      } catch (e) {
+        await dir.removeEntry(name).catch(() => {});
+        throw explain(e);
+      }
+      return name;
+    }
+    throw new Error(`There are too many copies named ${base} on the Kobo.`);
+  }
+
+  // replace writes the settings file and reads it back. If that fails, it
+  // puts orig back; the error's restored says whether that worked.
+  async function replace(dir, data, orig, backup) {
+    const h = await dir.getFileHandle(CONF);
+    try {
+      await write(h, data);
+      if (!same(await bytes(h), data)) throw new Error("The Kobo's settings file did not read back as written");
+    } catch (e) {
+      const cause = explain(e).message.replace(/\.$/, "");
+      let restored = false;
+      try {
+        await write(h, orig);
+        restored = same(await bytes(h), orig);
+      } catch { /* said below */ }
+      throw Object.assign(new Error(restored
+        ? `${cause}. The settings file was put back as it was.`
+        : `${cause}. Putting the settings file back failed too: on the Kobo, copy ${confPath(backup)} over ${confPath()}.`), { restored });
+    }
+  }
+
+  // rename renames a copy of the settings file: it copies it, checks the
+  // copy, and only then removes the original.
+  async function rename(dir, from, to) {
+    if (!ours(from) || !ours(to) || from === CONF || to === CONF) throw new Error(`ebook_sync does not rename ${from}`);
+    if (await exists(dir, to)) throw new Error(`${to} already exists`);
+    const data = await bytes(await dir.getFileHandle(from));
+    const h = await dir.getFileHandle(to, { create: true });
+    await write(h, data);
+    if (!same(await bytes(h), data)) {
+      await dir.removeEntry(to).catch(() => {});
+      throw new Error(`${to} did not read back as written`);
+    }
+    await dir.removeEntry(from);
+  }
+
+  async function inspect(k) {
+    const cur = await read(k);
+    return api("POST", "/api/kobo/inspect", { version: cur.version, conf: b64(cur.conf), db_size: cur.dbSize });
+  }
+
+  // pair points the Kobo at the server: the server checks the file and
+  // keeps a copy of it, then this page keeps a copy next to it on the Kobo,
+  // writes the edited file and confirms.
+  async function pair(k, force) {
+    await writable(k);
+    const cur = await read(k);
+    const plan = await api("POST", "/api/kobo/pair", { version: cur.version, conf: b64(cur.conf), db_size: cur.dbSize, force });
+    let backup;
+    try {
+      await unchanged(cur);
+      backup = await createNew(cur.dir, plan.backup_name, cur.conf);
+      await replace(cur.dir, unb64(plan.conf), cur.conf, backup);
+    } catch (e) {
+      // The pairing is forgotten only if the Kobo is surely not paired.
+      if (e.restored !== false) await api("POST", `/api/kobo/pair/${encodeURIComponent(plan.device_id)}/cancel`).catch(() => {});
+      throw explain(e);
+    }
+    let done;
+    try {
+      done = await api("POST", `/api/kobo/pair/${encodeURIComponent(plan.device_id)}/done`, { backup });
+    } catch {
+      // The Kobo is paired all the same; its first Sync tells the server.
+      done = { warnings: ["The Kobo is paired, but the server did not hear back from this page. The Kobo appears here after its first Sync."] };
+    }
+    return { ...plan, backup, warnings: [...(plan.warnings || []), ...(done.warnings || [])] };
+  }
+
+  // unpair puts back the line pairing changed, from the oldest pairing
+  // copy on the Kobo, as unpairing over USB does.
+  async function unpair(k) {
+    await writable(k);
+    const cur = await read(k);
+    const names = [];
+    for await (const [name, h] of cur.dir.entries()) if (h.kind === "file" && pairBackup.test(name)) names.push(name);
+    names.sort();
+    const backups = [];
+    for (const name of names) {
+      let data = null;
+      if (!backups.length) {
+        // Only the oldest copy is restored from.
+        const f = await (await cur.dir.getFileHandle(name)).getFile();
+        if (f.size <= MAX_CONF) data = b64(new Uint8Array(await f.arrayBuffer()));
+      }
+      backups.push({ name, data });
+    }
+    const plan = await api("POST", "/api/kobo/unpair", { version: cur.version, conf: b64(cur.conf), db_size: cur.dbSize, backups });
+    await unchanged(cur);
+    const saved = await createNew(cur.dir, plan.save_as, cur.conf);
+    await replace(cur.dir, unb64(plan.conf), cur.conf, saved);
+    // The next pairing starts a new chain of copies.
+    for (const r of plan.retire || []) await rename(cur.dir, r.from, r.to).catch(() => {});
+    // The Kobo is unpaired even if the server does not hear of it: it no
+    // longer syncs with it.
+    await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from }).catch(() => {});
+    return { ...plan, saved };
+  }
+
+  return { supported, choose, inspect, pair, unpair };
+})();
+
+const browserPairUI = (() => {
+  const results = el("div", { class: "pair-results", "aria-live": "polite" });
+  const chooseBtn = el("button", { type: "button", class: "btn primary", onclick: () => choose() }, icon("usb"), "Choose my Kobo…");
+  const hint = el("p", { class: "muted small" }, "Connect the Kobo to this computer by USB and tap Connect on its screen. Then choose its drive, KOBOeReader (or the .kobo folder on it), and allow ebook_sync to edit files there.");
+  const unsupported = el("p", { class: "note warn", hidden: true },
+    "This browser cannot write to a Kobo. To pair it from this page, open the page in Chrome or Edge on a computer, or change the setting by hand, below.");
+  const confNames = [];
+  const confName = () => {
+    const c = el("code", {}, confPath());
+    confNames.push(c);
+    return c;
+  };
+  const explain = el("details", { class: "explain" }, el("summary", {}, "What does pairing change on my Kobo?"),
+    el("p", {}, "One line in one file: ", el("code", {}, "api_endpoint"), " in ", confName(),
+      ", the Kobo's settings file. That line tells the Kobo where to sync. Pairing points it at your ebook_sync server, which answers for your ebook_sync books and passes everything else on to the Kobo store, so store books keep syncing as before."),
+    el("p", {}, "Before anything is written, the server checks that the file is a Kobo settings file and that the edit changes nothing else in it. A copy of the file is kept on the Kobo and on the server. This page reads the file back after writing it, and puts the original back if anything goes wrong. Nothing else on the Kobo changes: not its software, not its database, not its books."),
+    el("p", {}, "While paired, the Kobo syncs with your ebook_sync server wherever it has internet. Unpair puts the line back."));
+
+  const manualOut = el("div", { class: "manual-out", "aria-live": "polite" });
+  const manualBtn = button("Show the line to type in", () => showManual());
+  const manual = el("details", { class: "manual" }, el("summary", {}, "Change the setting by hand instead"),
+    el("p", { class: "muted small" }, "For browsers that cannot write to a Kobo. Connect the Kobo by USB and open ", confName(),
+      " in a plain text editor (Notepad, TextEdit in plain text mode). First save a copy of it under another name. Then, under [OneStoreServices], replace the line that starts with api_endpoint= with the line below, save the file and eject the Kobo."),
+    el("div", { class: "row-actions" }, manualBtn), manualOut);
+  const root = el("div", { class: "pair" }, el("div", { class: "row-actions" }, chooseBtn), hint, unsupported, results, explain, manual);
+
+  function showPlatform() {
+    for (const c of confNames) c.textContent = confPath();
+    const ok = koboFiles.supported();
+    chooseBtn.hidden = hint.hidden = !ok;
+    unsupported.hidden = ok;
+    if (!ok) manual.open = true;
+  }
+
+  function problem(msg) {
+    return el("p", { class: "error-text", role: "alert" }, msg);
+  }
+
+  async function choose() {
+    let k;
+    try {
+      k = await koboFiles.choose();
+    } catch (e) {
+      results.replaceChildren(problem(e.message));
+      return;
+    }
+    if (!k) return;
+    chooseBtn.disabled = true;
+    results.replaceChildren(el("p", { class: "searching" }, el("span", { class: "spinner" }), "Reading the Kobo…"));
+    try {
+      results.replaceChildren(card(k, await koboFiles.inspect(k)));
+    } catch (e) {
+      results.replaceChildren(problem(e.message));
+    } finally {
+      chooseBtn.disabled = false;
+    }
+  }
+
+  function card(k, v) {
+    const [cls, label] = {
+      this: ["ok", "Paired with this server"],
+      other: ["warn", "Paired with another ebook_sync"],
+      store: ["", "Syncs with the Kobo store"],
+    }[v.pairing] || ["warn", "Its settings could not be read"];
+    const status = el("div", { "aria-live": "polite" });
+    let c = null;
+    const pairBtn = el("button", { type: "button", class: "btn primary", onclick: () => pair(k, pairBtn, c, status, false) },
+      v.pairing === "this" ? "Pair again" : "Pair this Kobo");
+    c = el("div", { class: "vol" },
+      el("div", { class: "vol-head" }, icon("device"),
+        el("div", {}, el("strong", {}, `Kobo ${v.model}`),
+          el("div", { class: "muted small" }, `${k.name} · serial …${v.serial.slice(-4)} · firmware ${v.firmware || "unknown"}`)),
+        el("span", { class: `pill ${cls}` }, label)),
+      !v.tested ? el("p", { class: "note warn" }, "This model has not been tested yet; only the Kobo Libra 2 has. Pairing can be undone with Unpair.") : null,
+      el("p", { class: "muted small" }, `Your Kobo will sync with ${state.online.origin}.`),
+      el("div", { class: "row-actions" }, pairBtn,
+        v.pairing === "this" || v.pairing === "other" ? button("Unpair", () => unpair(k, status), "danger") : null),
+      status);
+    return c;
+  }
+
+  async function pair(k, btn, c, status, force) {
+    btn.disabled = true;
+    status.replaceChildren(el("p", { class: "searching" }, el("span", { class: "spinner" }), "Pairing… keep the Kobo connected."));
+    try {
+      const res = await koboFiles.pair(k, force);
+      c.replaceWith(pairedCard(res));
+      explain.open = manual.open = false;
+      explain.hidden = manual.hidden = true; // the card says what changed
+      scheduleRefresh();
+    } catch (e) {
+      btn.disabled = false;
+      status.replaceChildren();
+      if (e.status === 409 && e.data && e.data.needs_force) {
+        const yes = await ask({ title: "Pair an untested firmware?", body: [e.message + ".", "Pairing changes one setting and keeps a copy of it, so Unpair can undo it."], ok: "Pair anyway" });
+        if (yes) await pair(k, btn, c, status, true);
+        return;
+      }
+      if (!e.offline) status.replaceChildren(problem(e.message));
+    }
+  }
+
+  function pairedCard(res) {
+    return el("div", { class: "success", role: "status" }, icon("check"),
+      el("div", {},
+        el("strong", {}, "Paired. Your Kobo now syncs with your ebook_sync server."),
+        el("ol", {},
+          el("li", {}, `${ejectHow()}.`),
+          el("li", {}, "On the Kobo, wait for the Home screen and check that Wi-Fi is on."),
+          el("li", {}, "Tap Sync. The welcome book arrives first.")),
+        (res.warnings || []).map((w) => el("p", { class: "note warn" }, w)),
+        el("details", { class: "explain" }, el("summary", {}, "What changed on your Kobo, and how to undo it"),
+          el("p", {}, "One line in ", el("code", {}, confPath()), ", the Kobo's settings file:"),
+          el("div", { class: "diff" },
+            el("div", { class: "del" }, el("span", { class: "sr-only" }, "Before: "), res.previous_endpoint ? `api_endpoint=${res.previous_endpoint}` : "(no api_endpoint line)"),
+            el("div", { class: "ins" }, el("span", { class: "sr-only" }, "Now: "), `api_endpoint=${res.endpoint}`)),
+          el("p", {}, "Nothing else on the Kobo changed. Copies of the file as it was before pairing:"),
+          el("ul", {},
+            el("li", {}, "on the Kobo: ", el("code", {}, confPath(res.backup))),
+            el("li", {}, "on the server, in its data folder: ", el("code", {}, res.server_backup))),
+          el("p", {}, "To undo it, connect the Kobo by USB, choose it on this page and click Unpair. Without ebook_sync, open the settings file in a plain text editor, change that line back, save it and eject the Kobo."))));
+  }
+
+  async function unpair(k, status) {
+    const yes = await ask({
+      title: "Unpair this Kobo?",
+      body: ["ebook_sync puts back the line it changed in the Kobo's settings file, from the copy it kept, so that the Kobo syncs with the Kobo store again instead of your ebook_sync server.",
+        "Nothing else on the Kobo changes."],
+      ok: "Unpair", danger: true,
+    });
+    if (!yes) return;
+    status.replaceChildren(el("p", { class: "searching" }, el("span", { class: "spinner" }), "Unpairing… keep the Kobo connected."));
+    try {
+      const r = await koboFiles.unpair(k);
+      const how = r.restored_from
+        ? ["The sync setting was put back from ", el("code", {}, confPath(r.restored_from)), "."]
+        : ["No copy was found on the Kobo, so its sync address was set back to the Kobo store's, ", el("code", {}, r.endpoint), "."];
+      results.replaceChildren(el("div", { class: "success", role: "status" }, icon("check"),
+        el("div", {}, el("strong", {}, "Unpaired. "), how,
+          el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`))));
+      // Unpairing the last Kobo brings back the setup steps, which this
+      // message moves into: keep it in view.
+      await refresh();
+      results.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (e) {
+      status.replaceChildren();
+      if (!e.offline) status.replaceChildren(problem(e.message));
+    }
+  }
+
+  async function showManual() {
+    manualBtn.disabled = true;
+    try {
+      const r = await api("POST", "/api/kobo/manual");
+      const line = `api_endpoint=${r.endpoint}`;
+      manualOut.replaceChildren(
+        el("div", { class: "diff" }, el("div", { class: "ins" }, el("span", { class: "sr-only" }, "New line: "), line)),
+        el("div", { class: "row-actions" }, button("Copy the line", () => navigator.clipboard.writeText(line).then(() => toast("Copied", "ok")).catch(() => toast("Select the line and copy it", "error")))),
+        el("p", { class: "muted small" }, "This line is the Kobo's own key to your library: do not share it. Then eject the Kobo and tap Sync. To undo it, change the line back to ",
+          el("code", {}, `api_endpoint=${r.store_endpoint}`), ", or to the line in the copy you saved."));
+      scheduleRefresh();
+    } catch (e) {
+      manualBtn.disabled = false;
+      fail(e);
+    }
+  }
+
+  return { root, showPlatform };
+})();
+
 function placePairUI(slot) {
-  pairUI.showPlatform();
-  if (slot && pairUI.root.parentNode !== slot) slot.append(pairUI.root);
+  const ui = online() ? browserPairUI : pairUI;
+  ui.showPlatform();
+  if (slot && ui.root.parentNode !== slot) slot.replaceChildren(ui.root);
 }
 
 function openUSB() {
@@ -587,7 +1113,7 @@ function renderBooks() {
 
 function deviceCard(d) {
   const s = deviceStatus(d);
-  const test = d.host ? `http://${d.host}:${state.ports[0]}/` : "";
+  const test = online() ? state.online.origin : d.host ? `http://${d.host}:${state.ports[0]}/` : "";
   return el("div", { class: "device panel" },
     el("div", { class: "device-head" }, icon("device"),
       el("div", {}, el("h3", {}, d.name), el("div", { class: `status ${s.cls}` }, el("span", { class: "dot" }), s.text))),
@@ -595,7 +1121,7 @@ function deviceCard(d) {
       el("dt", {}, "Last Sync"), el("dd", {}, d.last_sync ? `${ago(d.last_sync)} (${new Date(d.last_sync).toLocaleString()})` : "not yet"),
       el("dt", {}, "Paired"), el("dd", {}, dateStr(d.created_at)),
       el("dt", {}, "Firmware"), el("dd", {}, d.firmware || "unknown"),
-      el("dt", {}, "Connects to"), el("dd", {}, d.endpoint || "", d.host && !d.address_ok ? [" ", el("span", { class: "pill warn" }, "not this computer's address any more")] : null),
+      el("dt", {}, "Connects to"), el("dd", {}, d.endpoint || "", d.host && !d.address_ok ? [" ", el("span", { class: "pill warn" }, online() ? "not the server's address any more" : "not this computer's address any more")] : null),
       d.baseline && !d.baseline.error ? [el("dt", {}, "Before pairing"),
         el("dd", {}, `${plural(d.baseline.store_books, "store book")}, ${plural(d.baseline.sideloaded_books, "sideloaded book")}`)] : null),
     !d.bound_at ? el("div", { class: "note" }, "On the Kobo, tap Sync to finish setting it up.",
@@ -668,6 +1194,7 @@ const eventText = {
   paired: ["ok", () => "Kobo connected for the first time"],
   usb_paired: ["ok", () => "Kobo paired over USB"],
   usb_unpaired: ["", (e) => `Kobo unpaired: ${e.detail}`],
+  manual_pairing: ["", () => "Sync address shown for setting up a Kobo by hand"],
   forgotten: ["", () => "Kobo forgotten"],
   batch_sent: ["", (e) => {
     const n = parseInt(e.detail, 10);
@@ -979,12 +1506,26 @@ function openSettings() {
   $("#set-cap").value = String(s.new_book_cap);
   $("#set-cap").max = String(state.limits.max_new_book_cap);
   $("#set-error").hidden = true;
-  $("#settings-info").replaceChildren(
+  $("#settings-info").replaceChildren(...(online() ? onlineInfo() : [
     el("dt", {}, "Version"), el("dd", {}, state.version),
     el("dt", {}, "Data folder"), el("dd", {}, el("code", {}, state.data_dir), " ", button("Open", () => openFolder("data"), "link")),
     el("dt", {}, "Addresses"), el("dd", {}, state.addresses.length ? state.addresses.join(", ") : "none (not connected to a network)"),
-    el("dt", {}, "Ports"), el("dd", {}, `${state.ports[0]} for the Kobo, ${state.ports[1]} for this app`));
+    el("dt", {}, "Ports"), el("dd", {}, `${state.ports[0]} for the Kobo, ${state.ports[1]} for this app`)]));
   $("#settings").showModal();
+}
+
+function onlineInfo() {
+  const o = state.online;
+  const c = o.check;
+  return [
+    el("dt", {}, "Version"), el("dd", {}, state.version),
+    el("dt", {}, "Address"), el("dd", {}, el("code", {}, o.origin),
+      o.origin.startsWith("https://") ? null : el("p", { class: "note warn" }, "This address is not https: the password, your books and your Kobo's sync link travel unencrypted.")),
+    el("dt", {}, "Kobo check"), el("dd", {},
+      !c ? "not yet run" : c.ok ? `passed ${ago(c.at)}` : [`failed ${ago(c.at)}: `, c.problem], " ",
+      button("Check again", checkAddress, "link")),
+    el("dt", {}, "Data folder"), el("dd", {}, el("code", {}, state.data_dir), " on the server"),
+    el("dt", {}, "Signed in"), el("dd", {}, button("Sign out", signOut, "link"))];
 }
 
 async function saveSettings(e) {
@@ -1024,6 +1565,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#empty-add").addEventListener("click", pick);
   $("#empty-open").addEventListener("click", () => openFolder("kobo_folder"));
   $("#open-data").addEventListener("click", () => openFolder("data"));
+  $("#sign-out").addEventListener("click", signOut);
   $("#file-input").addEventListener("change", (e) => {
     upload([...e.target.files]);
     e.target.value = "";

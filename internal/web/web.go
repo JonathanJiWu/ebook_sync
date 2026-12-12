@@ -45,7 +45,10 @@ type Server struct {
 	Version string
 	// OpenFolder shows a folder in the file manager (replaced in tests).
 	OpenFolder func(dir string) error
-	mux        *http.ServeMux
+	// Online, if set, serves the app of an online hub instead of the local
+	// one: with the Kobo's endpoint, at a public address, behind a password.
+	Online *Online
+	mux    *http.ServeMux
 }
 
 // New creates the UI server.
@@ -65,12 +68,32 @@ func New(h *hub.Hub, secret string, port int) *Server {
 	m.HandleFunc("POST /api/intake/{id}", s.intakeDecision)
 	m.HandleFunc("POST /api/missing/forget", s.forgetMissing)
 	m.HandleFunc("POST /api/devices/{id}/forget", s.forgetDevice)
-	m.HandleFunc("GET /api/volumes", s.volumes)
-	m.HandleFunc("POST /api/pair", s.pair)
-	m.HandleFunc("POST /api/unpair", s.unpair)
+	m.HandleFunc("GET /api/volumes", s.localOnly(s.volumes))
+	m.HandleFunc("POST /api/pair", s.localOnly(s.pair))
+	m.HandleFunc("POST /api/unpair", s.localOnly(s.unpair))
 	m.HandleFunc("POST /api/settings", s.settings)
-	m.HandleFunc("POST /api/open", s.open)
+	m.HandleFunc("POST /api/open", s.localOnly(s.open))
+	m.HandleFunc("POST /api/kobo/inspect", s.koboInspect)
+	m.HandleFunc("POST /api/kobo/pair", s.koboPair)
+	m.HandleFunc("POST /api/kobo/pair/{id}/{step}", s.koboPairStep)
+	m.HandleFunc("POST /api/kobo/unpair", s.koboUnpair)
+	m.HandleFunc("POST /api/kobo/unpair/done", s.koboUnpairDone)
+	m.HandleFunc("POST /api/kobo/manual", s.koboManual)
+	m.HandleFunc("POST /api/online/check", s.onlineCheck)
+	m.HandleFunc("POST /api/signout", s.signOut)
 	return s
+}
+
+// localOnly is for what only the app on the user's own computer can do:
+// find a Kobo on its USB ports, or open a folder on its screen.
+func (s *Server) localOnly(f http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.Online != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "ebook_sync runs online: this is done in the browser"})
+			return
+		}
+		f(w, r)
+	}
 }
 
 func (s *Server) allowedHost(h string) bool {
@@ -78,17 +101,25 @@ func (s *Server) allowedHost(h string) bool {
 	return h == "127.0.0.1:"+p || h == "localhost:"+p || h == "[::1]:"+p
 }
 
-// ServeHTTP applies the access checks, then routes.
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.allowedHost(r.Host) {
-		http.Error(w, "forbidden host", http.StatusForbidden)
-		return
-	}
+func securityHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+}
+
+// ServeHTTP applies the access checks, then routes.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.Online != nil {
+		s.serveOnline(w, r)
+		return
+	}
+	if !s.allowedHost(r.Host) {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+	securityHeaders(w)
 	if k := r.URL.Query().Get("k"); k != "" && r.Method == http.MethodGet && r.URL.Path == "/" {
 		if subtle.ConstantTimeCompare([]byte(k), []byte(s.Secret)) == 1 {
 			http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.Secret, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
@@ -223,10 +254,14 @@ type bookView struct {
 }
 
 func (s *Server) devices() ([]deviceView, error) {
+	// A pairing in the browser that the browser has not confirmed is left
+	// out until the Kobo syncs.
 	rows, err := s.H.S.DB.Query(`SELECT device_id, name, serial, model, firmware, endpoint_url, created_at, COALESCE(bound_at,''),
 		COALESCE(last_contact_at,''), COALESCE(last_sync_at,''), COALESCE(last_ip,''), COALESCE(baseline_json,''),
 		CASE WHEN last_sync_at IS NULL THEN EXISTS (SELECT 1 FROM events e WHERE e.device_id = devices.device_id AND e.kind = 'store_unreachable') ELSE 0 END
-		FROM devices WHERE revoked = 0 ORDER BY created_at`)
+		FROM devices WHERE revoked = 0
+		AND NOT (bound_at IS NULL AND EXISTS (SELECT 1 FROM kv WHERE kv.key = 'pending_pair:' || devices.device_id))
+		ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +282,11 @@ func (s *Server) devices() ([]deviceView, error) {
 				d.Baseline = &b
 			}
 		}
-		if u, err := url.Parse(d.Endpoint); err == nil {
+		if u, err := url.Parse(d.Endpoint); err == nil && s.Online != nil {
+			// Online, the Kobo must still use the server's public address.
+			d.Host = u.Host
+			d.AddressOK = u.Scheme+"://"+u.Host == s.Online.Origin
+		} else if err == nil {
 			d.Host = u.Hostname()
 			if !addrsLoaded {
 				addrs, addrsLoaded = pairing.LANAddresses(), true
@@ -397,6 +436,15 @@ type stateView struct {
 	WatchError string        `json:"watch_error,omitempty"`
 	TrashDays  int           `json:"trash_days"`
 	Limits     settingLimits `json:"limits"`
+	// Online is set when ebook_sync runs online.
+	Online *onlineView `json:"online,omitempty"`
+}
+
+type onlineView struct {
+	Origin string `json:"origin"`
+	// Check is the last check that a Kobo can sync through the public
+	// address, or nil before the first one.
+	Check *gateway.OriginCheck `json:"check"`
 }
 
 type settingLimits struct {
@@ -432,9 +480,17 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	cfg := s.H.Config()
 	out := stateView{Books: []bookView{}, Trash: []bookView{}, Devices: devs, Folder: cfg.KoboFolder,
 		Ports: [2]int{cfg.GatewayPort, cfg.UIPort}, Version: s.Version, Platform: runtime.GOOS, DataDir: s.H.Dir,
-		Addresses: pairing.LANAddresses(), Settings: hub.Settings{KoboFolder: cfg.KoboFolder, NewBookCap: s.H.G.NewBookCap()},
+		Settings: hub.Settings{KoboFolder: cfg.KoboFolder, NewBookCap: s.H.G.NewBookCap()},
 		Watching: cfg.Watch, WatchError: s.H.WatchError(), TrashDays: library.TrashDays,
 		Limits: settingLimits{MaxNewBookCap: hub.MaxNewBookCap, MaxUploadMB: pipeline.MaxSourceBytes >> 20}}
+	if s.Online != nil {
+		// Online, there is no Kobo folder and no network of this computer's
+		// to show: the Kobo reaches the public address.
+		out.Folder, out.Settings.KoboFolder, out.Watching = "", "", false
+		out.Online = &onlineView{Origin: s.Online.Origin, Check: s.H.LastCheck()}
+	} else {
+		out.Addresses = pairing.LANAddresses()
+	}
 	if out.Addresses == nil {
 		out.Addresses = []string{}
 	}

@@ -74,7 +74,19 @@ type Gateway struct {
 	resources map[string]any // the store's Resources as last received
 
 	newBookCap atomic.Int64 // cfg.NewBookCap, changeable while serving
+
+	// origin, when set, is the scheme and host the Kobo reaches the hub at
+	// (an online hub's public address); otherwise it is http:// and the Host
+	// the Kobo sent. Set it before serving.
+	origin string
 }
+
+// SetOrigin makes the URLs the hub gives the Kobo (downloads, covers) start
+// with origin, like https://books.example.com, instead of the address the
+// Kobo sent its request to. An online hub sets it: behind the host's proxy,
+// the request's own address is not one the Kobo can use. Its replies then
+// also ask proxies not to compress or otherwise change them.
+func (g *Gateway) SetOrigin(origin string) { g.origin = strings.TrimSuffix(origin, "/") }
 
 // SetNewBookCap changes how many new books one sync session delivers; it
 // takes effect at the next sync. Values below 1 restore the default.
@@ -159,8 +171,8 @@ type Device struct {
 	ID           string
 	HMACKey      []byte
 	KoboDeviceID string
-	Base         string // http://<host>/kobo/<token>, as the device reached us
-	Host         string
+	Base         string // <origin>/kobo/<token>
+	Origin       string // http://<host> as the device reached us, or the hub's public origin
 }
 
 // TokenHash is how device tokens are stored: only their SHA-256.
@@ -174,11 +186,39 @@ const staticPage = `<!DOCTYPE html>
 <body><h1>ebook_sync can see this device</h1><p>Your Kobo can reach your computer on this network.</p></body></html>
 `
 
+// CheckPath answers a fixed reply that tests whether the way from the Kobo
+// to the hub keeps replies as the hub sends them (see CheckReply).
+const CheckPath = "/kobo/check"
+
+// CheckPadHeader is a long header of CheckPath's reply, as long as a sync
+// token can get: some proxies refuse replies with headers that long.
+const CheckPadHeader = "X-Ebsync-Check-Pad"
+
+// CheckPadLen is the length of CheckPadHeader's value.
+const CheckPadLen = 6000
+
+// CheckReply is the body of CheckPath's reply: text a proxy that
+// compresses replies would compress, long enough that Go, or a proxy,
+// would send it chunked without a Content-Length.
+func CheckReply() []byte {
+	return []byte(`{"ebook_sync":"check","pad":"` + strings.Repeat("ebook_sync checks this reply arrives unchanged. ", 400) + `"}`)
+}
+
 // ServeHTTP routes a request from a Kobo.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if g.origin != "" {
+		w = &noTransform{ResponseWriter: w}
+	}
+	get := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if r.URL.Path == "/" && get {
 		w.Header().Set("Cache-Control", "no-store")
 		writeBody(w, http.StatusOK, "text/html; charset=utf-8", []byte(staticPage))
+		return
+	}
+	if r.URL.Path == CheckPath && get {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(CheckPadHeader, strings.Repeat("k", CheckPadLen))
+		writeBody(w, http.StatusOK, jsonType, CheckReply())
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, "/kobo/")
@@ -227,6 +267,11 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 			return nil, http.StatusInternalServerError
 		}
 		d.KoboDeviceID = hdrID
+		// A pairing made in the browser that the browser could not confirm
+		// is confirmed now; an earlier pairing of the same Kobo is replaced.
+		_, _ = g.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial != '' AND device_id != ? AND revoked = 0
+			AND serial = (SELECT serial FROM devices WHERE device_id = ?)`, d.ID, d.ID)
+		_, _ = g.S.DB.Exec(`DELETE FROM kv WHERE key = ?`, "pending_pair:"+d.ID)
 		g.L.Event(d.ID, "", "paired", "first contact from the Kobo")
 		g.L.Changed()
 	case d.KoboDeviceID != "" && hdrID != "" && hdrID != d.KoboDeviceID:
@@ -257,12 +302,15 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 	_, _ = g.S.DB.Exec(`UPDATE devices SET last_contact_at = ?, last_ip = ?, last_user_agent = ?, last_headers = ?,
 		model = CASE WHEN ? != '' THEN ? ELSE model END, firmware = CASE WHEN ? != '' THEN ? ELSE firmware END WHERE device_id = ?`,
 		nowS, ip, truncate(ua, 300), strings.Join(names, ","), devModel, truncate(devModel, 64), firmware, truncate(firmware, 64), d.ID)
-	host := r.Host
-	if !hostRE.MatchString(host) {
-		host = "127.0.0.1"
+	d.Origin = g.origin
+	if d.Origin == "" {
+		host := r.Host
+		if !hostRE.MatchString(host) {
+			host = "127.0.0.1"
+		}
+		d.Origin = "http://" + host
 	}
-	d.Host = host
-	d.Base = "http://" + host + "/kobo/" + token
+	d.Base = d.Origin + "/kobo/" + token
 	return &d, 0
 }
 
@@ -304,6 +352,39 @@ func (g *Gateway) route(w http.ResponseWriter, r *http.Request, dev *Device, sub
 		g.forward(w, r, sub)
 	}
 }
+
+// noTransform adds no-transform to the Cache-Control of every reply of an
+// online hub: proxies that honor it (Cloudflare's, for one) then do not
+// compress the reply, which would also replace its Content-Length with
+// chunked framing on the way to the Kobo.
+type noTransform struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (n *noTransform) WriteHeader(code int) {
+	if code >= 200 && !n.wrote {
+		n.wrote = true
+		h := n.Header()
+		switch cc := h.Get("Cache-Control"); {
+		case cc == "":
+			h.Set("Cache-Control", "no-transform")
+		case !strings.Contains(strings.ToLower(cc), "no-transform"):
+			h.Set("Cache-Control", cc+", no-transform")
+		}
+	}
+	n.ResponseWriter.WriteHeader(code)
+}
+
+func (n *noTransform) Write(b []byte) (int, error) {
+	if !n.wrote {
+		n.WriteHeader(http.StatusOK)
+	}
+	return n.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the writer underneath.
+func (n *noTransform) Unwrap() http.ResponseWriter { return n.ResponseWriter }
 
 // notFoundOK turns an upstream 404 into an empty 200.
 type notFoundOK struct {
