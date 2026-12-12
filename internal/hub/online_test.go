@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -430,5 +431,84 @@ func TestServeOnline(t *testing.T) {
 	h.Online = &Online{Origin: "http://127.0.0.1:1"}
 	if c := h.CheckOrigin(context.Background()); c.OK || h.LastCheck().OK || h.LastCheck().Problem == "" {
 		t.Errorf("check of an address nothing answers at: %+v", c)
+	}
+}
+
+// failFirst fails the first n checks, as a new address does until its name
+// and certificate work, and passes the rest on to the address.
+type failFirst struct {
+	mu       sync.Mutex
+	n, calls int
+}
+
+func (f *failFirst) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.calls++
+	fail := f.calls <= f.n
+	f.mu.Unlock()
+	if fail {
+		return nil, errors.New("no such host")
+	}
+	return (&http.Transport{DisableKeepAlives: true, DisableCompression: true}).RoundTrip(r)
+}
+
+func (f *failFirst) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// After a failed check of the public address, the hub checks again after
+// each of retryChecks, and after that every CheckInterval, as it does once a
+// check passes.
+func TestCheckRetries(t *testing.T) {
+	oldFirst, oldRetries, oldInterval := firstCheck, retryChecks, CheckInterval
+	firstCheck, retryChecks, CheckInterval = 10*time.Millisecond, []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}, time.Hour
+	defer func() { firstCheck, retryChecks, CheckInterval = oldFirst, oldRetries, oldInterval }()
+	h := testHub(t, "http://127.0.0.1:1")
+	srv := httptest.NewServer(h.G)
+	defer srv.Close()
+	h.Online = &Online{Origin: srv.URL}
+	h.G.SetOrigin(srv.URL)
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for i := 0; i < 500 && !ok(); i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !ok() {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+	// run starts a check loop; stop ends it and waits until it has.
+	run := func(tr *failFirst) (stop func()) {
+		h.checkTransport = tr
+		h.mu.Lock()
+		h.check = nil
+		h.mu.Unlock()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { h.checkLoop(ctx); close(done) }()
+		return func() { cancel(); <-done }
+	}
+
+	// Two failed checks, then one that passes; the next is CheckInterval
+	// away.
+	tr := &failFirst{n: 2}
+	stop := run(tr)
+	waitFor("a check that passes", func() bool { c := h.LastCheck(); return c != nil && c.OK })
+	time.Sleep(100 * time.Millisecond)
+	stop()
+	if n := tr.count(); n != 3 {
+		t.Errorf("%d checks, want 3: two that failed and one that passed", n)
+	}
+
+	// After as many retries as retryChecks has, the hub waits CheckInterval.
+	tr = &failFirst{n: 3}
+	stop = run(tr)
+	defer stop()
+	waitFor("three checks", func() bool { return tr.count() >= 3 })
+	time.Sleep(100 * time.Millisecond)
+	if n, c := tr.count(), h.LastCheck(); n != 3 || c == nil || c.OK {
+		t.Errorf("%d checks, the last %+v; want 3 that failed", n, c)
 	}
 }

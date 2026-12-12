@@ -91,8 +91,9 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	go func() { errc <- srv.Serve(l) }()
 	h.Log.Info("listening", "address", l.Addr().String(), "public", h.Online.Origin)
 	cctx, ccancel := context.WithCancel(ctx)
-	defer ccancel()
-	go h.checkLoop(cctx)
+	checked := make(chan struct{})
+	go func() { h.checkLoop(cctx); close(checked) }()
+	defer func() { ccancel(); <-checked }()
 	if h.OnListening != nil {
 		h.OnListening()
 	}
@@ -109,24 +110,37 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	return err
 }
 
-// CheckInterval is how often an online hub checks its public address, and
-// firstCheck how soon after it starts listening.
+// CheckInterval is how often an online hub checks its public address while
+// the checks pass, and firstCheck how soon after it starts listening. After
+// a failed check it checks again sooner, after each of retryChecks in turn: a
+// new address can take minutes to work, while its name spreads and its
+// certificate is issued.
 var (
 	CheckInterval = 6 * time.Hour
 	firstCheck    = 2 * time.Second
+	retryChecks   = []time.Duration{time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 30 * time.Minute, time.Hour}
 )
 
 func (h *Hub) checkLoop(ctx context.Context) {
 	t := time.NewTimer(firstCheck)
 	defer t.Stop()
+	failed := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		h.CheckOrigin(ctx)
-		t.Reset(CheckInterval)
+		next := CheckInterval
+		if h.CheckOrigin(ctx).OK {
+			failed = 0
+		} else {
+			if failed < len(retryChecks) && retryChecks[failed] < next {
+				next = retryChecks[failed]
+			}
+			failed++
+		}
+		t.Reset(next)
 	}
 }
 
