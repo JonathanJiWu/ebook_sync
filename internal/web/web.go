@@ -254,13 +254,17 @@ type bookView struct {
 }
 
 func (s *Server) devices() ([]deviceView, error) {
-	// A pairing in the browser that the browser has not confirmed is left
-	// out until the Kobo syncs.
+	// Left out until the Kobo syncs: a pairing in the browser that the
+	// browser has not confirmed, and an address shown for typing in by hand
+	// once a newer one was shown or a Kobo set up by hand has synced since.
 	rows, err := s.H.S.DB.Query(`SELECT device_id, name, serial, model, firmware, endpoint_url, created_at, COALESCE(bound_at,''),
 		COALESCE(last_contact_at,''), COALESCE(last_sync_at,''), COALESCE(last_ip,''), COALESCE(baseline_json,''),
 		CASE WHEN last_sync_at IS NULL THEN EXISTS (SELECT 1 FROM events e WHERE e.device_id = devices.device_id AND e.kind = 'store_unreachable') ELSE 0 END
 		FROM devices WHERE revoked = 0
 		AND NOT (bound_at IS NULL AND EXISTS (SELECT 1 FROM kv WHERE kv.key = 'pending_pair:' || devices.device_id))
+		AND NOT (bound_at IS NULL AND EXISTS (SELECT 1 FROM kv WHERE kv.key = 'manual_pair:' || devices.device_id)
+			AND EXISTS (SELECT 1 FROM devices o JOIN kv ON kv.key = 'manual_pair:' || o.device_id
+				WHERE o.device_id != devices.device_id AND (o.rowid > devices.rowid OR o.bound_at > devices.created_at)))
 		ORDER BY created_at`)
 	if err != nil {
 		return nil, err

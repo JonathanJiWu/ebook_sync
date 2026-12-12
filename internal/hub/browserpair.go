@@ -44,6 +44,10 @@ var errOffline = errors.New("pairing in the browser is for ebook_sync running on
 // does, or until the Kobo syncs with it.
 func pendingKey(deviceID string) string { return "pending_pair:" + deviceID }
 
+// ManualKey marks a device whose sync address was shown for typing into the
+// Kobo's settings by hand.
+func ManualKey(deviceID string) string { return "manual_pair:" + deviceID }
+
 // BrowserPairPlan is what the browser writes on the Kobo to pair it.
 type BrowserPairPlan struct {
 	DeviceID string          `json:"device_id"`
@@ -185,7 +189,15 @@ func (h *Hub) ManualPair() (deviceID, endpoint string, err error) {
 		return "", "", err
 	}
 	endpoint = h.Online.Origin + "/kobo/" + token
-	if _, err := h.S.DB.Exec(`UPDATE devices SET endpoint_url = ? WHERE device_id = ?`, RedactEndpoint(endpoint), devID); err != nil {
+	_, err = h.S.DB.Exec(`UPDATE devices SET endpoint_url = ? WHERE device_id = ?`, RedactEndpoint(endpoint), devID)
+	if err == nil {
+		// Marked, so that the app lists only the newest of these that no
+		// Kobo has synced with yet. Each still works: the person may have
+		// typed any of them.
+		err = store.KVSet(h.S.DB, ManualKey(devID), "1")
+	}
+	if err != nil {
+		_, _ = h.S.DB.Exec(`DELETE FROM devices WHERE device_id = ?`, devID)
 		return "", "", err
 	}
 	h.L.Event(devID, "", "manual_pairing", "address shown for editing the Kobo's settings by hand")
@@ -273,8 +285,8 @@ func (h *Hub) FinishBrowserUnpair(serial, restoredFrom string) error {
 	if h.Online == nil {
 		return errOffline
 	}
-	if _, err := pairing.ParseVersion([]byte(serial)); err != nil {
-		return err
+	if v, err := pairing.ParseVersion([]byte(serial)); err != nil || v.Serial != serial {
+		return fmt.Errorf("%q is not a Kobo serial number", serial)
 	}
 	if restoredFrom != "" && (len(restoredFrom) > 200 || !strings.HasPrefix(restoredFrom, pairing.ConfName+".ebsync-used-")) {
 		return fmt.Errorf("%q is not the name of a used pairing backup", restoredFrom)

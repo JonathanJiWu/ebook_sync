@@ -82,7 +82,7 @@ func CheckOrigin(ctx context.Context, origin string, tr http.RoundTripper) Origi
 	case resp.Header.Get("Content-Encoding") != "":
 		res.Problem = fmt.Sprintf("A proxy in front of ebook_sync compresses replies (%s), which can stop a Kobo's sync. Turn compression off for this address.", resp.Header.Get("Content-Encoding"))
 	case len(resp.TransferEncoding) > 0:
-		res.Problem = "A proxy in front of ebook_sync sends replies in chunks instead of with their length, which has been seen to stop a Kobo's sync. Have it pass replies on as they are (buffered, with their Content-Length)."
+		res.Problem = "A proxy in front of ebook_sync sends replies in chunks instead of with their length, which is reported to stop a Kobo's sync. Have it pass replies on as they are (buffered, with their Content-Length)."
 	case resp.ContentLength != int64(len(want)):
 		res.Problem = fmt.Sprintf("A proxy in front of ebook_sync changed the length of a reply (%d bytes instead of %d).", resp.ContentLength, len(want))
 	case rerr != nil:

@@ -542,12 +542,18 @@ func (h *Hub) Unpair(v *pairing.Volume) (string, error) {
 }
 
 // AddWelcomeBook adds a one-page book that tests download and rendering
-// end to end (plan section 2.2 step 7). Its bytes never change, so adding
-// it again is a no-op.
+// end to end (plan section 2.2 step 7). Its bytes never change (for a hub
+// that runs on this computer, and for one online), so adding it again is a
+// no-op.
 func (h *Hub) AddWelcomeBook() error {
+	intro := `<p>If you can read this on your Kobo, your computer and your Kobo are connected.</p>
+<p>Put books in your Kobo folder on the computer, then tap Sync on the Kobo. New books arrive five at a time; each Sync brings the next five.</p>`
+	if h.Online != nil {
+		intro = `<p>If you can read this on your Kobo, your Kobo and your ebook_sync server are connected.</p>
+<p>Add books in the ebook_sync app, from any computer or phone, then tap Sync on the Kobo. New books arrive five at a time; each Sync brings the next five.</p>`
+	}
 	body := `<h1>Welcome to ebook_sync</h1>
-<p>If you can read this on your Kobo, your computer and your Kobo are connected.</p>
-<p>Put books in your Kobo folder on the computer, then tap Sync on the Kobo. New books arrive five at a time; each Sync brings the next five.</p>
+` + intro + `
 <p>Updated versions replace the old ones under the same entry in My Books. If you are reading a chapter that changed, the update waits until you choose to send it.</p>`
 	files := epub.Generate(epub.GenBook{Title: "Welcome to ebook_sync", Authors: []string{"ebook_sync"}, Language: "en",
 		UniqueID: "urn:ebook-sync:welcome:1", Chapters: []epub.GenChapter{{Title: "Welcome", Body: body}}})

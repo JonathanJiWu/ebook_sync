@@ -109,11 +109,15 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	return err
 }
 
-// CheckInterval is how often an online hub checks its public address.
-var CheckInterval = 6 * time.Hour
+// CheckInterval is how often an online hub checks its public address, and
+// firstCheck how soon after it starts listening.
+var (
+	CheckInterval = 6 * time.Hour
+	firstCheck    = 2 * time.Second
+)
 
 func (h *Hub) checkLoop(ctx context.Context) {
-	t := time.NewTimer(2 * time.Second) // soon after the server listens
+	t := time.NewTimer(firstCheck)
 	defer t.Stop()
 	for {
 		select {

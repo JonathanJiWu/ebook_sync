@@ -1,0 +1,429 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
+	"github.com/JonathanJiWu/ebook_sync/internal/hub"
+	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
+	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+)
+
+const (
+	pubHost   = "books.example.com"
+	pubOrigin = "https://" + pubHost
+	password  = "correct horse battery"
+)
+
+// newOnlineServer is the app of a hub running online at pubOrigin.
+func newOnlineServer(t *testing.T) *Server {
+	t.Helper()
+	s := newServer(t)
+	s.H.Online = &hub.Online{Origin: pubOrigin}
+	s.H.G.SetOrigin(pubOrigin)
+	s.Online = &Online{Origin: pubOrigin, Password: password}
+	return s
+}
+
+// at sends a request to the public host.
+func at(s http.Handler, method, target string, body []byte, hdr map[string]string) *httptest.ResponseRecorder {
+	return call(s, method, target, body, with(map[string]string{"Host": pubHost}, flatten(hdr)...))
+}
+
+func flatten(m map[string]string) []string {
+	var out []string
+	for k, v := range m {
+		out = append(out, k, v)
+	}
+	return out
+}
+
+func signInForm(s http.Handler, pw string, hdr map[string]string) *httptest.ResponseRecorder {
+	body := url.Values{"password": {pw}}.Encode()
+	return at(s, "POST", "/signin", []byte(body), with(hdr, "Content-Type", "application/x-www-form-urlencoded"))
+}
+
+// session signs in and returns the headers of a signed-in browser.
+func session(t *testing.T, s *Server) (get, post map[string]string) {
+	t.Helper()
+	w := signInForm(s, password, map[string]string{"Origin": pubOrigin})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+		t.Fatalf("sign in: %d %s", w.Code, w.Body)
+	}
+	var c *http.Cookie
+	for _, k := range w.Result().Cookies() {
+		if k.Name == sessionCookie {
+			c = k
+		}
+	}
+	if c == nil {
+		t.Fatal("no session cookie")
+	}
+	get = map[string]string{"Cookie": sessionCookie + "=" + c.Value}
+	return get, with(get, "X-EBS", "1", "Origin", pubOrigin)
+}
+
+func TestOnlineSignIn(t *testing.T) {
+	s := newOnlineServer(t)
+
+	// Before signing in: the sign-in page, and nothing else of the app.
+	w := at(s, "GET", "/", nil, nil)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `id="password"`) || strings.Contains(w.Body.String(), "<script") {
+		t.Errorf("sign-in page: %d %s", w.Code, w.Body)
+	}
+	if rp := w.Header().Get("Referrer-Policy"); rp != "same-origin" {
+		t.Errorf("sign-in page Referrer-Policy %q", rp)
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self'") {
+		t.Errorf("sign-in page CSP %q", csp)
+	}
+	if hsts := w.Header().Get("Strict-Transport-Security"); !strings.Contains(hsts, "max-age=") {
+		t.Errorf("no HSTS on an https address: %q", hsts)
+	}
+	w = at(s, "GET", "/api/state", nil, nil)
+	var out map[string]string
+	if w.Code != http.StatusUnauthorized || json.Unmarshal(w.Body.Bytes(), &out) != nil || out["signin"] != "/" {
+		t.Errorf("state before signing in: %d %s", w.Code, w.Body)
+	}
+	if w := at(s, "GET", "/static/app.css", nil, nil); w.Code != http.StatusOK {
+		t.Errorf("the style sheet of the sign-in page: %d", w.Code)
+	}
+	for _, target := range []string{"/api/books", "/api/devices/x/forget", "/api/kobo/manual", "/api/settings"} {
+		if w := at(s, "POST", target, nil, map[string]string{"X-EBS": "1", "Origin": pubOrigin}); w.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s before signing in: %d", target, w.Code)
+		}
+	}
+
+	// Wrong passwords, and sign-ins from other sites.
+	if w := signInForm(s, "wrong password!", nil); w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "That is not the password.") {
+		t.Errorf("wrong password: %d %s", w.Code, w.Body)
+	}
+	if w := signInForm(s, password, map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden {
+		t.Errorf("sign-in from another site: %d", w.Code)
+	}
+	if w := signInForm(s, password, map[string]string{"Origin": "http://" + pubHost}); w.Code != http.StatusForbidden {
+		t.Errorf("sign-in from the http address: %d", w.Code)
+	}
+	if w := signInForm(s, strings.Repeat("x", 2000), nil); w.Code != http.StatusBadRequest {
+		t.Errorf("a 2000-character password: %d", w.Code)
+	}
+	// A form on a page that hides its referrer sends "null".
+	w = signInForm(s, password, map[string]string{"Origin": "null"})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("sign-in with Origin null: %d %s", w.Code, w.Body)
+	}
+	var c *http.Cookie
+	for _, k := range w.Result().Cookies() {
+		if k.Name == sessionCookie {
+			c = k
+		}
+	}
+	if c == nil || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteLaxMode || c.Path != "/" ||
+		c.MaxAge < (SessionDays*24-1)*3600 || c.MaxAge > SessionDays*24*3600 {
+		t.Fatalf("session cookie %+v", c)
+	}
+
+	// Signed in.
+	get, post := session(t, s)
+	st := stateOf(t, wrap(s, get))
+	if st.Online == nil || st.Online.Origin != pubOrigin || st.Folder != "" || st.Settings.KoboFolder != "" || st.Watching || len(st.Addresses) != 0 {
+		t.Errorf("state online: online %+v, folder %q, settings %+v, watching %v, addresses %v", st.Online, st.Folder, st.Settings, st.Watching, st.Addresses)
+	}
+	if w := at(s, "GET", "/", nil, get); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "/static/app.js") {
+		t.Errorf("the app once signed in: %d", w.Code)
+	}
+
+	for _, c := range []struct {
+		name, method, target string
+		hdr                  map[string]string
+		want                 int
+	}{
+		{"another host", "GET", "/api/state", with(get, "Host", "evil.example"), http.StatusMisdirectedRequest},
+		{"the server's own address", "GET", "/api/state", with(get, "Host", "127.0.0.1:8080"), http.StatusMisdirectedRequest},
+		{"post without X-EBS", "POST", "/api/settings", get, http.StatusForbidden},
+		{"cross-site post", "POST", "/api/settings", with(post, "Origin", "https://evil.example"), http.StatusForbidden},
+		{"http origin", "POST", "/api/settings", with(post, "Origin", "http://"+pubHost), http.StatusForbidden},
+		{"tampered session", "GET", "/api/state", map[string]string{"Cookie": get["Cookie"] + "x"}, http.StatusUnauthorized},
+		{"local cookie", "GET", "/api/state", signedIn, http.StatusUnauthorized},
+		{"local login key", "GET", "/?k=" + secret, nil, http.StatusUnauthorized},
+		{"volumes", "GET", "/api/volumes", get, http.StatusNotFound},
+		{"pair over USB", "POST", "/api/pair", post, http.StatusNotFound},
+		{"unpair over USB", "POST", "/api/unpair", post, http.StatusNotFound},
+		{"open a folder", "POST", "/api/open", post, http.StatusNotFound},
+	} {
+		w := at(s, c.method, c.target, []byte("{}"), c.hdr)
+		if w.Code != c.want {
+			t.Errorf("%s: %d, want %d (%s)", c.name, w.Code, c.want, strings.TrimSpace(w.Body.String()))
+		}
+	}
+
+	// Sessions end when they expire, and when the password changes.
+	old := s.sessionValue(time.Now().Add(-time.Minute))
+	if w := at(s, "GET", "/api/state", nil, map[string]string{"Cookie": sessionCookie + "=" + old}); w.Code != http.StatusUnauthorized {
+		t.Errorf("an expired session: %d", w.Code)
+	}
+	s.Online.Password = "another long password"
+	if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusUnauthorized {
+		t.Errorf("a session from before the password changed: %d", w.Code)
+	}
+	s.Online.Password = password
+
+	// Signing out clears the cookie.
+	w = at(s, "POST", "/api/signout", nil, post)
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Set-Cookie"), "Max-Age=0") {
+		t.Errorf("sign out: %d %q", w.Code, w.Header().Get("Set-Cookie"))
+	}
+}
+
+// wrap sends every request to the public host with hdr.
+func wrap(s http.Handler, hdr map[string]string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = pubHost
+		r.Header.Del("Cookie")
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
+		s.ServeHTTP(w, r)
+	})
+}
+
+func TestOnlineSignInLimit(t *testing.T) {
+	s := newOnlineServer(t)
+	for i := 0; i < MaxFailures; i++ {
+		if w := signInForm(s, "wrong password!", nil); w.Code != http.StatusUnauthorized {
+			t.Fatalf("wrong password %d: %d", i+1, w.Code)
+		}
+	}
+	w := signInForm(s, password, nil)
+	if w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "Too many wrong passwords. Try again in 15 minutes.") {
+		t.Errorf("after %d wrong passwords: %d %s", MaxFailures, w.Code, w.Body)
+	}
+	// Once the oldest is old enough, one more try is allowed.
+	s.Online.fails.mu.Lock()
+	s.Online.fails.times[0] = time.Now().Add(-FailureWindow)
+	s.Online.fails.mu.Unlock()
+	if w := signInForm(s, password, nil); w.Code != http.StatusSeeOther {
+		t.Errorf("after the window: %d %s", w.Code, w.Body)
+	}
+	if n := len(s.Online.fails.times); n != 0 {
+		t.Errorf("%d wrong passwords remembered after signing in", n)
+	}
+}
+
+func TestOnlineKoboRoutes(t *testing.T) {
+	s := newOnlineServer(t)
+	// The Kobo, the host's health check and the address check need no
+	// session and come by any host name.
+	for _, host := range []string{pubHost, "10.0.0.5:8080", "ebsync.internal"} {
+		w := call(s, "GET", "/healthz", nil, map[string]string{"Host": host})
+		if w.Code != http.StatusOK || w.Body.String() != "ok\n" {
+			t.Errorf("health check at %s: %d %q", host, w.Code, w.Body)
+		}
+		w = call(s, "GET", gateway.CheckPath, nil, map[string]string{"Host": host})
+		if w.Code != http.StatusOK || w.Body.String() != string(gateway.CheckReply()) || len(w.Header().Get(gateway.CheckPadHeader)) != gateway.CheckPadLen {
+			t.Errorf("address check at %s: %d", host, w.Code)
+		}
+	}
+	w := at(s, "GET", "/kobo/not-a-token/v1/initialization", nil, nil)
+	if w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized {
+		t.Errorf("an unknown token: %d %s", w.Code, w.Body)
+	}
+	if cc := w.Header().Get("Cache-Control"); !strings.Contains(cc, "no-transform") {
+		t.Errorf("a Kobo reply online says Cache-Control %q", cc)
+	}
+
+	// The app's online routes are not there on this computer.
+	local := newServer(t)
+	for _, target := range []string{"/api/kobo/inspect", "/api/kobo/pair", "/api/kobo/pair/x/done", "/api/kobo/unpair", "/api/kobo/unpair/done", "/api/kobo/manual", "/api/online/check", "/api/signout"} {
+		if w := call(local, "POST", target, []byte("{}"), posting); w.Code != http.StatusNotFound {
+			t.Errorf("%s on this computer: %d", target, w.Code)
+		}
+	}
+	if w := call(local, "GET", "/healthz", nil, signedIn); w.Code != http.StatusNotFound {
+		t.Errorf("/healthz on this computer: %d", w.Code)
+	}
+}
+
+// browserKobo is a Kobo as the page reads it.
+func browserKobo(t *testing.T, serial, firmware string) (hub.BrowserKobo, string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := kobosim.MakeVolume(root, serial, firmware); err != nil {
+		t.Fatal(err)
+	}
+	version, err := os.ReadFile(filepath.Join(root, ".kobo", "version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hub.BrowserKobo{Version: string(version), Conf: []byte(kobosim.StockConf), DBSize: 4096}, root
+}
+
+func TestOnlinePairing(t *testing.T) {
+	s := newOnlineServer(t)
+	get, post := session(t, s)
+	send := func(target string, body any) *httptest.ResponseRecorder {
+		return at(s, "POST", target, mustJSON(body), post)
+	}
+	devices := func() []deviceView { return stateOf(t, wrap(s, get)).Devices }
+	k, _ := browserKobo(t, "N418000000042", "4.38.21908")
+
+	var vol volumeView
+	if w := send("/api/kobo/inspect", k); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &vol) != nil ||
+		vol.Pairing != "store" || !vol.Tested || !vol.Verified || vol.Volume.Serial != "N418000000042" {
+		t.Errorf("inspect a stock Libra 2: %d %s", w.Code, w.Body)
+	}
+	if w := send("/api/kobo/inspect", hub.BrowserKobo{Version: k.Version}); w.Code != 200 || !strings.Contains(w.Body.String(), `"pairing":"unknown"`) {
+		t.Errorf("inspect without the settings file: %d %s", w.Code, w.Body)
+	}
+	if w := send("/api/kobo/inspect", hub.BrowserKobo{Version: "../x"}); w.Code != 400 {
+		t.Errorf("inspect a bad version file: %d %s", w.Code, w.Body)
+	}
+	if w := at(s, "POST", "/api/kobo/inspect", []byte(`{"version":`), post); w.Code != 400 {
+		t.Errorf("inspect with broken JSON: %d", w.Code)
+	}
+
+	var plan hub.BrowserPairPlan
+	if w := send("/api/kobo/pair", k); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.DeviceID == "" {
+		t.Fatalf("pair: %d %s", w.Code, w.Body)
+	}
+	if d := devices(); len(d) != 0 {
+		t.Errorf("an unconfirmed pairing is listed: %+v", d)
+	}
+	if w := send("/api/kobo/pair/"+plan.DeviceID+"/explode", nil); w.Code != 404 {
+		t.Errorf("an unknown pairing step: %d", w.Code)
+	}
+	if w := send("/api/kobo/pair/"+plan.DeviceID+"/done", map[string]string{"backup": "../../config.json"}); w.Code != 400 {
+		t.Errorf("done with a bad backup name: %d %s", w.Code, w.Body)
+	}
+	if w := send("/api/kobo/pair/"+plan.DeviceID+"/done", map[string]string{"backup": plan.BackupName}); w.Code != 200 {
+		t.Fatalf("done: %d %s", w.Code, w.Body)
+	}
+	if d := devices(); len(d) != 1 || d[0].ID != plan.DeviceID || !d[0].AddressOK || d[0].Host != pubHost {
+		t.Errorf("devices after pairing: %+v", d)
+	}
+	paired := k
+	paired.Conf = plan.Conf
+	if w := send("/api/kobo/inspect", paired); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &vol) != nil || vol.Pairing != "this" || vol.DeviceID != plan.DeviceID {
+		t.Errorf("inspect the paired Kobo: %d %s", w.Code, w.Body)
+	}
+	// A cancel that comes late does not forget a confirmed pairing.
+	if w := send("/api/kobo/pair/"+plan.DeviceID+"/cancel", nil); w.Code != 200 || len(devices()) != 1 {
+		t.Errorf("cancel after done: %d, devices %+v", w.Code, devices())
+	}
+
+	// The server's public address changed: the Kobo still syncs with the
+	// old one, and the app says so.
+	s.Online.Origin = "https://ebooks.example.org"
+	if d := stateOf(t, wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = "ebooks.example.org"
+		s.ServeHTTP(w, r)
+	}), get)).Devices; len(d) != 1 || d[0].AddressOK {
+		t.Errorf("after the address changed: %+v", d)
+	}
+	s.Online.Origin = pubOrigin
+
+	var up hub.BrowserUnpairPlan
+	w := send("/api/kobo/unpair", map[string]any{"version": k.Version, "conf": plan.Conf, "db_size": k.DBSize,
+		"backups": []hub.BackupFile{{Name: plan.BackupName, Data: []byte(kobosim.StockConf)}}})
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &up) != nil || string(up.Conf) != kobosim.StockConf || up.RestoredFrom == "" {
+		t.Fatalf("unpair: %d %s", w.Code, w.Body)
+	}
+	if w := send("/api/kobo/unpair/done", map[string]string{"serial": "N418000000042", "restored_from": up.RestoredFrom}); w.Code != 200 {
+		t.Errorf("unpair done: %d %s", w.Code, w.Body)
+	}
+	if d := devices(); len(d) != 0 {
+		t.Errorf("devices after unpairing: %+v", d)
+	}
+
+	// Firmware no one has tested needs a second, explicit yes.
+	newer, _ := browserKobo(t, "N418000000043", "5.2.10000")
+	var refused map[string]any
+	if w := send("/api/kobo/pair", newer); w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &refused) != nil || refused["needs_force"] != true {
+		t.Errorf("unverified firmware: %d %s", w.Code, w.Body)
+	}
+	if w := send("/api/kobo/pair", map[string]any{"version": newer.Version, "conf": newer.Conf, "db_size": newer.DBSize, "force": true}); w.Code != 200 {
+		t.Errorf("forced pairing: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestOnlineManualPairing: each address shown for typing in by hand works,
+// but the app lists only the newest one no Kobo has synced with.
+func TestOnlineManualPairing(t *testing.T) {
+	s := newOnlineServer(t)
+	get, post := session(t, s)
+	devices := func() []deviceView { return stateOf(t, wrap(s, get)).Devices }
+	manual := func() map[string]string {
+		t.Helper()
+		var out map[string]string
+		w := at(s, "POST", "/api/kobo/manual", nil, post)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &out) != nil || !strings.HasPrefix(out["endpoint"], pubOrigin+"/kobo/") ||
+			out["store_endpoint"] != pairing.StoreEndpoint {
+			t.Fatalf("manual: %d %s", w.Code, w.Body)
+		}
+		return out
+	}
+	// set dates something that happened to a device, minutes into the test.
+	set := func(col, id string, minute int) {
+		t.Helper()
+		when := time.Date(2026, 12, 1, 12, minute, 0, 0, time.UTC).Format(time.RFC3339)
+		if _, err := s.H.S.DB.Exec(`UPDATE devices SET `+col+` = ? WHERE device_id = ?`, when, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := manual()
+	set("created_at", first["device_id"], 0)
+	if d := devices(); len(d) != 1 || d[0].ID != first["device_id"] {
+		t.Fatalf("after one address: %+v", d)
+	}
+	second := manual()
+	set("created_at", second["device_id"], 1)
+	if d := devices(); len(d) != 1 || d[0].ID != second["device_id"] {
+		t.Errorf("after two addresses: %+v, want only the second", d)
+	}
+	// The Kobo had been given the first one, and syncs.
+	set("bound_at", first["device_id"], 2)
+	if d := devices(); len(d) != 1 || d[0].ID != first["device_id"] {
+		t.Errorf("after the first synced: %+v, want only the first", d)
+	}
+	// A newer address is for another Kobo, and is listed with it.
+	third := manual()
+	set("created_at", third["device_id"], 3)
+	if d := devices(); len(d) != 2 || d[0].ID != first["device_id"] || d[1].ID != third["device_id"] {
+		t.Errorf("after a third address: %+v", d)
+	}
+	// Each address still works, in case it is the one typed in.
+	for _, ep := range []string{first["endpoint"], second["endpoint"], third["endpoint"]} {
+		path := strings.TrimPrefix(ep, pubOrigin) + "/v1/initialization"
+		if w := at(s, "GET", path, nil, nil); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
+			t.Errorf("%s: %d", path, w.Code)
+		}
+	}
+}
+
+func TestOnlineSettings(t *testing.T) {
+	s := newOnlineServer(t)
+	_, post := session(t, s)
+	folder := filepath.Join(t.TempDir(), "Kobo Books")
+	w := at(s, "POST", "/api/settings", mustJSON(hub.Settings{KoboFolder: folder, NewBookCap: 9}), post)
+	var got hub.Settings
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.NewBookCap != 9 {
+		t.Fatalf("settings: %d %s", w.Code, w.Body)
+	}
+	if _, err := os.Stat(folder); err == nil {
+		t.Error("an online server made a Kobo folder")
+	}
+	if cfg, err := hub.LoadConfig(s.H.Dir); err != nil || cfg.NewBookCap != 9 || cfg.KoboFolder == folder {
+		t.Errorf("config after the change: %+v %v", cfg, err)
+	}
+	if w := at(s, "POST", "/api/settings", mustJSON(hub.Settings{NewBookCap: 0}), post); w.Code != 400 {
+		t.Errorf("cap of 0: %d", w.Code)
+	}
+}
