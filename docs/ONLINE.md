@@ -67,8 +67,8 @@ included.
 
 1. **Set up Tailscale.** Sign up at [tailscale.com](https://tailscale.com); the free Personal
    plan is enough. In Tailscale's admin console:
-   - On the *DNS* page, note your tailnet's name, like `tail1234.ts.net`. Under *HTTPS
-     Certificates*, click *Enable HTTPS*.
+   - On the *DNS* page, note your tailnet's name, like `tail1234.ts.net`. MagicDNS must be on,
+     as it is in new tailnets. Under *HTTPS Certificates*, click *Enable HTTPS*.
    - On the *Access controls* page, in the Funnel section, click *Add Funnel to policy*.
    - Optionally, under *Settings*, *Keys*, generate an auth key. Without one, you sign in from a
      link in step 4.
@@ -103,9 +103,8 @@ backup. To update ebook_sync, pull the image again and restart: `docker compose 
 sync only while the NAS is on: while it is off, Sync fails, store purchases included, and works
 again with the next Sync once the NAS is back.
 
-Funnel is a beta feature, and its bandwidth is limited by an amount Tailscale does not publish.
-That is plenty for books. Your tailnet's name and the machine's name appear in the public logs
-of certificates.
+Funnel is a beta feature, and Tailscale limits its bandwidth by an amount it does not publish.
+Your tailnet's name and the machine's name appear in the public logs of certificates.
 
 ## With a domain name
 
