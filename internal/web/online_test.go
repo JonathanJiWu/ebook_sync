@@ -1,12 +1,17 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +20,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 const (
@@ -425,5 +431,134 @@ func TestOnlineSettings(t *testing.T) {
 	}
 	if w := at(s, "POST", "/api/settings", mustJSON(hub.Settings{NewBookCap: 0}), post); w.Code != 400 {
 		t.Errorf("cap of 0: %d", w.Code)
+	}
+}
+
+// TestOnlineInstallableApp checks what makes the online app installable on
+// a phone, with Share, then ebook_sync, in other apps.
+func TestOnlineInstallableApp(t *testing.T) {
+	s := newOnlineServer(t)
+
+	// The manifest, the service worker and the icons need no sign-in: the
+	// browser asks for the manifest without cookies.
+	w := at(s, "GET", "/manifest.webmanifest", nil, nil)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/manifest+json" || w.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("manifest: %d %q %q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
+	}
+	var m struct {
+		ID, Name, Scope, Display string
+		ShortName                string `json:"short_name"`
+		StartURL                 string `json:"start_url"`
+		Icons                    []struct{ Src, Sizes, Type, Purpose string }
+		ShareTarget              struct {
+			Action, Method, Enctype string
+			Params                  struct {
+				Title, Text, URL string
+				Files            []struct {
+					Name   string
+					Accept []string
+				}
+			}
+		} `json:"share_target"`
+	}
+	dec := json.NewDecoder(w.Body)
+	if err := dec.Decode(&m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "/" || m.Name != "ebook_sync" || m.StartURL != "/" || m.Scope != "/" || m.Display != "standalone" {
+		t.Errorf("manifest: %+v", m)
+	}
+	sizes := map[string]bool{}
+	for _, ic := range m.Icons {
+		w := at(s, "GET", ic.Src, nil, nil)
+		cfg, err := png.DecodeConfig(w.Body)
+		if w.Code != http.StatusOK || err != nil || ic.Type != "image/png" || fmt.Sprintf("%dx%d", cfg.Width, cfg.Height) != ic.Sizes {
+			t.Errorf("icon %+v: %d, %dx%d, %v", ic, w.Code, cfg.Width, cfg.Height, err)
+		}
+		sizes[ic.Sizes+" "+ic.Purpose] = true
+	}
+	for _, want := range []string{"192x192 ", "512x512 ", "192x192 maskable", "512x512 maskable"} {
+		if !sizes[want] {
+			t.Errorf("no %q icon: %v", want, sizes)
+		}
+	}
+	st := m.ShareTarget
+	if st.Action != "/share" || st.Method != "POST" || st.Enctype != "multipart/form-data" || len(st.Params.Files) != 1 ||
+		st.Params.Title != "" || st.Params.Text != "" || st.Params.URL != "" {
+		t.Fatalf("share target: %+v", st)
+	}
+	accept := strings.Join(st.Params.Files[0].Accept, " ")
+	for _, want := range []string{"application/epub+zip", "application/x-mobipocket-ebook", "application/octet-stream", ".epub", ".kepub", ".mobi"} {
+		if !strings.Contains(" "+accept+" ", " "+want+" ") {
+			t.Errorf("the share target does not take %s: %s", want, accept)
+		}
+	}
+	// Android cannot tell a text file from shared text: with text/plain,
+	// ebook_sync would be offered for every link, and add it as a book.
+	for _, never := range []string{"text/", "*/*", ".txt"} {
+		if strings.Contains(accept, never) {
+			t.Errorf("the share target takes %s: %s", never, accept)
+		}
+	}
+
+	w = at(s, "GET", "/sw.js", nil, nil)
+	sw := w.Body.String()
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || w.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("service worker: %d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+	// The worker and the page agree with the manifest, and with each other.
+	app, err := static.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheName := regexp.MustCompile(`const SHARE_CACHE = "([^"]+)";`)
+	if a, b := cacheName.FindStringSubmatch(sw), cacheName.FindStringSubmatch(string(app)); a == nil || b == nil || a[1] != b[1] {
+		t.Errorf("the worker keeps shared files in %v, the page takes them from %v", a, b)
+	}
+	if !strings.Contains(sw, fmt.Sprintf("getAll(%q)", st.Params.Files[0].Name)) || !strings.Contains(sw, fmt.Sprintf("url.pathname === %q", st.Action)) {
+		t.Error("the service worker does not take what the manifest's share target sends")
+	}
+	if w := at(s, "GET", "/manifest.webmanifest", nil, map[string]string{"Host": "evil.example"}); w.Code != http.StatusMisdirectedRequest {
+		t.Errorf("manifest at another host: %d", w.Code)
+	}
+
+	// The app's page names the manifest; the sign-in page does not need to.
+	get, _ := session(t, s)
+	page := at(s, "GET", "/", nil, get).Body.String()
+	if strings.Count(page, `<link rel="manifest" href="/manifest.webmanifest">`) != 1 || strings.Index(page, "manifest") > strings.Index(page, "</head>") {
+		t.Errorf("the app's page does not name its manifest:\n%s", page[:min(len(page), 800)])
+	}
+
+	// What reaches /share went past the service worker. It is never added,
+	// signed in or not: the app asks to share it again.
+	before := len(stateOf(t, wrap(s, get)).Books)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreateFormFile("books", "Shared.epub")
+	_, _ = part.Write(testbooks.EPUB(testbooks.Spec{Title: "Shared", Author: "Ada Writer", Language: "en",
+		UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000201", Chapters: testbooks.Prose(201, 2, nil)}))
+	_ = mw.Close()
+	for _, hdr := range []map[string]string{nil, get} {
+		w := at(s, "POST", "/share", body.Bytes(), with(hdr, "Content-Type", mw.FormDataContentType()))
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/?share=failed" {
+			t.Errorf("POST /share (signed in: %v): %d %q", hdr != nil, w.Code, w.Header().Get("Location"))
+		}
+	}
+	if after := len(stateOf(t, wrap(s, get)).Books); after != before {
+		t.Errorf("a book posted to /share was added: %d books, then %d", before, after)
+	}
+
+	// The app on the user's own computer cannot be installed.
+	local := newServer(t)
+	for _, target := range []string{"/manifest.webmanifest", "/sw.js"} {
+		if w := call(local, "GET", target, nil, signedIn); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s on the local app: %d", target, w.Code)
+		}
+	}
+	if w := call(local, "POST", "/share", body.Bytes(), with(posting, "Content-Type", mw.FormDataContentType())); w.Code != http.StatusNotFound {
+		t.Errorf("POST /share on the local app: %d", w.Code)
+	}
+	if page := call(local, "GET", "/", nil, signedIn).Body.String(); strings.Contains(page, "manifest") || !strings.Contains(page, "/static/app.js") {
+		t.Error("the local app's page names a manifest")
 	}
 }

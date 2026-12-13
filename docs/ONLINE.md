@@ -2,9 +2,9 @@
 
 ebook_sync can run on a server instead of your computer: a NAS at home, or a small container at
 a host. It is the same app and the same code. You add books from any browser, your phone
-included, and the Kobo syncs over Wi-Fi from anywhere, with your computer off. Pairing moves into
-the browser: Chrome or Edge on a computer writes the one line on the Kobo that the Windows app
-writes.
+included (on Android, from the Share menu of other apps too), and the Kobo syncs over Wi-Fi from
+anywhere, with your computer off. Pairing moves into the browser: Chrome or Edge on a computer
+writes the one line on the Kobo that the Windows app writes.
 
 Like the rest of ebook_sync, this is **not yet tested on a real Kobo**. Read
 [Is it safe for my Kobo?](../README.md#is-it-safe-for-my-kobo) first: online, pairing changes the
@@ -15,7 +15,7 @@ same way.
 |---|---|---|
 | The library lives | on your computer | on the server's disk |
 | The Kobo syncs | when your computer is on, on the same Wi-Fi | wherever the Kobo has internet |
-| You add books | in the app on that computer, or in its Kobo folder | in the app, from any browser |
+| You add books | in the app on that computer, or in its Kobo folder | in the app, from any browser; on Android, with *Share* in other apps |
 | Pairing | the app finds the Kobo over USB | Chrome or Edge writes the setting, or you type it in |
 | Signing in | a secret link the program opens | a password |
 | Cost | free | free on a NAS you have; about $4–5 a month at a host |
@@ -239,6 +239,37 @@ click **Unpair**: the page puts back the line from the oldest copy. By hand, set
 `api_endpoint=https://storeapi.kobo.com`. Unpair before you delete the server: until then, the
 Kobo's Sync fails.
 
+## On your phone
+
+Open the server's address in your phone's browser and sign in: the app works there as on a
+computer, and **Add books** picks files on the phone. Pairing needs a computer (above).
+
+On an Android phone, install the app, and you can send a book to the Kobo from any app that
+shares files:
+
+1. In Chrome, open the server's address and sign in.
+2. In Chrome's ⋮ menu, tap **Install app** (on some phones, **Add to Home screen**, then
+   **Install**). ebook_sync appears with your other apps.
+3. In an app that has the book, such as Files or Chrome's Downloads, tap **Share**, then
+   **ebook_sync**. The app opens and adds the book, which reaches the Kobo at its next Sync. For
+   a book attached to an email, download the attachment first, and share it from there.
+
+Sharing takes EPUB, KEPUB and MOBI files (with AZW, AZW3 and PRC). Add TXT files with **Add
+books**: Android shares links and text as plain text, so an app that took text files would be
+offered for every link.
+
+- **ebook_sync is not in the Share menu:** check that it is with your other apps, not only a
+  shortcut on the Home screen, and give the phone a minute after installing. If an app shares the
+  book as a kind of file ebook_sync does not take, save the book, and share it from Files.
+- **The app asks for the password:** sign in, and the shared book is added then. It waited in
+  the phone's browser.
+- **The app says the book did not reach ebook_sync:** the part of the app that receives shares
+  was not running, as after clearing the browser's data. Opening the app starts it again: share
+  the book again.
+- **On an iPhone or iPad,** Safari can add the app to the Home Screen (*Share*, then *Add to Home
+  Screen*), but iOS does not let web apps receive shares: use **Add books**, which picks files
+  from the Files app.
+
 ## Check that a Kobo can reach the server
 
 Soon after it starts, and every 6 hours, the server asks for a test page at its own public
@@ -267,6 +298,9 @@ yet tested on a device.
   `Origin` (against CSRF), and the app answers only at its public address.
 - **The Kobo's sync link** (its `api_endpoint`) carries a 256-bit token that works as a key to
   your library. Pair again to replace it; the old one stops working.
+- **Shared books** are kept in the phone's browser by the app's service worker, and added by the
+  app's own signed-in requests, with the same checks as **Add books**. The server's `/share`
+  address, where Android sends them, adds nothing itself.
 - **Store traffic** passes through your server to the Kobo store, as with the Windows app. The
   server does not store or log the Kobo's store credentials.
 - **On a NAS,** the folder with docker-compose.yml holds the password, and its `tailscale`

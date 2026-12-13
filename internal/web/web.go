@@ -5,6 +5,7 @@
 package web
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -170,6 +171,10 @@ const signInPage = `<!DOCTYPE html>
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	b, _ := static.ReadFile("static/index.html")
+	if s.Online != nil {
+		// Only the online app can be installed: the local one has no manifest.
+		b = bytes.Replace(b, []byte("</head>"), []byte(appHead+"</head>"), 1)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(b)

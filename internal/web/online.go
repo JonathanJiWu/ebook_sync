@@ -18,6 +18,7 @@ import (
 
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 )
 
 // Online configures the app of an online hub (ebsync host): it is served
@@ -175,6 +176,13 @@ func (s *Server) serveOnline(w http.ResponseWriter, r *http.Request) {
 		// The app's own files: the sign-in page uses its style sheet.
 		s.mux.ServeHTTP(w, r)
 		return
+	case appFiles[r.URL.Path] != "" && get:
+		// The browser asks for the manifest without the session cookie.
+		serveAppFile(w, r)
+		return
+	case r.URL.Path == "/share" && r.Method == http.MethodPost:
+		s.shareFallback(w, r)
+		return
 	}
 	if !s.signedIn(r) {
 		if r.URL.Path == "/" && get {
@@ -195,6 +203,47 @@ func (s *Server) serveOnline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// appFiles make the online app installable on a phone, with Share, then
+// ebook_sync, in other apps: its manifest, and its service worker (sw.js),
+// which takes what is shared. They are served at the root, as a service
+// worker sees only the requests under the folder it is served from.
+var appFiles = map[string]string{
+	"/manifest.webmanifest": "application/manifest+json",
+	"/sw.js":                "text/javascript; charset=utf-8",
+}
+
+func serveAppFile(w http.ResponseWriter, r *http.Request) {
+	b, err := static.ReadFile("static" + r.URL.Path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", appFiles[r.URL.Path])
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(b)
+}
+
+// appHead goes in the app's page online: the manifest, an icon for iPhones'
+// home screens, and the colour of a phone's status bar.
+const appHead = `<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-maskable-192.png">
+<meta name="theme-color" content="#f5f4f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141413" media="(prefers-color-scheme: dark)">
+`
+
+// shareFallback answers a book shared with the installed app that the
+// service worker did not take, as when the browser's data for the site was
+// cleared: the app then asks to share it again. The book is not added here.
+// Books are added only by the app's own requests, which show that they come
+// from its page. What was sent is read, when signed in, only so that the
+// browser gets this answer rather than a connection closed in mid-upload.
+func (s *Server) shareFallback(w http.ResponseWriter, r *http.Request) {
+	if s.signedIn(r) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, pipeline.MaxSourceBytes))
+	}
+	http.Redirect(w, r, "/?share=failed", http.StatusSeeOther)
 }
 
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {

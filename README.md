@@ -31,9 +31,10 @@ Kobo reaches your computer. `README-Windows.txt` in the zip has the rest.
 
 `ebsync host` runs the app and the Kobo's sync endpoint on one port, at an https address, behind
 a password: you add books from any browser, and the Kobo syncs wherever it has internet. You pair
-the Kobo from Chrome or Edge. [Run ebook_sync online](docs/ONLINE.md) has the steps for a
-home NAS (with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): nothing to open on your
-router), a server with a domain name, Fly.io and Railway. The container image is
+the Kobo from Chrome or Edge. On an Android phone, install the app from Chrome, and share books
+to it from other apps: *Share*, then *ebook_sync*. [Run ebook_sync online](docs/ONLINE.md) has
+the steps for a home NAS (with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): nothing
+to open on your router), a server with a domain name, Fly.io and Railway. The container image is
 `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, from version 1.1.0.
 
 ### From source, on any system
@@ -309,10 +310,10 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 | `internal/epub`, `txt`, `mobi` | EPUB reading, sanitizing, KEPUB conversion and diffs; TXT and MOBI conversion |
 | `internal/cover`, `imaging` | Cover normalization and generation, resizing |
 | `internal/store`, `jcs`, `model` | SQLite and blob storage; canonical JSON; the record types of the [schemas](docs/schemas/) |
-| `internal/pairing`, `watch`, `web` | Pairing (over USB, or planned for the browser); the folder watcher; the app, local or online behind a password |
+| `internal/pairing`, `watch`, `web` | Pairing (over USB, or planned for the browser); the folder watcher; the app, local or online behind a password (installable on a phone, with a share target) |
 | `internal/desktop` | Opening the app in the browser and folders in the file manager |
 | `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store (and the `kobosim` command), generated books (`mkfixtures`), schema validation |
-| `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build and its Windows smoke test |
+| `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build and its Windows smoke test, and the app's icons (`app-icons.js`) |
 | `Dockerfile`, `deploy/`, `fly.toml` | The container image for running online, and how to run it: on a NAS with Tailscale Funnel, with Caddy, on Fly.io |
 
 ## Verification
@@ -350,8 +351,10 @@ a book, delete and restore, a book removed on the Kobo, settings, light, dark an
 hub that stops and comes back, a second start, and unpairing, after which the Kobo's settings file
 must be byte for byte what it was. `e2e/online.test.js` does the same for `ebsync host`: the
 password, pairing from the browser (with the browser's private file system standing in for the
-Kobo's drive), a Sync through the public address, adding a book, the check of the address,
-unpairing, and a phone-sized window. They need Node 22:
+Kobo's drive), a Sync through the public address, adding a book, installing the app (Chrome's own
+check) and sharing books to it (posted as Android posts them, including while signed out and with
+no service worker), the check of the address, unpairing, and a phone-sized window. They need
+Node 22:
 
 ```sh
 cd e2e && npm install && npx playwright install chromium && npm test
@@ -431,6 +434,9 @@ github.com and change its tag to `vVERSION`.
   collection is not implemented.
 - Online, pairing from the browser needs Chrome or Edge (other browsers show the line to type
   in), and a library cannot yet be moved into a volume on Fly.io or Railway.
+- Sharing books to the installed app works on Android, not on an iPhone or iPad (iOS does not
+  let web apps receive shares), and is not yet tested on a real phone: the tests post the books
+  as Android's Share menu does.
 - Not implemented yet: endpoint-reset alerts (AT-27), firewall checks (AT-17), keeping a Kobo
   syncing when this computer's address changes (the app only warns; AT-26), trusted-network
   detection, merging and splitting books, watching `~/Downloads`, and the
@@ -441,7 +447,7 @@ github.com and change its tag to `vVERSION`.
 
 | Document | What it covers |
 |---|---|
-| [`docs/ONLINE.md`](docs/ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, the address check, security, moving from the Windows app |
+| [`docs/ONLINE.md`](docs/ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, using it on a phone, the address check, security, moving from the Windows app |
 | [`docs/PRODUCT_PLAN.md`](docs/PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
 | [`docs/releases/`](docs/releases/) | Release notes, one file per version tag, which CI publishes with the release |
 | [`docs/schemas/`](docs/schemas/) | JSON Schemas (2020-12) for the library manifest and the book revision record; `check_schemas.py` validates the examples (needs `pip install "jsonschema>=4.18"`) |

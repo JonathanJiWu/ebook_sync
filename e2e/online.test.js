@@ -103,6 +103,30 @@ function koboFiles() {
   });
 }
 
+// share does what Android does when a book is shared with the installed
+// app: it posts the file to the share target's address, /share, as a form.
+async function share(p, file) {
+  const b64 = fs.readFileSync(path.join(dirs.books, file)).toString("base64");
+  await p.evaluate(([name, b64]) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], name, { type: "application/epub+zip" }));
+    const input = Object.assign(document.createElement("input"), { type: "file", name: "books" });
+    input.files = dt.files;
+    const form = Object.assign(document.createElement("form"), { method: "post", action: "/share", enctype: "multipart/form-data" });
+    form.append(input);
+    document.body.append(form);
+    form.submit();
+  }, [file, b64]);
+}
+
+// signIn signs in on a page that shows the sign-in page.
+async function signIn(p) {
+  await p.locator("#password").waitFor();
+  await p.fill("#password", PASSWORD);
+  await p.click("button[type=submit]");
+  await p.locator("#library").waitFor();
+}
+
 // chooseKobo picks the Kobo in the folder picker, and waits for what the
 // app reads on it.
 async function chooseKobo(status) {
@@ -234,6 +258,72 @@ describe("ebook_sync online", () => {
     assert.match(await kobo("sync"), /downloaded 1/);
     await page.locator("#books .card", { hasText: "Winter Orchard" }).locator("text=On Kobo").waitFor({ timeout: 10000 });
     await shot("03-synced", page, { fullPage: true });
+  });
+
+  it("can be installed as an app that takes shared books", async () => {
+    // Chrome's own check needs a full Chrome with a profile: the headless
+    // shell, and private windows, never offer to install.
+    const ctx = await chromium.launchPersistentContext(path.join(tmp, "profile"), { channel: "chromium" });
+    try {
+      const p = ctx.pages()[0] || (await ctx.newPage());
+      await p.goto(`${origin}/`);
+      await signIn(p);
+      await p.evaluate(() => navigator.serviceWorker.ready);
+      const cdp = await ctx.newCDPSession(p);
+      const manifest = await cdp.send("Page.getAppManifest");
+      assert.deepEqual(manifest.errors, [], "the manifest has no errors");
+      assert.equal(manifest.url, `${origin}/manifest.webmanifest`);
+      assert.equal(JSON.parse(manifest.data).share_target.action, "/share");
+      const { installabilityErrors } = await cdp.send("Page.getInstallabilityErrors");
+      assert.deepEqual(installabilityErrors, [], "Chrome can install the app");
+      // The app on a phone: Settings says how to install it.
+      await p.click("#open-settings");
+      assert.match(await p.textContent("#phone-app"), /Install app/);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it("adds books shared from other apps, and they reach the Kobo", async () => {
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await share(page, "Salt and Iron.epub");
+    await page.locator("#books .card", { hasText: "Salt and Iron" }).waitFor({ timeout: 15000 });
+    assert.equal(page.url(), `${origin}/`, "the app's address is clean again");
+    assert.equal(await page.evaluate(async () => (await (await caches.open("ebsync-share")).keys()).length), 0, "the shared file left the cache");
+    assert.match(await kobo("sync"), /downloaded 1/);
+    await page.locator("#books .card", { hasText: "Salt and Iron" }).locator("text=On Kobo").waitFor({ timeout: 10000 });
+  });
+
+  it("asks to share again when the service worker did not take the book", async () => {
+    const ctx = await browser.newContext({ serviceWorkers: "block" });
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(`${origin}/`);
+    await signIn(p);
+    await share(p, "The Lighthouse Keeper.epub");
+    await p.locator(".toast", { hasText: "did not reach ebook_sync. Share it again." }).waitFor({ timeout: 15000 });
+    assert.equal(p.url(), `${origin}/`);
+    const s = await (await p.request.get(`${origin}/api/state`)).json();
+    assert.equal(s.books.some((b) => b.title === "The Lighthouse Keeper"), false, "the server did not add what reached it");
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+
+  it("adds a book shared while signed out once signed in", async () => {
+    const ctx = await browser.newContext();
+    const p = await ctx.newPage();
+    const errors = [];
+    p.on("pageerror", (e) => errors.push(e.message));
+    await p.goto(`${origin}/`);
+    await signIn(p);
+    await p.evaluate(() => navigator.serviceWorker.ready);
+    await ctx.clearCookies();
+    await share(p, "A Field Guide to Small Rivers.epub");
+    await signIn(p);
+    await p.locator("#books .card", { hasText: "A Field Guide to Small Rivers" }).waitFor({ timeout: 15000 });
+    assert.deepEqual(errors, []);
+    await ctx.close();
   });
 
   it("checks that a Kobo can sync through the public address", async () => {

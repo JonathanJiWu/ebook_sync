@@ -207,6 +207,7 @@ async function refresh() {
   state = s;
   document.documentElement.dataset.platform = s.platform;
   render();
+  if (s.online) startPhoneApp();
 }
 
 let pending = null;
@@ -1497,6 +1498,57 @@ function setupDragAndDrop() {
   });
 }
 
+// ---- the app on a phone (online) ----
+
+// Online, the app can be installed on a phone, and books shared to it from
+// other apps: Share, then ebook_sync. The service worker (sw.js) keeps the
+// shared files in the browser's cache storage and opens the app, which adds
+// them here as it adds any book. They wait there until the app runs signed
+// in, so a book shared while signed out is added after signing in.
+const SHARE_CACHE = "ebsync-share";
+let phoneAppStarted = false;
+
+function startPhoneApp() {
+  if (phoneAppStarted) return;
+  phoneAppStarted = true;
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  const shared = new URLSearchParams(location.search).get("share");
+  if (shared !== null) {
+    history.replaceState(null, "", "/");
+    if (shared === "failed") toast("The book you shared did not reach ebook_sync. Share it again.", "error");
+    if (shared === "none") toast("Nothing to add: share an EPUB, KEPUB or MOBI file.");
+  }
+  takeShared().catch(() => {});
+}
+
+// takeShared adds the books that wait in the cache. Each is taken out of it
+// before it is added, so that two windows of the app cannot both add it.
+async function takeShared() {
+  if (!("caches" in window)) return;
+  const cache = await caches.open(SHARE_CACHE);
+  const files = [];
+  for (const req of await cache.keys()) {
+    const res = await cache.match(req);
+    if (!res) continue;
+    const blob = await res.blob();
+    if (!(await cache.delete(req))) continue;
+    let name = "";
+    try {
+      name = decodeURIComponent(res.headers.get("X-Filename") || "");
+    } catch { /* a name the worker did not write */ }
+    files.push(new File([blob], name || "book", { type: blob.type }));
+  }
+  upload(files);
+}
+
+function phoneAppText() {
+  const share = "To add a book from another app, tap Share, then ebook_sync.";
+  if (!matchMedia("(display-mode: standalone)").matches) {
+    return `On an Android phone, install this app from Chrome’s ⋮ menu: Install app, or Add to Home screen, then Install. ${share}`;
+  }
+  return /Android/i.test(navigator.userAgent) ? `Installed. ${share}` : "Installed.";
+}
+
 // ---- settings ----
 
 function openSettings() {
@@ -1524,6 +1576,7 @@ function onlineInfo() {
     el("dt", {}, "Kobo check"), el("dd", {},
       !c ? "not yet run" : c.ok ? `passed ${ago(c.at)}` : [`failed ${ago(c.at)}: `, c.problem], " ",
       button("Check again", checkAddress, "link")),
+    el("dt", {}, "On a phone"), el("dd", { id: "phone-app" }, phoneAppText()),
     el("dt", {}, "Data folder"), el("dd", {}, el("code", {}, state.data_dir), " on the server"),
     el("dt", {}, "Signed in"), el("dd", {}, button("Sign out", signOut, "link"))];
 }
