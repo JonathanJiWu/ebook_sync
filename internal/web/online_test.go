@@ -222,6 +222,22 @@ func TestOnlineSignInLimit(t *testing.T) {
 	if n := len(s.Online.fails.times); n != 0 {
 		t.Errorf("%d wrong passwords remembered after signing in", n)
 	}
+
+	// The wait is rounded up, whatever the clock's resolution: on Windows,
+	// two readings in a row can be equal.
+	for d, want := range map[time.Duration]string{
+		FailureWindow:                  "Try again in 15 minutes.",
+		FailureWindow - time.Second:    "Try again in 15 minutes.",
+		14*time.Minute + time.Second:   "Try again in 15 minutes.",
+		14 * time.Minute:               "Try again in 14 minutes.",
+		time.Minute + time.Millisecond: "Try again in 2 minutes.",
+		time.Minute:                    "Try again in a minute.",
+		time.Millisecond:               "Try again in a minute.",
+	} {
+		if got := tryAgainIn(d); got != want {
+			t.Errorf("tryAgainIn(%v) = %q, want %q", d, got, want)
+		}
+	}
 }
 
 func TestOnlineKoboRoutes(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -256,7 +257,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	if d := o.fails.wait(now); d > 0 {
-		s.signInPage(w, http.StatusTooManyRequests, fmt.Sprintf("Too many wrong passwords. Try again in %d minutes.", int(d.Minutes())+1))
+		s.signInPage(w, http.StatusTooManyRequests, "Too many wrong passwords. "+tryAgainIn(d))
 		return
 	}
 	if err := r.ParseForm(); err != nil || len(r.PostForm.Get("password")) > 1024 {
@@ -273,6 +274,14 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	exp := now.Add(SessionDays * 24 * time.Hour)
 	s.setSession(w, exp, s.sessionValue(exp))
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// tryAgainIn says how long to wait, in minutes rounded up.
+func tryAgainIn(d time.Duration) string {
+	if m := int(math.Ceil(d.Minutes())); m > 1 {
+		return fmt.Sprintf("Try again in %d minutes.", m)
+	}
+	return "Try again in a minute."
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
