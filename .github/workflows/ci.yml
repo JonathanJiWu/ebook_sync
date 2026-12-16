@@ -259,9 +259,9 @@ jobs:
             fi
           done
           # A NAS downloads the image without signing in, which works only
-          # once the package is public. GitHub makes a new package private,
-          # and only its page on github.com can change that; once public, it
-          # stays public.
+          # while the package is public. GitHub's documentation says new
+          # packages are private (this one came out public), and only the
+          # package's page on github.com can change that.
           token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -r .token)" || token=
           code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
             -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$repo/manifests/$VERSION")"

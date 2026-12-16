@@ -245,13 +245,16 @@ then publishes the GitHub release with the zip and the notes, which tags the tes
 anything fails, nothing is released, and the next push to main tries again. The CI of a branch
 or pull request that brings new notes says which version merging it releases. Pushing the tag
 `vVERSION` yourself, or publishing a release by hand on github.com for a new tag `vVERSION`,
-works too: CI adds the zip to it once the tests pass. GitHub makes a new package private, and
-only its page on github.com can make it public: after the first image is pushed, open *Packages*
-on the owner's profile, then the package, *Package settings*, *Change visibility*, *Public*. CI
-warns while the image cannot be downloaded without signing in; once public, it stays public.
-Release tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag whose VERSION
-the script refuses, such as `v1.0`, with an error that says how to fix it: edit the release on
-github.com and change its tag to `vVERSION`.
+works too: CI adds the zip to it once the tests pass.
+
+A NAS downloads the image without signing in, so CI checks that it can, and warns if not. The
+first image, of 1.1.0, came out public. GitHub's documentation says new packages are private,
+and only the package's page on github.com can change that: *Packages* on the owner's profile,
+then the package, *Package settings*, *Change visibility*, *Public*.
+
+Release tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag
+whose VERSION the script refuses, such as `v1.0`, with an error that says how to fix it: edit
+the release on github.com and change its tag to `vVERSION`.
 
 | Plan acceptance test | Covered by | How far |
 |---|---|---|
