@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main may be publishing a release, so the next one waits for it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   go:
@@ -108,20 +109,29 @@ jobs:
           docker logs ebsync 2>&1 | tail -n 1 | grep "ebook_sync stopped." >/dev/null
 
   windows-zip:
-    # The Windows release zip, built by scripts/release-windows.sh. A release
-    # tag (v1.2.3) builds that version. Any other tag fails here, before the
-    # build, with an error that says how to fix it; publish would otherwise
-    # skip it, leaving the release without a zip. Branches and pull requests
-    # build 0.0.0-dev.<commit>. The notice gives the zip's SHA-256.
+    # The Windows release zip, built by scripts/release-windows.sh, and which
+    # version this run releases, if any:
+    # - A release tag (v1.2.3) builds and releases that version. Any other
+    #   tag fails here, before the build, with an error that says how to fix
+    #   it; publish would otherwise skip it, leaving the release without a
+    #   zip.
+    # - On main, the newest version with release notes in docs/releases/ and
+    #   no tag yet (scripts/release-version.sh) is built and released. The
+    #   jobs below publish it once every test has passed, and tag the commit.
+    # - Anything else builds 0.0.0-dev.<commit>, and a branch or pull request
+    #   that brings new release notes says what merging it into main releases.
+    # The notice gives the zip's SHA-256.
     name: Windows release zip
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v5
       - name: Version
         id: version
         run: |
+          release=false
           case "$GITHUB_REF" in
             refs/tags/*)
               # A release tag is v and a VERSION that the release script
@@ -130,10 +140,28 @@ jobs:
                 echo "::error title=Release tag::The tag $GITHUB_REF_NAME is not a release tag, so CI builds no release zip for it. To fix it, edit the release on github.com and change its tag to the v form: release tags look like v1.2.3, or v1.2.3-rc.1 for a pre-release. CI then adds the zip."
                 exit 1
               fi
-              version="${GITHUB_REF_NAME#v}" ;;
-            *) version="0.0.0-dev.${GITHUB_SHA::7}" ;;
+              version="${GITHUB_REF_NAME#v}"
+              release=true ;;
+            refs/heads/main)
+              version="$(scripts/release-version.sh)"
+              if [ -n "$version" ]; then
+                # Go writes the module version into the program from the tag
+                # on the commit, so the zip is the one a tag would build. The
+                # tag itself is pushed by publish, once every job has passed.
+                git tag "v$version"
+                release=true
+                echo "::notice title=Release::This commit is released as ebook_sync $version once every test passes."
+              else
+                version="0.0.0-dev.${GITHUB_SHA::7}"
+              fi ;;
+            *)
+              version="0.0.0-dev.${GITHUB_SHA::7}"
+              if next="$(scripts/release-version.sh)" && [ -n "$next" ]; then
+                echo "::notice title=Release::Merging this into main releases ebook_sync $next."
+              fi ;;
           esac
           echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "release=$release" >>"$GITHUB_OUTPUT"
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -178,13 +206,14 @@ jobs:
         run: ./scripts/smoke-windows.ps1 -Zip "dist/ebook_sync-$env:VERSION-windows-x64.zip" -Version $env:VERSION
 
   image:
-    # On a version tag, once every job above has passed: the container image
-    # for x86-64, 64-bit ARM and 32-bit ARM (a NAS, a Raspberry Pi), pushed
-    # to GitHub's container registry as ghcr.io/<owner>/ebook_sync:<version>,
-    # and as :latest unless it is a pre-release. The Dockerfile compiles the
-    # program for each on the runner, without emulation.
+    # When this run releases a version, once every job above has passed: the
+    # container image for x86-64, 64-bit ARM and 32-bit ARM (a NAS, a
+    # Raspberry Pi), pushed to GitHub's container registry as
+    # ghcr.io/<owner>/ebook_sync:<version>, and as :latest unless it is a
+    # pre-release. The Dockerfile compiles the program for each on the
+    # runner, without emulation.
     name: Publish the container image
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.windows-zip.outputs.release == 'true'
     needs: [go, app, container, windows-zip, windows-smoke]
     runs-on: ubuntu-latest
     permissions:
@@ -215,15 +244,43 @@ jobs:
             --annotation "index:org.opencontainers.image.description=$description" \
             --provenance=false --push .
           echo "::notice title=Container image::$image:$VERSION"
+      - name: Check the image
+        env:
+          VERSION: ${{ needs.windows-zip.outputs.version }}
+        run: |
+          repo="${GITHUB_REPOSITORY,,}"
+          # 64-bit ARM may be listed as arm64/v8, its only variant.
+          platforms=" $(docker buildx imagetools inspect "ghcr.io/$repo:$VERSION" | sed -n 's/^ *Platform: *//p' | sed 's|^linux/arm64/v8$|linux/arm64|' | tr '\n' ' ')"
+          echo "Platforms:$platforms"
+          for p in linux/amd64 linux/arm64 linux/arm/v7; do
+            if [[ "$platforms" != *" $p "* ]]; then
+              echo "::error title=Container image::ghcr.io/$repo:$VERSION has no image for $p."
+              exit 1
+            fi
+          done
+          # A NAS downloads the image without signing in, which works only
+          # once the package is public. GitHub makes a new package private,
+          # and only its page on github.com can change that; once public, it
+          # stays public.
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -r .token)" || token=
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json' "https://ghcr.io/v2/$repo/manifests/$VERSION")"
+          if [ "$code" = 200 ]; then
+            echo "The image can be downloaded without signing in."
+          else
+            echo "::warning title=The container image is private::A NAS cannot download ghcr.io/$repo until the package is public. On github.com, open Packages on $GITHUB_REPOSITORY_OWNER's profile, then ebook_sync, Package settings, Change visibility, Public. This is needed once: later versions stay public."
+          fi
 
   publish:
-    # On a version tag, once every job above has passed: a GitHub release
-    # with the zip the smoke test ran and the notes in docs/releases/<tag>.md.
-    # 0.x versions and versions like 1.0.0-rc.1 are marked as pre-releases.
-    # A release published by hand on github.com (which makes the tag) gets
-    # the zip, and the notes if it has none.
+    # When this run releases a version, once every job above has passed: a
+    # GitHub release with the zip the smoke test ran and the notes in
+    # docs/releases/v<version>.md. On main, the release also makes the tag,
+    # on the commit that was tested. 0.x versions and versions like
+    # 1.0.0-rc.1 are marked as pre-releases. A release published by hand on
+    # github.com (which makes the tag) gets the zip, and the notes if it has
+    # none.
     name: Publish the release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.windows-zip.outputs.release == 'true'
     needs: [go, app, container, windows-zip, windows-smoke, image]
     runs-on: ubuntu-latest
     permissions:
@@ -240,14 +297,24 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.windows-zip.outputs.version }}
         run: |
-          tag="$GITHUB_REF_NAME"
+          tag="v$VERSION"
           files=(dist/*.zip dist/SHA256SUMS.txt)
           notes="docs/releases/$tag.md"
           if body="$(gh release view "$tag" --json body --jq .body)"; then
             gh release upload "$tag" "${files[@]}" --clobber
             if [ -z "${body//[[:space:]]/}" ]; then gh release edit "$tag" --notes-file "$notes"; fi
           else
-            flags=(--verify-tag --title "ebook_sync $VERSION" --notes-file "$notes")
+            flags=(--title "ebook_sync $VERSION" --notes-file "$notes")
+            # On main, the release makes the tag, on the commit tested here.
+            if [ "$GITHUB_REF_TYPE" = tag ]; then flags+=(--verify-tag); else flags+=(--target "$GITHUB_SHA"); fi
             case "$VERSION" in 0.* | *-*) flags+=(--prerelease) ;; esac
             gh release create "$tag" "${files[@]}" "${flags[@]}"
           fi
+          assets=" $(gh release view "$tag" --json assets --jq '.assets[].name' | tr '\n' ' ')"
+          for f in "${files[@]}"; do
+            if [[ "$assets" != *" ${f#dist/} "* ]]; then
+              echo "::error title=Release::The release $tag lacks ${f#dist/}."
+              exit 1
+            fi
+          done
+          echo "::notice title=Released::$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag"

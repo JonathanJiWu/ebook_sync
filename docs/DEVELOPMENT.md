@@ -169,7 +169,7 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 | `internal/pairing`, `watch`, `web` | Pairing (over USB, or planned for the browser); the folder watcher; the app, local or online behind a password (installable on a phone, with a share target) |
 | `internal/desktop` | Opening the app in the browser and folders in the file manager |
 | `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store (and the `kobosim` command), generated books (`mkfixtures`), schema validation |
-| `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build and its Windows smoke test, the app's icons (`app-icons.js`) and the README's screenshots (`readme-shots.js`, into `docs/images/`) |
+| `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build, the version main is to be released as (`release-version.sh`) and the release's Windows smoke test, the app's icons (`app-icons.js`) and the README's screenshots (`readme-shots.js`, into `docs/images/`) |
 | `Dockerfile`, `deploy/`, `fly.toml` | The container image for running online, and how to run it: on a NAS with Tailscale Funnel, with Caddy, on Fly.io |
 
 ## Verification
@@ -234,15 +234,22 @@ for a pre-release. It needs MinGW's `windres`, and the build is reproducible: th
 version into the program from git: `v1.2.3` on a commit tagged `v1.2.3`, and otherwise a
 pseudo-version made from the commit's time and hash. So a zip built before its tag was pushed,
 or in a clone without tags, differs from the released one. To check a release, build it after
-`git checkout vVERSION`. To publish a release, write its notes in
-`docs/releases/vVERSION.md` and push the tag `vVERSION`: CI runs every test, builds the zip, runs
-it on Windows, pushes the container image for x86-64, arm64 and arm/v7 to
-`ghcr.io/<owner>/ebook_sync` (tagged `VERSION`, and `latest` unless it is a pre-release), and then
-publishes the GitHub release with the zip. A release published by hand on github.com for a new
-tag `vVERSION` works too: CI adds the zip to it once the tests pass. After the first image is
-pushed, check on the package's page (under *Packages* on the owner's profile) that its
-visibility is public, so that a NAS can pull it without signing in. Release
-tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag whose VERSION
+`git checkout vVERSION`.
+
+To publish a release, write its notes in `docs/releases/vVERSION.md` and merge them into main.
+That is all. On main, CI takes the newest version that has notes and no tag yet
+(`scripts/release-version.sh`), runs every test, builds the zip as the tag `vVERSION` would,
+runs it on Windows, pushes the container image for x86-64, arm64 and arm/v7 to
+`ghcr.io/<owner>/ebook_sync` (tagged `VERSION`, and `latest` unless it is a pre-release), and
+then publishes the GitHub release with the zip and the notes, which tags the tested commit. If
+anything fails, nothing is released, and the next push to main tries again. The CI of a branch
+or pull request that brings new notes says which version merging it releases. Pushing the tag
+`vVERSION` yourself, or publishing a release by hand on github.com for a new tag `vVERSION`,
+works too: CI adds the zip to it once the tests pass. GitHub makes a new package private, and
+only its page on github.com can make it public: after the first image is pushed, open *Packages*
+on the owner's profile, then the package, *Package settings*, *Change visibility*, *Public*. CI
+warns while the image cannot be downloaded without signing in; once public, it stays public.
+Release tags must start with `v`. CI fails on any other tag, such as `1.0`, and on a `v` tag whose VERSION
 the script refuses, such as `v1.0`, with an error that says how to fix it: edit the release on
 github.com and change its tag to `vVERSION`.
 
