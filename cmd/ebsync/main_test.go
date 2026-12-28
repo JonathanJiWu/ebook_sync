@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,40 @@ func ebsync(t *testing.T, env []string, args ...string) (string, int) {
 		t.Fatalf("ebsync %v: %v", args, err)
 	}
 	return string(out), 0
+}
+
+// program is "ebsync serve", running.
+type program struct {
+	cmd    *exec.Cmd
+	output bytes.Buffer // to be read once it has ended
+	ended  chan struct{}
+}
+
+// startServe starts "ebsync serve" and waits until a Kobo can reach it.
+func startServe(t *testing.T, data string, cfg hub.Config) *program {
+	t.Helper()
+	p := &program{cmd: command(nil, "--data", data, "serve"), ended: make(chan struct{})}
+	p.cmd.Stdout, p.cmd.Stderr = &p.output, &p.output
+	if err := p.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = p.cmd.Wait(); close(p.ended) }()
+	t.Cleanup(func() { p.kill() })
+	for !hubAnswers(cfg.GatewayPort) {
+		select {
+		case <-p.ended:
+			t.Fatalf("ebsync ended by itself:\n%s", p.output.String())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return p
+}
+
+// kill stops the program at once, and returns what it has said.
+func (p *program) kill() string {
+	_ = p.cmd.Process.Kill()
+	<-p.ended
+	return p.output.String()
 }
 
 // freePort returns a port that nothing listens on, a different one each

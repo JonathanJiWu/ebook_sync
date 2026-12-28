@@ -317,7 +317,7 @@ the release on github.com and change its tag to `vVERSION`.
 | AT-17 Firewall | none | Not implemented |
 | AT-18 Malformed corpus | `epub.TestRejections`, `epub.TestXXEIgnored`, `epub.TestSanitize`, fuzz targets | Partial: no 200-file corpus yet |
 | AT-19 Battery | none | Needs hardware |
-| AT-20 Crash safety | none | By design (SQLite transactions, atomic blob writes), not tested |
+| AT-20 Crash safety | `main.TestKilled` | The real program is killed while it adds books and while a simulated Kobo syncs; a power cut is not tested |
 | AT-24 Rollback | `library.TestEditRollbackTrash`, `web.TestUploadAndActions` | Simulated |
 | AT-25 Device reset | `gateway.TestDeviceReset` | Simulated |
 | AT-26 IP drift | `web.TestPairingEndpoints` | Partial: the app warns when this computer's address changes and offers pairing again over USB |
