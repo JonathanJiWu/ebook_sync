@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           node --version
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           if [ "$RUNNER_OS" != Linux ]; then npx playwright install chromium; exit; fi
           # --with-deps runs apt-get update, which now and then fails on a
           # package list the runner image adds (Microsoft's answered 403 once).

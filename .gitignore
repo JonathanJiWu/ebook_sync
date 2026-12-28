@@ -2,5 +2,5 @@
 /dist/
 # Windows resources the release script makes for the build
 /cmd/ebsync/*.syso
-# Browser test dependencies (cd e2e && npm install)
+# Browser test dependencies (cd e2e && npm ci)
 /e2e/node_modules/

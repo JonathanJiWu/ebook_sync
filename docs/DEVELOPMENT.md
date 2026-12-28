@@ -272,7 +272,7 @@ no service worker), the check of the address, unpairing, and a phone-sized windo
 Node 22:
 
 ```sh
-cd e2e && npm install && npx playwright install chromium && npm test
+cd e2e && npm ci && npx playwright install chromium && npm test
 ```
 
 `scripts/readme-shots.js` takes the README's screenshots the same way, with the sample books the
