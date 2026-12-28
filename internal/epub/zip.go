@@ -145,8 +145,7 @@ func readZip(data []byte, lim Limits, want func(name string) bool) (*Files, erro
 		if f.Method != zip.Store && f.Method != zip.Deflate {
 			return nil, model.Rejectf("ZIP-007", model.RejectDamaged, "This book uses an unsupported ZIP compression method for %s.", name)
 		}
-		total += f.UncompressedSize64
-		if total > uint64(lim.MaxTotalUncompressed) {
+		if total += f.UncompressedSize64; max(total, f.UncompressedSize64) > uint64(lim.MaxTotalUncompressed) { // the sum can wrap around
 			return nil, model.Rejectf("ZIP-003", model.RejectUnsafe, "This book expands to more than %d MB; the limit protects your laptop and Kobo.", lim.MaxTotalUncompressed>>20)
 		}
 		if int64(f.UncompressedSize64) > lim.RatioMinSize {

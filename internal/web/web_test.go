@@ -282,6 +282,25 @@ type zeros struct{}
 
 func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
 
+// TestLargeCover: a picture that is too large is not taken for a damaged one.
+func TestLargeCover(t *testing.T) {
+	s := newServer(t)
+	data := testbooks.EPUB(testbooks.Spec{Title: "Plain", Author: "Ada", Language: "en", UniqueID: "urn:plain", Chapters: testbooks.Prose(1, 1, nil)})
+	w := call(s, "POST", "/api/books", data, with(posting, "X-Filename", "plain.epub"))
+	var added library.IngestResult
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || added.BookID == "" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w = call(s, "POST", "/api/books/"+added.BookID+"/cover", make([]byte, 20<<20+1), posting)
+	if got := errorOf(t, w); w.Code != http.StatusRequestEntityTooLarge || got != "This picture is larger than 20 MB. Choose a smaller one." {
+		t.Errorf("%d %q", w.Code, got)
+	}
+	w = call(s, "POST", "/api/books/"+added.BookID+"/cover", make([]byte, 20<<20), posting)
+	if got := errorOf(t, w); w.Code != http.StatusBadRequest || strings.Contains(got, "larger") {
+		t.Errorf("a file of 20 MB that is no picture: %d %q", w.Code, got)
+	}
+}
+
 func postJSON(s http.Handler, target string, body any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(body)
 	return call(s, "POST", target, b, posting)

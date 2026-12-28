@@ -757,15 +757,21 @@ func readBody(r *http.Request) (actionBody, error) {
 	return b, err
 }
 
+const maxCover = 20 << 20 // bytes of a cover picture
+
 func (s *Server) bookAction(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	l := s.H.L
 	var err error
 	var out any = map[string]string{"ok": "true"}
 	if action == "cover" {
-		data, rerr := io.ReadAll(io.LimitReader(r.Body, 20<<20))
+		data, rerr := io.ReadAll(io.LimitReader(r.Body, maxCover+1))
 		if rerr != nil {
 			fail(w, rerr)
+			return
+		}
+		if len(data) > maxCover {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("This picture is larger than %d MB. Choose a smaller one.", maxCover>>20)})
 			return
 		}
 		out, err = l.EditMetadata(id, library.MetadataPatch{CoverImage: data})
