@@ -240,6 +240,45 @@ func TestRefusedFiles(t *testing.T) {
 	f.wantBooks(1, "then")
 }
 
+// The app looks at the list each time it hears of a change. After the last
+// one, it must have seen every file.
+func TestToldOfRefusedFiles(t *testing.T) {
+	f := newFolder(t)
+	news := f.l.Subscribe()
+	for i := range 20 {
+		seen, stop, stopped := 0, make(chan struct{}), make(chan struct{})
+		look := func() {
+			list, err := RefusedFiles(f.l)
+			if err != nil {
+				t.Error(err)
+			}
+			seen = len(list)
+		}
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case <-news:
+					look()
+				case <-stop:
+					if len(news) > 0 {
+						<-news
+						look()
+					}
+					return
+				}
+			}
+		}()
+		f.put(fmt.Sprintf("paper %d.pdf", i), []byte("%PDF-1.7"))
+		f.look(settled)
+		close(stop)
+		<-stopped
+		if seen != i+1 {
+			t.Fatalf("the app has seen %d of %d files", seen, i+1)
+		}
+	}
+}
+
 // A new version may read what an older one refused: it tries such files once
 // more. It asks nothing again that the user has answered.
 func TestRefusedByAnOlderVersion(t *testing.T) {

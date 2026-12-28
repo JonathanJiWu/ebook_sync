@@ -442,6 +442,7 @@ func (w *Watcher) add(p string, now time.Time) {
 		ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ns = excluded.mtime_ns,
 			book_id = COALESCE(excluded.book_id, watched_files.book_id), seen_at = excluded.seen_at, missing_since = NULL`,
 		p, file.size, file.mtime, book, model.FormatTime(time.Now()))
+	w.L.Changed() // only now is a refused file on the list
 }
 
 const addingKey = "adding_from_folder"
