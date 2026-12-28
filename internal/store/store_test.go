@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -121,6 +122,27 @@ func TestDamagedLibrary(t *testing.T) {
 		}
 		if after, _ := os.ReadFile(p); string(after) != string(b) {
 			t.Errorf("%s: the damaged library was changed", name)
+		}
+	}
+}
+
+// TestSavedForGood: a power cut takes back what the disk was not made to
+// write, so each of the database's connections has to wait for the disk.
+func TestSavedForGood(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for i := range s.DB.Stats().MaxOpenConnections {
+		c, err := s.DB.Conn(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close() // held, so that the next one is another
+		var level int
+		if err := c.QueryRowContext(context.Background(), `PRAGMA synchronous`).Scan(&level); err != nil || level != 2 {
+			t.Errorf("connection %d: synchronous is %d (%v), want 2, FULL", i+1, level, err)
 		}
 	}
 }
