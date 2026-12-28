@@ -108,7 +108,9 @@ func securityHeaders(w http.ResponseWriter) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 }
 
 // ServeHTTP applies the access checks, then routes.
@@ -141,6 +143,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sign in again: start ebook_sync, which opens the app for you", http.StatusUnauthorized)
 		return
 	}
+	takeYourTime(w)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.Header.Get("X-EBS") != "1" {
 			http.Error(w, "missing X-EBS header", http.StatusForbidden)
@@ -155,6 +158,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// takeYourTime lifts the limit on how long a request may take to arrive, for
+// one of a signed-in browser's (see arrivalTime in package hub).
+func takeYourTime(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 }
 
 // signInPage is shown without the login cookie. It has no script or style,
@@ -579,6 +588,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no") // nginx would hold the messages back
 	ch := s.H.L.Subscribe()
 	defer s.H.L.Unsubscribe(ch)
 	tick := time.NewTicker(25 * time.Second)
@@ -588,6 +598,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.H.Stopping():
 			return
 		case <-ch:
 			fmt.Fprint(w, "data: changed\n\n")

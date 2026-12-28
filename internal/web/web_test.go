@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -133,6 +134,51 @@ func TestAccessChecks(t *testing.T) {
 	}
 	if got == nil || got.Value != secret || !got.HttpOnly || got.SameSite != http.SameSiteStrictMode {
 		t.Errorf("login cookie = %+v", got)
+	}
+}
+
+// TestPageHeaders: what the browser is told about the app's pages, on this
+// computer and online.
+func TestPageHeaders(t *testing.T) {
+	online := newOnlineServer(t)
+	get, _ := session(t, online)
+	for name, s := range map[string]http.Handler{"local": newServer(t), "online": wrap(online, get)} {
+		w := call(s, "GET", "/", nil, signedIn)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", name, w.Code, w.Body)
+		}
+		csp := w.Header().Get("Content-Security-Policy")
+		for _, want := range []string{"default-src 'self'", "script-src 'self'", "style-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("%s: the Content-Security-Policy lacks %s: %s", name, want, csp)
+			}
+		}
+		for h, want := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+			"Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin"} {
+			if got := w.Header().Get(h); got != want {
+				t.Errorf("%s: %s: %q, want %q", name, h, got, want)
+			}
+		}
+	}
+}
+
+// TestEventStream: nothing on the way may hold the messages back. nginx,
+// which many home servers have in front, does unless it is told not to.
+func TestEventStream(t *testing.T) {
+	s := newServer(t)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	port, _ := strconv.Atoi(srv.URL[strings.LastIndexByte(srv.URL, ':')+1:])
+	s.Port = port
+	req, _ := http.NewRequest("GET", srv.URL+"/api/events", nil)
+	req.Header.Set("Cookie", signedIn["Cookie"])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" || resp.Header.Get("X-Accel-Buffering") != "no" {
+		t.Errorf("%s, %v", resp.Status, resp.Header)
 	}
 }
 

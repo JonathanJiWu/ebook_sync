@@ -86,7 +86,7 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s: %w", addr, err)
 	}
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := h.server(handler)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
 	h.Log.Info("listening", "address", l.Addr().String(), "public", h.Online.Origin)
@@ -102,9 +102,7 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer scancel()
-	_ = srv.Shutdown(sctx)
+	h.shutDown(srv)
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}

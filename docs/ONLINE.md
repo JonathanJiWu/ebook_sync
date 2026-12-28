@@ -291,11 +291,15 @@ yet tested on a device.
 - **Use https.** Over plain http, the password, your books and the Kobo's sync link travel
   unencrypted; the app says so.
 - **The password** needs 12 characters or more. After 10 wrong passwords in 15 minutes, signing
-  in waits until the oldest is 15 minutes old, for everyone: a stranger can make you wait, but not
-  guess a long password. Browsers that are signed in stay signed in.
-- **Sessions** last 30 days, in an HttpOnly, SameSite=Lax cookie (Secure over https). Changing
-  `EBSYNC_PASSWORD` signs out every browser. Changes need an `X-EBS` header and a same-origin
-  `Origin` (against CSRF), and the app answers only at its public address.
+  in waits until the oldest is 15 minutes old. Each browser that has signed in before has this
+  limit to itself (a second cookie marks it): strangers who try passwords can keep you out of a
+  new browser for a while, but not out of those you use. Browsers that are signed in stay so.
+- **Sessions** last 30 days, in an HttpOnly, SameSite=Lax cookie (Secure over https). *Sign out*
+  ends the session on the server too, and changing `EBSYNC_PASSWORD` signs out every browser.
+  Changes need an `X-EBS` header and a same-origin `Origin` (against CSRF), and the app answers
+  only at its public address.
+- **Requests from strangers** must arrive within 30 seconds, so that slow ones do not pile up. The
+  server does not limit how many connections there are: that is left to the host's proxy.
 - **The Kobo's sync link** (its `api_endpoint`) carries a 256-bit token that works as a key to
   your library. Pair again to replace it; the old one stops working.
 - **Shared books** are kept in the phone's browser by the app's service worker, and added by the

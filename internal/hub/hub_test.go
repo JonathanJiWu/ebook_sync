@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -159,6 +160,60 @@ func TestPairSyncUnpair(t *testing.T) {
 	var live int
 	if err := h.S.DB.QueryRow(`SELECT COUNT(*) FROM devices WHERE revoked = 0`).Scan(&live); err != nil || live != 0 {
 		t.Errorf("%d devices still paired after unpair (%v)", live, err)
+	}
+}
+
+// TestStopCutsOff: nothing goes on after the hub has stopped, when its
+// library is closed.
+func TestStopCutsOff(t *testing.T) {
+	old := endTime
+	endTime = 100 * time.Millisecond
+	defer func() { endTime = old }()
+	h := testHub(t, "http://127.0.0.1:1")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	begun, over := make(chan struct{}), make(chan struct{})
+	srv := h.server(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(begun)
+		<-r.Context().Done()
+		close(over)
+	}))
+	go func() { _ = srv.Serve(l) }()
+	go func() {
+		if resp, err := http.Get("http://" + l.Addr().String()); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-begun
+	h.shutDown(srv)
+	select {
+	case <-over:
+	case <-time.After(2 * time.Second):
+		t.Error("a request goes on")
+	}
+}
+
+// TestCrashIsLogged: a request that crashes ends alone, and the log says why.
+func TestCrashIsLogged(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	var log bytes.Buffer
+	h.Log = slog.New(slog.NewTextHandler(&log, nil))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := h.server(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("oh no") }))
+	ended := make(chan struct{})
+	go func() { _ = srv.Serve(l); close(ended) }()
+	if resp, err := http.Get("http://" + l.Addr().String()); err == nil {
+		t.Errorf("answered %s", resp.Status)
+	}
+	h.shutDown(srv)
+	<-ended
+	if s := log.String(); !strings.Contains(s, "level=ERROR") || !strings.Contains(s, "panic serving") || !strings.Contains(s, "oh no") {
+		t.Errorf("log: %q", s)
 	}
 }
 

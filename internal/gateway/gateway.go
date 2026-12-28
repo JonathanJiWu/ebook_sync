@@ -233,6 +233,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"Error": http.StatusText(status)})
 		return
 	}
+	// The limit on how long a request may take to arrive is for strangers.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 	g.route(w, r, dev, "/"+sub)
 }
 

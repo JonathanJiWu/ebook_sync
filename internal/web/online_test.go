@@ -2,9 +2,13 @@ package web
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +25,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
@@ -214,7 +220,7 @@ func TestOnlineSignInLimit(t *testing.T) {
 	}
 	// Once the oldest is old enough, one more try is allowed.
 	s.Online.fails.mu.Lock()
-	s.Online.fails.times[0] = time.Now().Add(-FailureWindow)
+	s.Online.fails.times[""][0] = time.Now().Add(-FailureWindow)
 	s.Online.fails.mu.Unlock()
 	if w := signInForm(s, password, nil); w.Code != http.StatusSeeOther {
 		t.Errorf("after the window: %d %s", w.Code, w.Body)
@@ -237,6 +243,155 @@ func TestOnlineSignInLimit(t *testing.T) {
 		if got := tryAgainIn(d); got != want {
 			t.Errorf("tryAgainIn(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+// heldBody is a request's body that arrives only when told to.
+type heldBody struct {
+	io.Reader
+	begun   *sync.WaitGroup
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *heldBody) Read(p []byte) (int, error) {
+	h.once.Do(h.begun.Done)
+	<-h.release
+	return h.Reader.Read(p)
+}
+
+// TestSignInLimitAllAtOnce: passwords that are sent at the same moment count
+// like those sent one after the other.
+func TestSignInLimitAllAtOnce(t *testing.T) {
+	s := newOnlineServer(t)
+	const n = 4 * MaxFailures
+	var begun, ended sync.WaitGroup
+	release := make(chan struct{})
+	var mu sync.Mutex
+	got := map[int]int{}
+	for range n {
+		begun.Add(1)
+		ended.Add(1)
+		go func() {
+			defer ended.Done()
+			r := httptest.NewRequest("POST", "/signin", &heldBody{Reader: strings.NewReader("password=wrong+password"), begun: &begun, release: release})
+			r.Host = pubHost
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			mu.Lock()
+			got[w.Code]++
+			mu.Unlock()
+		}()
+	}
+	begun.Wait()
+	close(release)
+	ended.Wait()
+	if got[http.StatusUnauthorized] != MaxFailures || got[http.StatusTooManyRequests] != n-MaxFailures {
+		t.Errorf("%d wrong passwords at once: %v, want %d looked at", n, got, MaxFailures)
+	}
+}
+
+// TestSignInLimitOfStrangers: whoever tries passwords at the address does not
+// keep the owner out, whose browser has signed in before.
+func TestSignInLimitOfStrangers(t *testing.T) {
+	s := newOnlineServer(t)
+	cookies := func(w *httptest.ResponseRecorder) string {
+		var out []string
+		for _, c := range w.Result().Cookies() {
+			if c.MaxAge > 0 && (!c.HttpOnly || !c.Secure || c.Path != "/") {
+				t.Errorf("cookie %+v", c)
+			}
+			if c.Name != sessionCookie {
+				out = append(out, c.Name+"="+c.Value)
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	known := map[string]string{"Cookie": cookies(signInForm(s, password, nil))}
+	other := map[string]string{"Cookie": cookies(signInForm(s, password, nil))}
+	_, mark, _ := strings.Cut(known["Cookie"], "=")
+	for _, c := range []string{known["Cookie"], sessionCookie + "=" + mark} {
+		if w := at(s, "GET", "/api/state", nil, map[string]string{"Cookie": c}); w.Code != http.StatusUnauthorized {
+			t.Errorf("the mark of a browser that has signed in before is enough to get in (%s): %d", c, w.Code)
+		}
+	}
+
+	for range MaxFailures {
+		signInForm(s, "wrong password!", nil)
+	}
+	if w := signInForm(s, password, nil); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a stranger after %d wrong passwords: %d", MaxFailures, w.Code)
+	}
+	if w := signInForm(s, password, map[string]string{"Cookie": known["Cookie"] + "x"}); w.Code != http.StatusTooManyRequests {
+		t.Errorf("a stranger with a made-up cookie: %d", w.Code)
+	}
+	if w := signInForm(s, password, known); w.Code != http.StatusSeeOther {
+		t.Errorf("the owner: %d %s", w.Code, w.Body)
+	}
+
+	// Such a browser has a limit of its own.
+	for i := range MaxFailures {
+		if w := signInForm(s, "wrong password!", known); w.Code != http.StatusUnauthorized {
+			t.Errorf("wrong password %d from the owner's browser: %d", i+1, w.Code)
+		}
+	}
+	if w := signInForm(s, password, known); w.Code != http.StatusTooManyRequests {
+		t.Errorf("the owner's browser after %d wrong passwords: %d", MaxFailures, w.Code)
+	}
+	if w := signInForm(s, password, other); w.Code != http.StatusSeeOther {
+		t.Errorf("the owner's other browser: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestSessionOfVersion11: who signed in with version 1.1 stays signed in, and
+// can sign out.
+func TestSessionOfVersion11(t *testing.T) {
+	s := newOnlineServer(t)
+	hash := func(key, text string) string {
+		m := hmac.New(sha256.New, []byte(key))
+		m.Write([]byte(text))
+		return string(m.Sum(nil))
+	}
+	text := fmt.Sprintf("v1.%d", time.Now().Add(time.Hour).Unix())
+	value := text + "." + base64.RawURLEncoding.EncodeToString([]byte(hash(hash(secret, "ebook_sync session\x00"+password), text)))
+	get := map[string]string{"Cookie": sessionCookie + "=" + value}
+	if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusOK {
+		t.Fatalf("signed in with version 1.1: %d", w.Code)
+	}
+	if w := at(s, "POST", "/api/signout", nil, with(get, "X-EBS", "1", "Origin", pubOrigin)); w.Code != http.StatusOK {
+		t.Fatalf("sign out: %d %s", w.Code, w.Body)
+	}
+	if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusUnauthorized {
+		t.Errorf("after signing out: %d", w.Code)
+	}
+}
+
+// TestSignOutEndsSession: a copy of the cookie is worth nothing after signing
+// out, also after a restart.
+func TestSignOutEndsSession(t *testing.T) {
+	s := newOnlineServer(t)
+	get, post := session(t, s)
+	phone, _ := session(t, s)
+	if err := store.KVSet(s.H.S.DB, "signed_out:long ago", "1600000000"); err != nil {
+		t.Fatal(err)
+	}
+	if w := at(s, "POST", "/api/signout", nil, post); w.Code != http.StatusOK {
+		t.Fatalf("sign out: %d %s", w.Code, w.Body)
+	}
+	restarted := New(s.H, secret, 0)
+	restarted.Online = &Online{Origin: pubOrigin, Password: password}
+	for name, s := range map[string]*Server{"": s, " after a restart": restarted} {
+		if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusUnauthorized {
+			t.Errorf("the session that was signed out%s: %d", name, w.Code)
+		}
+		if w := at(s, "GET", "/api/state", nil, phone); w.Code != http.StatusOK {
+			t.Errorf("the session of another browser%s: %d", name, w.Code)
+		}
+	}
+	var n int
+	if err := s.H.S.DB.QueryRow(`SELECT COUNT(*) FROM kv WHERE key LIKE 'signed_out:%'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("%d signed-out sessions remembered (%v), want 1: those that are over need not be", n, err)
 	}
 }
 

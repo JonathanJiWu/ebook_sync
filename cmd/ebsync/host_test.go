@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,10 +115,11 @@ func TestHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusSeeOther || len(resp.Cookies()) != 1 {
+	i := slices.IndexFunc(resp.Cookies(), func(c *http.Cookie) bool { return c.Name == "ebsync_session" })
+	if resp.StatusCode != http.StatusSeeOther || i < 0 {
 		t.Fatalf("sign in: %s, cookies %v", resp.Status, resp.Cookies())
 	}
-	session := resp.Cookies()[0]
+	session := resp.Cookies()[i]
 	if resp, body := get("/api/state", session); resp.StatusCode != 200 || !strings.Contains(body, `"online":{"origin":"`+origin+`"`) {
 		t.Errorf("state: %s %.300s", resp.Status, body)
 	}

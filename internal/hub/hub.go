@@ -127,6 +127,9 @@ type Hub struct {
 	watchStop context.CancelFunc
 	watchDone chan struct{}
 	watchErr  string
+
+	stopping chan struct{} // see Stopping
+	stopOnce sync.Once
 }
 
 // Config returns the current configuration.
@@ -172,7 +175,7 @@ func Open(dir string, log *slog.Logger) (*Hub, error) {
 		s.Close()
 		return nil, err
 	}
-	return &Hub{Dir: dir, Cfg: cfg, S: s, L: l, G: g, Log: log}, nil
+	return &Hub{Dir: dir, Cfg: cfg, S: s, L: l, G: g, Log: log, stopping: make(chan struct{})}, nil
 }
 
 // Close closes the library.
@@ -219,8 +222,7 @@ func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
 		gl.Close()
 		return fmt.Errorf("port %d, which the app uses, is in use: is ebook_sync already running? If another program uses it, set ui_port in %s (%w)", cfg.UIPort, conf, err)
 	}
-	gs := &http.Server{Handler: h.G, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute}
-	us := &http.Server{Handler: ui, ReadHeaderTimeout: 15 * time.Second}
+	gs, us := h.server(h.G), h.server(ui)
 	errc := make(chan error, 3)
 	go func() { errc <- gs.Serve(gl) }()
 	go func() { errc <- us.Serve(ul) }()
@@ -240,10 +242,7 @@ func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	sctx, scancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer scancel()
-	_ = gs.Shutdown(sctx)
-	_ = us.Shutdown(sctx)
+	h.shutDown(gs, us)
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
@@ -514,8 +513,6 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	out.ConfFile, _ = filepath.Rel(v.Root, v.ConfPath())
 	out.DeviceBackupFile, _ = filepath.Rel(v.Root, res.DeviceBackup)
 	bl, _ := json.Marshal(out.Baseline)
-	// Re-pairing the same Kobo replaces its old token.
-	_, _ = h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ? AND device_id != ?`, v.Serial, devID)
 	_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, model = ?, firmware = ?, endpoint_url = ?, baseline_json = ?, name = ? WHERE device_id = ?`,
 		v.Serial, v.Model, v.Firmware, out.Endpoint, string(bl), "Kobo "+v.Model+" ("+tail(v.Serial, 4)+")", devID)
 	if err != nil {

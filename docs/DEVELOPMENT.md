@@ -197,6 +197,8 @@ every minute. It adds a new or changed file once that has been the same for two 
 - **Online** (`ebsync host`), the app and the Kobo endpoint share one https address, and the app
   needs a password of 12 characters or more, with a limit on wrong guesses.
   [Security](ONLINE.md#security) in the online guide has the details.
+- **The log of requests** (`ebsync serve -v`, `ebsync host -v`) names the path, but neither the
+  Kobo's token nor what follows a `?`.
 
 ## Architecture
 

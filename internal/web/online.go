@@ -20,6 +20,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
 // Online configures the app of an online hub (ebsync host): it is served
@@ -37,14 +38,20 @@ const MinPasswordLength = 12
 // SessionDays is how long a sign-in lasts.
 const SessionDays = 30
 
-const sessionCookie = "ebsync_session"
+const (
+	sessionCookie = "ebsync_session"
+	knownCookie   = "ebsync_known" // marks a browser that has signed in before
+	knownDays     = 400            // browsers keep no cookie for longer
+)
 
 // failures limits wrong passwords: after MaxFailures in FailureWindow, sign-in
-// is refused until the oldest of them is that old. The limit is for the
-// whole server, as behind a proxy every request seems to come from it.
+// is refused until the oldest of them is that old. Behind a proxy every
+// request seems to come from it, so there is one limit for everyone, except
+// that each browser that has signed in before has its own: strangers who try
+// passwords do not keep the owner out.
 type failures struct {
 	mu    sync.Mutex
-	times []time.Time
+	times map[string][]time.Time // by the browser's ID, or "" for all others
 }
 
 // MaxFailures and FailureWindow bound wrong passwords.
@@ -53,34 +60,29 @@ const (
 	FailureWindow = 15 * time.Minute
 )
 
-func (f *failures) prune(now time.Time) {
-	for len(f.times) > 0 && now.Sub(f.times[0]) >= FailureWindow {
-		f.times = f.times[1:]
+// try counts a password as wrong until reset is called. If it may not be
+// looked at, try returns how long to wait.
+func (f *failures) try(browser string, now time.Time) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	times := f.times[browser]
+	for len(times) > 0 && now.Sub(times[0]) >= FailureWindow {
+		times = times[1:]
 	}
-}
-
-// wait is how long until sign-in is allowed again; 0 if it is.
-func (f *failures) wait(now time.Time) time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.prune(now)
-	if len(f.times) < MaxFailures {
-		return 0
+	if len(times) >= MaxFailures {
+		return FailureWindow - now.Sub(times[0])
 	}
-	return FailureWindow - now.Sub(f.times[0])
+	if f.times == nil {
+		f.times = map[string][]time.Time{}
+	}
+	f.times[browser] = append(times, now)
+	return 0
 }
 
-func (f *failures) add(now time.Time) {
+func (f *failures) reset(browser string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.prune(now)
-	f.times = append(f.times, now)
-}
-
-func (f *failures) reset() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.times = nil
+	delete(f.times, browser)
 }
 
 func (o *Online) host() string {
@@ -92,50 +94,81 @@ func (o *Online) secure() bool { return strings.HasPrefix(o.Origin, "https://") 
 
 // sessionKey signs session cookies. It depends on the password, so changing
 // the password ends every session.
-func (s *Server) sessionKey() []byte {
+func (s *Server) sessionKey() []byte { return s.key("session\x00" + s.Online.Password) }
+
+// knownKey signs the cookie of a browser that has signed in before.
+func (s *Server) knownKey() []byte { return s.key("known browser") }
+
+func (s *Server) key(use string) []byte {
 	m := hmac.New(sha256.New, []byte(s.Secret))
-	m.Write([]byte("ebook_sync session\x00" + s.Online.Password))
+	m.Write([]byte("ebook_sync " + use))
 	return m.Sum(nil)
 }
 
-func (s *Server) sessionValue(expires time.Time) string {
-	payload := "v1." + strconv.FormatInt(expires.Unix(), 10)
-	m := hmac.New(sha256.New, s.sessionKey())
-	m.Write([]byte(payload))
-	return payload + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+func sign(key []byte, text string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
+
+// seal makes the value of a cookie: when it ends and its ID, signed.
+func seal(key []byte, expires time.Time, id string) string {
+	text := fmt.Sprintf("v1.%d.%s", expires.Unix(), id)
+	return text + "." + sign(key, text)
+}
+
+// unseal reads such a value. Those of versions before 1.2 have no ID.
+func unseal(key []byte, value string) (id string, expires int64, ok bool) {
+	i := strings.LastIndexByte(value, '.')
+	if i < 0 || subtle.ConstantTimeCompare([]byte(value[i+1:]), []byte(sign(key, value[:i]))) != 1 {
+		return "", 0, false
+	}
+	text, _ := strings.CutPrefix(value[:i], "v1.")
+	end, id, _ := strings.Cut(text, ".")
+	expires, err := strconv.ParseInt(end, 10, 64)
+	return id, expires, err == nil && time.Now().Unix() < expires
+}
+
+func (s *Server) sessionValue(expires time.Time) string {
+	return seal(s.sessionKey(), expires, store.NewUUID())
+}
+
+const signedOutKey = "signed_out:" // and a session's ID; the value is when it ends
 
 func (s *Server) signedIn(r *http.Request) bool {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return false
 	}
-	i := strings.LastIndexByte(c.Value, '.')
-	if i < 0 {
-		return false
-	}
-	payload, sig := c.Value[:i], c.Value[i+1:]
-	exp, ok := strings.CutPrefix(payload, "v1.")
+	id, _, ok := unseal(s.sessionKey(), c.Value)
 	if !ok {
 		return false
 	}
-	t, err := strconv.ParseInt(exp, 10, 64)
-	if err != nil || time.Now().Unix() >= t {
-		return false
-	}
-	m := hmac.New(sha256.New, s.sessionKey())
-	m.Write([]byte(payload))
-	want := base64.RawURLEncoding.EncodeToString(m.Sum(nil))
-	return subtle.ConstantTimeCompare([]byte(sig), []byte(want)) == 1
+	var n int
+	err = s.H.S.DB.QueryRow(`SELECT COUNT(*) FROM kv WHERE key = ?`, signedOutKey+id).Scan(&n)
+	return err == nil && n == 0
 }
 
-func (s *Server) setSession(w http.ResponseWriter, expires time.Time, value string) {
-	maxAge := int(time.Until(expires).Seconds())
-	if value == "" {
-		maxAge = -1
+// knownBrowser returns the ID of a browser that has signed in before, or "".
+func (s *Server) knownBrowser(r *http.Request) string {
+	c, err := r.Cookie(knownCookie)
+	if err != nil {
+		return ""
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", HttpOnly: true, Secure: s.Online.secure(),
-		SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
+	id, _, ok := unseal(s.knownKey(), c.Value)
+	if !ok {
+		return ""
+	}
+	return id
+}
+
+// setCookie sets a cookie for a number of days, or clears it.
+func (s *Server) setCookie(w http.ResponseWriter, name, value string, days int) {
+	c := &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: s.Online.secure(), SameSite: http.SameSiteLaxMode, MaxAge: days * 24 * 3600}
+	if value == "" {
+		c.MaxAge = -1
+	}
+	http.SetCookie(w, c)
 }
 
 func samePassword(a, b string) bool {
@@ -193,6 +226,7 @@ func (s *Server) serveOnline(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in again.", "signin": "/"})
 		return
 	}
+	takeYourTime(w)
 	if !get {
 		if r.Header.Get("X-EBS") != "1" {
 			http.Error(w, "missing X-EBS header", http.StatusForbidden)
@@ -242,6 +276,7 @@ const appHead = `<link rel="manifest" href="/manifest.webmanifest">
 // browser gets this answer rather than a connection closed in mid-upload.
 func (s *Server) shareFallback(w http.ResponseWriter, r *http.Request) {
 	if s.signedIn(r) {
+		takeYourTime(w)
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, pipeline.MaxSourceBytes))
 	}
 	http.Redirect(w, r, "/?share=failed", http.StatusSeeOther)
@@ -255,24 +290,29 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
-	now := time.Now()
-	if d := o.fails.wait(now); d > 0 {
-		s.signInPage(w, http.StatusTooManyRequests, "Too many wrong passwords. "+tryAgainIn(d))
-		return
-	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
 	if err := r.ParseForm(); err != nil || len(r.PostForm.Get("password")) > 1024 {
 		s.signInPage(w, http.StatusBadRequest, "Type the password.")
 		return
 	}
+	// The form is read before the try is counted: one that is still arriving
+	// must not get in before the count of those that arrive with it.
+	now, browser := time.Now(), s.knownBrowser(r)
+	if d := o.fails.try(browser, now); d > 0 {
+		s.signInPage(w, http.StatusTooManyRequests, "Too many wrong passwords. "+tryAgainIn(d))
+		return
+	}
 	if !samePassword(r.PostForm.Get("password"), o.Password) {
-		o.fails.add(now)
 		s.H.Log.Warn("wrong password at sign-in")
 		s.signInPage(w, http.StatusUnauthorized, "That is not the password.")
 		return
 	}
-	o.fails.reset()
-	exp := now.Add(SessionDays * 24 * time.Hour)
-	s.setSession(w, exp, s.sessionValue(exp))
+	o.fails.reset(browser)
+	if browser == "" {
+		browser = store.NewUUID()
+	}
+	s.setCookie(w, sessionCookie, s.sessionValue(now.AddDate(0, 0, SessionDays)), SessionDays)
+	s.setCookie(w, knownCookie, seal(s.knownKey(), now.AddDate(0, 0, knownDays), browser), knownDays)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -289,7 +329,19 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s.setSession(w, time.Time{}, "")
+	s.setCookie(w, sessionCookie, "", 0)
+	// The session ends here too, not only in this browser: it is remembered
+	// until it would have ended by itself.
+	c, err := r.Cookie(sessionCookie)
+	if err == nil {
+		id, expires, _ := unseal(s.sessionKey(), c.Value)
+		err = store.KVSet(s.H.S.DB, signedOutKey+id, strconv.FormatInt(expires, 10))
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	_, _ = s.H.S.DB.Exec(`DELETE FROM kv WHERE key LIKE ? AND CAST(value AS INTEGER) < ?`, signedOutKey+"%", time.Now().Unix())
 	writeJSON(w, http.StatusOK, map[string]string{"signin": "/"})
 }
 
