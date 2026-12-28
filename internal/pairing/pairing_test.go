@@ -59,10 +59,44 @@ func TestOpenVolume(t *testing.T) {
 	}
 }
 
+// TestBaselineReadsAnyMode: a database that was left in write-ahead mode is
+// counted too, and a damaged one is no reason to stop. The Kobo stays as it
+// was, and the copy that was read is gone.
+func TestBaselineReadsAnyMode(t *testing.T) {
+	v := fakeKobo(t)
+	db, err := sql.Open("sqlite", v.DBPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	if bl := TakeBaseline(v, time.Now()); bl.Error != "" || bl.StoreBooks != 2 || bl.SideloadedBooks != 1 {
+		t.Errorf("in write-ahead mode: %+v", bl)
+	}
+	if err := os.WriteFile(v.DBPath(), []byte("not a database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if bl := TakeBaseline(v, time.Now()); bl.Error == "" {
+		t.Errorf("a damaged database: %+v", bl)
+	}
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("copies left: %v, %v", left, err)
+	}
+	if left, _ := filepath.Glob(v.DBPath() + "*"); len(left) != 1 {
+		t.Errorf("files on the Kobo: %v", left)
+	}
+}
+
 func TestPairAndUnpair(t *testing.T) {
 	v := fakeKobo(t)
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
-	bl := TakeBaseline(v, t.TempDir(), now)
+	bl := TakeBaseline(v, now)
 	if bl.Error != "" || bl.StoreBooks != 2 || bl.SideloadedBooks != 1 {
 		t.Fatalf("baseline %+v", bl)
 	}

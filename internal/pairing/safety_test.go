@@ -94,7 +94,7 @@ func TestPairTouchesOnlyTheConf(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	start := snapshot(t, v.Root)
 
-	if bl := TakeBaseline(v, t.TempDir(), now); bl.Error != "" {
+	if bl := TakeBaseline(v, now); bl.Error != "" {
 		t.Fatal(bl.Error)
 	}
 	if got := changes(start, snapshot(t, v.Root)); len(got) != 0 {

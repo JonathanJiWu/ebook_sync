@@ -17,7 +17,7 @@ file, a bad firmware update and, rarely, a bad book.
   `.kobo/Kobo/Kobo eReader.conf` changes from `https://storeapi.kobo.com` to this computer's
   address. Copies of the file go next to it (`Kobo eReader.conf.ebsync-<time>`) and into the
   data folder on the computer. To count your books, ebook_sync copies the Kobo's library database
-  to the computer and reads only the copy.
+  to the computer, reads only the copy, and deletes it.
 - **Never written:** the Kobo's database, its firmware, and `.kobo/KoboRoot.tgz` or the other
   files the Kobo installs updates from.
 - **Over Wi-Fi,** the Kobo then syncs through ebook_sync. ebook_sync answers for its own books and

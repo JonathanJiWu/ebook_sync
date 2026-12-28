@@ -12,16 +12,21 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
+	"modernc.org/sqlite" // pure-Go SQLite driver
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
-	_ "modernc.org/sqlite" // pure-Go SQLite driver
 )
 
 //go:embed schema.sql
 var schemaSQL string
 
-const schemaVersion = "1"
+// schemaVersion is the version of the database's layout. A program that knows
+// only an older one leaves the database alone.
+const schemaVersion = 1
 
 // Store is the hub's persistent state: one SQLite database plus blobs.
 type Store struct {
@@ -44,41 +49,84 @@ func Open(dir string) (*Store, error) {
 		q.Add("_pragma", p)
 	}
 	q.Set("_txlock", "immediate")
-	dsn := "file:" + filepath.ToSlash(filepath.Join(dir, "library.db")) + "?" + q.Encode()
-	db, err := sql.Open("sqlite", dsn)
+	path := filepath.Join(dir, "library.db")
+	db, err := sql.Open("sqlite", FileURI(path)+"?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
 	s := &Store{DB: db, Blobs: blobs, Dir: dir}
-	if err := s.migrate(); err != nil {
+	err = s.check()
+	if err == nil {
+		err = s.create()
+	}
+	if err != nil {
 		db.Close()
-		return nil, err
+		var se *sqlite.Error
+		if errors.As(err, &se) && (se.Code()&0xff == sqlite3.SQLITE_CORRUPT || se.Code()&0xff == sqlite3.SQLITE_NOTADB) {
+			err = errDamaged(se.Error())
+		}
+		return nil, fmt.Errorf("the library's database, %s, %w", path, err)
 	}
 	return s, nil
+}
+
+// FileURI names a file for SQLite, to which "%", "?" and "#" in a name mean
+// something.
+func FileURI(path string) string {
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(path))
 }
 
 // Close closes the database.
 func (s *Store) Close() error { return s.DB.Close() }
 
-func (s *Store) migrate() error {
-	if _, err := s.DB.Exec(schemaSQL); err != nil {
-		return fmt.Errorf("create schema: %w", err)
+// errDamaged is what is wrong with a database that is not whole.
+type errDamaged string
+
+func (e errDamaged) Error() string {
+	return "is damaged (" + strings.Join(strings.Fields(string(e)), " ") + ")"
+}
+
+// check makes sure, before anything is written, that the database is whole
+// and that this program knows its layout.
+func (s *Store) check() error {
+	var found string
+	if err := s.DB.QueryRow(`PRAGMA integrity_check(1)`).Scan(&found); err != nil {
+		return fmt.Errorf("cannot be opened: %w", err)
 	}
-	var ok string
-	if err := s.DB.QueryRow(`PRAGMA integrity_check`).Scan(&ok); err != nil {
-		return fmt.Errorf("integrity check: %w", err)
+	if found != "ok" {
+		return errDamaged(found)
 	}
-	if ok != "ok" {
-		return fmt.Errorf("database integrity check failed: %s", ok)
+	var tables, version int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).Scan(&tables); err != nil {
+		return fmt.Errorf("cannot be read: %w", err)
 	}
-	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)`, schemaVersion); err != nil {
-		return err
+	if tables == 0 {
+		return nil // a new library
 	}
-	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('library_id', ?)`, NewUUID()); err != nil {
-		return err
+	err := s.DB.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("cannot be read: %w", err)
+	}
+	if version > schemaVersion {
+		return errors.New("was last used by a newer version of ebook_sync. Install the newest version: this one could damage it")
 	}
 	return nil
+}
+
+// create makes the tables that are not there yet.
+func (s *Store) create() error {
+	return s.Tx(context.Background(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec(schemaSQL); err != nil {
+			return fmt.Errorf("cannot be set up: %w", err)
+		}
+		for key, value := range map[string]any{"schema_version": schemaVersion, "library_id": NewUUID()} {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)`, key, value); err != nil {
+				return fmt.Errorf("cannot be set up: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 // LibraryID returns the library's stable UUID.

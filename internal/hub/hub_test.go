@@ -83,6 +83,14 @@ func TestPairSyncUnpair(t *testing.T) {
 	if out.Baseline.StoreBooks != 2 || out.Baseline.SideloadedBooks != 1 || out.Baseline.Error != "" {
 		t.Errorf("baseline = %+v", out.Baseline)
 	}
+	// The copy of the Kobo's database that was counted is gone again: it
+	// holds what its owner read and wrote, and the Kobo account's keys.
+	_ = filepath.WalkDir(h.Dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.Contains(d.Name(), "KoboReader") {
+			t.Errorf("pairing left %s", p)
+		}
+		return nil
+	})
 	if out.Endpoint != "http://192.168.1.20:28765/kobo/…" {
 		t.Errorf("reported endpoint %q should hide the token", out.Endpoint)
 	}
@@ -251,6 +259,57 @@ func TestUpdateSettings(t *testing.T) {
 	}
 	if n := settingsEvents(); n != 2 {
 		t.Errorf("saving the same settings again logged %d events", n-2)
+	}
+}
+
+// TestSettingsSavedTogether: settings saved at the same time, in two windows,
+// leave one of the two: in the file, in the running hub, and in both the same.
+func TestSettingsSavedTogether(t *testing.T) {
+	h := testHub(t, "http://127.0.0.1:1")
+	base := t.TempDir()
+	for round := range 40 {
+		var wg sync.WaitGroup
+		for i := range 4 {
+			wg.Go(func() {
+				s := Settings{KoboFolder: filepath.Join(base, fmt.Sprint(i)), NewBookCap: 1 + i}
+				if _, err := h.UpdateSettings(s); err != nil {
+					t.Errorf("round %d: %v", round, err)
+				}
+			})
+		}
+		wg.Wait()
+		disk, err := LoadConfig(h.Dir)
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if cfg := h.Config(); disk != cfg || h.G.NewBookCap() != cfg.NewBookCap || filepath.Base(cfg.KoboFolder) != fmt.Sprint(cfg.NewBookCap-1) {
+			t.Fatalf("round %d: the file has %s and %d, the hub %s and %d, the gateway %d", round,
+				disk.KoboFolder, disk.NewBookCap, cfg.KoboFolder, cfg.NewBookCap, h.G.NewBookCap())
+		}
+	}
+}
+
+// TestBrokenSettings: a settings file that cannot be read is named, with
+// what to do about it.
+func TestBrokenSettings(t *testing.T) {
+	for _, text := range []string{"", "{", `{"new_book_cap": "five"}`} {
+		dir := t.TempDir()
+		p := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h, err := Open(dir, nil)
+		if err == nil {
+			h.Close()
+			t.Errorf("%q: opened", text)
+			continue
+		}
+		if !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "delete it") {
+			t.Errorf("%q: %v", text, err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != text {
+			t.Errorf("%q: the file was changed to %q", text, b)
+		}
 	}
 }
 

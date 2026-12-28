@@ -29,7 +29,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // read-only baseline of the device database
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
 // Volume is a mounted Kobo.
@@ -216,19 +216,23 @@ type Baseline struct {
 	Error           string `json:"error,omitempty"`
 }
 
-// TakeBaseline copies KoboReader.sqlite into dir and counts its books.
-func TakeBaseline(v *Volume, dir string, now time.Time) Baseline {
+// TakeBaseline counts the books in KoboReader.sqlite. It reads a copy, and
+// deletes it: the file also tells what its owner reads and writes, and holds
+// the keys to the Kobo account.
+func TakeBaseline(v *Volume, now time.Time) Baseline {
 	bl := Baseline{TakenAt: now.UTC().Format(time.RFC3339)}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := os.MkdirTemp("", "ebsync-kobo-")
+	if err != nil {
 		bl.Error = err.Error()
 		return bl
 	}
-	cp := filepath.Join(dir, "KoboReader-"+now.UTC().Format("20060102T150405Z")+".sqlite")
+	defer os.RemoveAll(dir)
+	cp := filepath.Join(dir, "KoboReader.sqlite")
 	if err := copyFile(v.DBPath(), cp); err != nil {
 		bl.Error = "could not copy the device database: " + err.Error()
 		return bl
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(cp)+"?mode=ro")
+	db, err := sql.Open("sqlite", store.FileURI(cp)+"?mode=ro&immutable=1")
 	if err != nil {
 		bl.Error = err.Error()
 		return bl

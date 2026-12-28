@@ -113,7 +113,7 @@ It holds:
 | `config.json` | Settings, below |
 | `ui-secret` | The app's sign-in secret (mode 0600) |
 | `ebsync.log` | The hub's log; a hub that starts when it is over 4 MB starts it afresh |
-| `backups/<serial>/` | The Kobo's conf before each pairing, and a copy of its database |
+| `backups/<serial>/` | The Kobo's conf before each pairing. Up to 1.1.0 also a copy of its database, `KoboReader-<time>.sqlite`, which nothing uses: it can be deleted |
 
 `config.json` (written with defaults on first run):
 

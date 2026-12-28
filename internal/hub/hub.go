@@ -76,7 +76,8 @@ func DefaultDataDir() string {
 // LoadConfig reads config.json, filling in defaults.
 func LoadConfig(dir string) (Config, error) {
 	c := DefaultConfig()
-	b, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	p := filepath.Join(dir, "config.json")
+	b, err := os.ReadFile(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil
 	}
@@ -84,15 +85,18 @@ func LoadConfig(dir string) (Config, error) {
 		return c, err
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("config.json: %w", err)
+		return c, fmt.Errorf("the settings in %s cannot be read (%w). Correct the file, or delete it to start with the default settings", p, err)
 	}
 	return c, nil
 }
 
 // SaveConfig writes config.json.
 func SaveConfig(dir string, c Config) error {
-	b, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(filepath.Join(dir, "config.json"), append(b, '\n'), 0o600)
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteFile(filepath.Join(dir, "config.json"), append(b, '\n'), 0o600)
 }
 
 // Hub is an open library with its services.
@@ -112,6 +116,7 @@ type Hub struct {
 	// serving.
 	Online *Online
 
+	smu   sync.Mutex // serializes changes of the settings
 	mu    sync.Mutex // guards Cfg while serving, watchErr and check
 	check *gateway.OriginCheck
 	// checkTransport, if set, replaces the transport of the public address
@@ -199,7 +204,7 @@ func (h *Hub) UISecret() (string, error) {
 		return "", err
 	}
 	s := base64.RawURLEncoding.EncodeToString(r[:])
-	return s, os.WriteFile(p, []byte(s+"\n"), 0o600)
+	return s, store.WriteFile(p, []byte(s+"\n"), 0o600)
 }
 
 // Serve runs the gateway, the UI (handler ui) and the watcher until ctx ends.
@@ -314,6 +319,8 @@ const MaxNewBookCap = 50
 // the folder watcher to a new Kobo folder. Other keys in config.json, and
 // options given on the command line, are left as they are.
 func (h *Hub) UpdateSettings(s Settings) (Config, error) {
+	h.smu.Lock()
+	defer h.smu.Unlock()
 	if h.Online != nil {
 		// An online hub has no Kobo folder: books are added in the app.
 		return h.updateBookCap(s.NewBookCap)
@@ -489,7 +496,7 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	}
 	endpoint := fmt.Sprintf("http://%s:%d/kobo/%s", ip, cfg.GatewayPort, token)
 	backups := filepath.Join(h.Dir, "backups", v.Serial)
-	out.Baseline = pairing.TakeBaseline(v, backups, now)
+	out.Baseline = pairing.TakeBaseline(v, now)
 	res, err := pairing.Pair(v, endpoint, backups, now)
 	if err != nil {
 		_, _ = h.S.DB.Exec(`DELETE FROM devices WHERE device_id = ?`, devID)
