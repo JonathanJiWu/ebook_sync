@@ -150,8 +150,11 @@ async function api(method, path, body, headers) {
   // A computer that went to sleep never answers.
   if (reading && AbortSignal.timeout) opt.signal = AbortSignal.timeout(60000);
   if (body instanceof Blob) {
-    // Else a folder that was dropped here looks like a hub that is away.
-    await body.slice(0, 1).arrayBuffer().catch(() => { throw new Error("It could not be read. If it is a folder, drop the books in it instead."); });
+    // Else a folder that was dropped here looks like a hub that is away. On
+    // Windows a folder can be read, as a file with nothing in it.
+    const folder = "If it is a folder, drop the books in it instead.";
+    if (!body.size) throw new Error(`It is empty. ${folder}`);
+    await body.slice(0, 1).arrayBuffer().catch(() => { throw new Error(`It could not be read. ${folder}`); });
     opt.body = body;
   } else if (body !== undefined) {
     opt.body = JSON.stringify(body);

@@ -418,7 +418,11 @@ describe("ebook_sync app", () => {
     for (const type of ["dragEnter", "dragOver", "drop"]) {
       await cdp.send("Input.dispatchDragEvent", { type, x: 600, y: 400, data: { items: [], files: [dir], dragOperationsMask: 1 } });
     }
-    await page.locator("#upload-list li.bad", { hasText: "My books" }).locator(".up-msg", { hasText: "If it is a folder, drop the books in it instead." }).waitFor();
+    const hint = { hasText: "If it is a folder, drop the books in it instead." };
+    await page.locator("#upload-list li.bad", { hasText: "My books" }).locator(".up-msg", hint).waitFor();
+    // On Windows a folder looks like an empty file, not like one that cannot be read.
+    await page.setInputFiles("#file-input", { name: "On Windows", mimeType: "", buffer: Buffer.alloc(0) });
+    await page.locator("#upload-list li.bad", { hasText: "On Windows" }).locator(".up-msg", hint).waitFor();
     assert.equal(await page.isVisible("#offline"), false);
     await page.locator("#uploads-close").press("Enter");
     assert.equal(await page.isVisible("#uploads"), false);
