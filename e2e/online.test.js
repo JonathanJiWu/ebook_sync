@@ -356,6 +356,8 @@ describe("ebook_sync online", () => {
     await page.keyboard.press("Escape");
     await page.locator("#settings").waitFor({ state: "hidden" });
     assert.equal(await page.locator("#banners .banner").count(), 0, "no warning when the check passed");
+    assert.match(await page.evaluate(() => { const real = state; state = { ...real, disk_left_mb: 5 }; renderBanners(); const text = document.querySelector("#banners").innerText; state = real; renderBanners(); return text; }),
+      /^The disk with your library is almost full/, "the disk of a server can be full too");
   });
 
   it("unpairs the Kobo from the browser", async () => {

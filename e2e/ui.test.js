@@ -669,6 +669,26 @@ describe("ebook_sync app", () => {
     await page.locator("#offline").waitFor({ state: "hidden", timeout: 10000 });
   });
 
+  it("warns before the disk with the library is full", async () => {
+    let left = 12;
+    await page.route("**/api/state", async (r) => {
+      const real = await r.fetch();
+      await r.fulfill({ response: real, json: { ...(await real.json()), disk_left_mb: left } });
+    });
+    const warning = page.locator("#banners .banner");
+    const look = () => page.evaluate(() => refresh());
+    await look();
+    assert.equal(await warning.innerText(), "The disk with your library is almost full. It has 12 MB left. Make some room on it, or new books may not fit.");
+    await accessible(page, "an almost full disk");
+    left = 0;
+    await look();
+    assert.match(await warning.innerText(), /It has 0 MB left/);
+    left = undefined;
+    await look();
+    assert.equal(await warning.count(), 0, "the warning goes when there is room again");
+    await endRoutes();
+  });
+
   it("can be used with the keyboard alone", async () => {
     await page.reload();
     await card("Salt and Iron").waitFor();

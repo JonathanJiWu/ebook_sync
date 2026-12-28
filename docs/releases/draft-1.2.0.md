@@ -19,6 +19,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **A damaged or missing book file is made again** from the file you added, when a Kobo asks for it.
 - **30 days in the Trash, then gone.** Books you deleted more than 30 days ago could not be restored any more, but their files and details stayed on the disk for good. They are now deleted.
 - **The Kobo folder tells you which files it cannot add,** and why.
+- **The app warns before the disk with your library is full.**
 - **Quick with a large library.** With 5,000 books, adding one takes about a sixth of the time it did, and each step of a Sync about a tenth.
 
 **The app**

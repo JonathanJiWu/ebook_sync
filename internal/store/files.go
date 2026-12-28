@@ -7,8 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // WriteFile writes a file whole or not at all: whoever reads it finds all of
@@ -45,10 +50,25 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	return err
 }
 
+// Full tells whether something could not be written because the disk is full.
+func Full(err error) bool {
+	var db *sqlite.Error
+	if errors.As(err, &db) {
+		// The second is the first thing that does not fit when a library is
+		// opened: the index of what was written last.
+		return db.Code()&0xff == sqlite3.SQLITE_FULL || db.Code() == sqlite3.SQLITE_IOERR_SHMSIZE
+	}
+	var sys syscall.Errno
+	return errors.As(err, &sys) && slices.Contains(full, sys)
+}
+
 // Why says what went wrong with a file, for use in a sentence: without the
 // name of the file, which is often that of a temporary one and tells the user
 // nothing, and without the full stop that ends the messages of Windows.
 func Why(err error) string {
+	if Full(err) {
+		return "the disk is full"
+	}
 	var path *fs.PathError
 	var link *os.LinkError
 	switch {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -488,6 +489,49 @@ func TestUploadTooLarge(t *testing.T) {
 	}
 	if mb > 10 {
 		t.Errorf("refusing a file took %d MB", mb)
+	}
+}
+
+// TestFullDisk: the app says in plain words that the disk is full, and before
+// that how little room there is.
+func TestFullDisk(t *testing.T) {
+	s := newServer(t)
+	db := s.H.S.DB
+	db.SetMaxOpenConns(1)
+	room := func(pages int) {
+		t.Helper()
+		if _, err := db.Exec(fmt.Sprintf(`PRAGMA max_page_count = %d`, pages)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func() *httptest.ResponseRecorder {
+		data := testbooks.EPUB(testbooks.Spec{Title: "Plain", Author: "Ada", Language: "en", UniqueID: "urn:plain", Chapters: testbooks.Prose(1, 1, nil)})
+		return call(s, "POST", "/api/books", data, with(posting, "X-Filename", "plain.epub"))
+	}
+	room(1) // no more than there is
+	w := add()
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "The book could not be published: the disk is full.") {
+		t.Errorf("when there is room to note it: %d %s", w.Code, w.Body)
+	}
+	for i := 0; w.Code == 200 && i < 100; i++ {
+		w = add()
+	}
+	if got := errorOf(t, w); w.Code != http.StatusInsufficientStorage || got != "The disk with your library is full. Make some room on it, then try again." {
+		t.Errorf("adding a book: %d %q", w.Code, got)
+	}
+	room(1 << 30)
+	if w = add(); w.Code != 200 || !strings.Contains(w.Body.String(), `"outcome":"published"`) {
+		t.Errorf("once there is room: %d %s", w.Code, w.Body)
+	}
+
+	if mb := stateOf(t, s).DiskLeftMB; mb != nil {
+		t.Errorf("a warning with %d MB left", *mb)
+	}
+	before := littleRoom
+	t.Cleanup(func() { littleRoom = before })
+	littleRoom = math.MaxInt64
+	if mb := stateOf(t, s).DiskLeftMB; mb == nil || *mb < 1 {
+		t.Errorf("no warning when there is little room: %v", mb)
 	}
 }
 

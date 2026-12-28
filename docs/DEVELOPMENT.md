@@ -156,6 +156,10 @@ once, and the Kobo gets the new file as an update at the next Sync. If the origi
 Activity says so: adding the book again repairs both. Damaged files stay in `blobs/tmp/` for 30
 days.
 
+The app warns when less than 100 MB are left on the disk with the library. A full disk loses
+nothing: what cannot be saved is refused with that reason, books in the library can still be
+downloaded, and a Sync that has something new to send fails until there is room.
+
 ### The Kobo folder
 
 The hub watches `kobo_folder` and its subfolders (`internal/watch`), and also looks through them

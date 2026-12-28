@@ -32,6 +32,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/watch"
 )
 
@@ -229,6 +230,9 @@ func fail(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, library.ErrNeedsConfirm):
 		status = http.StatusConflict
+	case store.Full(err):
+		status = http.StatusInsufficientStorage
+		err = errors.New("The disk with your library is full. Make some room on it, then try again.")
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
@@ -525,6 +529,7 @@ type stateView struct {
 	Watching     bool          `json:"watching"`
 	WatchError   string        `json:"watch_error,omitempty"`
 	RefusedCount int           `json:"refused_count"`
+	DiskLeftMB   *int64        `json:"disk_left_mb,omitempty"` // only when it is little
 	TrashDays    int           `json:"trash_days"`
 	Limits       settingLimits `json:"limits"`
 	// Online is set when ebook_sync runs online.
@@ -542,6 +547,10 @@ type settingLimits struct {
 	MaxNewBookCap int `json:"max_new_book_cap"`
 	MaxUploadMB   int `json:"max_upload_mb"`
 }
+
+// littleRoom is the room on the disk with the library below which the app
+// warns that it is almost full.
+var littleRoom int64 = 100 << 20
 
 // maxRefused is how many files that could not be added the app lists at once.
 const maxRefused = 100
@@ -614,6 +623,10 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	out.RefusedCount = len(out.Refused)
 	out.Refused = out.Refused[:min(len(out.Refused), maxRefused)]
 	out.Events = s.activity(40)
+	if n, err := store.Room(s.H.Dir); err == nil && n < littleRoom {
+		mb := n >> 20
+		out.DiskLeftMB = &mb
+	}
 	// Lists are [] rather than null in JSON.
 	if out.Intake == nil {
 		out.Intake = []library.IntakeRow{}

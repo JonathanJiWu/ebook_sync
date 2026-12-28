@@ -3,6 +3,8 @@ package hub
 import (
 	"context"
 	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
 // careInterval is how often a hub that serves looks whether another day has
@@ -40,7 +42,7 @@ func (h *Hub) startCare(ctx context.Context) (stop func()) {
 func (h *Hub) care(now time.Time) {
 	if _, err := h.S.Copy(now); err != nil {
 		h.Log.Error("the daily copy of the library failed", "err", err)
-		h.L.Event("", "", "copy_failed", "%v", err)
+		h.L.Event("", "", "copy_failed", "%s", store.Why(err))
 		h.L.Changed()
 	}
 	if err := h.L.CleanUp(); err != nil {

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -52,6 +54,46 @@ func TestWriteFile(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 1 {
 		t.Errorf("files left behind: %v", left)
+	}
+}
+
+// TestFullDisk: that the disk is full is told in the same plain words, whoever
+// finds out.
+func TestFullDisk(t *testing.T) {
+	_, s := library(t, 0)
+	s.DB.SetMaxOpenConns(1)
+	if _, err := s.DB.Exec(`PRAGMA max_page_count = 1`); err != nil { // no more than there is
+		t.Fatal(err)
+	}
+	var full error = syscall.ENOSPC
+	if runtime.GOOS == "windows" {
+		full = syscall.Errno(112) // ERROR_DISK_FULL
+	}
+	file := &fs.PathError{Op: "write", Path: "/data/blobs/tmp/put-1", Err: full}
+	errs := []error{KVSet(s.DB, "large", strings.Repeat("x", 1<<20)), file, fmt.Errorf("saving the settings: %w", file)}
+	if _, err := os.Stat("/dev/full"); err == nil {
+		errs = append(errs, WriteFile("/dev/full", []byte("x"), 0o600))
+	}
+	for _, err := range errs {
+		if !Full(err) || Why(err) != "the disk is full" {
+			t.Errorf("%v: full %v, %q", err, Full(err), Why(err))
+		}
+	}
+	for _, err := range []error{nil, io.EOF, os.Remove(filepath.Join(s.Dir, "nothing")), KVSet(s.DB, "\x00", "")} {
+		if Full(err) {
+			t.Errorf("%v: taken for a full disk", err)
+		}
+	}
+}
+
+// TestRoom: the room on a disk is that of the folder asked about.
+func TestRoom(t *testing.T) {
+	dir := t.TempDir()
+	if n, err := Room(dir); err != nil || n < 1<<20 {
+		t.Errorf("room for %d bytes, %v", n, err)
+	}
+	if n, err := Room(filepath.Join(dir, "nothing")); err == nil {
+		t.Errorf("room for %d bytes in a folder that is not there", n)
 	}
 }
 

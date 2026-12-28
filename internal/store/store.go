@@ -71,6 +71,9 @@ func Open(dir string) (*Store, error) {
 		if d := damageOf(err); d != "" {
 			return nil, &Broken{path, d.Error(), copied}
 		}
+		if Full(err) {
+			return nil, fmt.Errorf("the disk with the library, %s, is full. Make some room on it, then start ebook_sync again (%w)", dir, err)
+		}
 		return nil, fmt.Errorf("the library's database, %s, %w", path, err)
 	}
 	return s, nil

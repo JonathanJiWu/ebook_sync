@@ -500,10 +500,17 @@ function banner(id, kind, iconName, content, actions) {
 }
 
 function renderBanners() {
-  if (online()) {
-    show($("#banners"), onlineBanners());
-    return;
-  }
+  show($("#banners"), [...diskBanner(), ...(online() ? onlineBanners() : localBanners())]);
+}
+
+function diskBanner() {
+  const mb = state.disk_left_mb;
+  if (mb === undefined) return [];
+  return [banner("disk", "warn", "alert", [el("strong", {}, "The disk with your library is almost full. "),
+    `It has ${mb} MB left. Make some room on it, or new books may not fit.`])];
+}
+
+function localBanners() {
   const out = [];
   if (state.watch_error) {
     out.push(banner("folder", "warn", "alert", [el("strong", {}, "Your Kobo folder is not being watched. "), state.watch_error],
@@ -522,7 +529,7 @@ function renderBanners() {
       }
     }
   }
-  show($("#banners"), out);
+  return out;
 }
 
 function onlineBanners() {

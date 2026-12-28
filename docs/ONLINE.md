@@ -320,6 +320,8 @@ yet tested on a device.
   copies of its database, on the same disk: if the database is damaged, by a failing disk for
   example, it goes on with the newest one and says so in *Activity*
   ([details](DEVELOPMENT.md#backups-and-a-damaged-library)).
+- **Mind the room on the disk.** A book takes about twice the size of its file: the server keeps
+  the file you added and the one it made for the Kobo. The app warns when less than 100 MB are left.
 
 ## Moving from the Windows app
 
