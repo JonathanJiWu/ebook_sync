@@ -2,6 +2,7 @@ package epub
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -316,7 +317,22 @@ func hexVal(c byte) int {
 	}
 }
 
+// cssEscapeString returns s as it can stand between double quotes in a style
+// sheet that is part of a chapter: with escapes for what ends the string, and
+// for what XML forbids.
 func cssEscapeString(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\a `, "\r", "", "\f", `\c `, "<", `\3c `, "&", `\26 `)
-	return r.Replace(s)
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\r':
+		case r == '"', r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < ' ' && r != '\t', r == '<', r == '&', r == 0xFFFE, r == 0xFFFF:
+			fmt.Fprintf(&b, `\%x `, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

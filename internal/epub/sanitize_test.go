@@ -300,6 +300,7 @@ var sloppyChapters = map[string]string{
 	"an attribute named <":         `<body><p <=1 >x</p><p a<b=1>y</p><p =z>w</p></body>`,
 	"numbers as names":             `<body><p 1=2>x</p><p -a=2>y</p></body>`,
 	"a style with odd characters":  `<head><style>p > a { content: "<&" } a[x]]><b {}</style></head><body><p style="content: ']]>&amp;'">x</p></body>`,
+	"characters that XML forbids":  `<head><style>p { background: url(a\1 b\e c\fffe d\ffff e\b.png) }</style></head><body><p style="background: url('\1f\7f\d')">x</p></body>`,
 }
 
 // No markup makes it past the sanitizer that a reader would run, or that
