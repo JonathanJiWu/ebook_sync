@@ -302,14 +302,10 @@ func (g *Gateway) envelopes(picks []pickItem, dev *Device) ([]any, []library.Led
 	for _, p := range picks {
 		if p.kind == library.EnvRemove {
 			led = append(led, library.LedgerEnvelope{BookID: p.rm.BookID, Kind: library.EnvRemove})
-			if p.rm.Book == nil || p.rm.Book.Rec == nil {
-				envs = append(envs, changedEntitlement{koboBook{BookEntitlement: koboEntitlement{
-					Accessibility: "Full", ID: p.rm.BookID, CrossRevisionID: p.rm.BookID, RevisionID: p.rm.BookID,
-					IsRemoved: true, OriginCategory: "Imported", Status: "Active", Created: g.nowString(), LastModified: g.nowString(),
-					ActivePeriod: koboActivePeriod{From: g.nowString()}}}})
-				continue
-			}
 			b := p.rm.Book
+			if b == nil {
+				b = deletedBook(p.rm.BookID, g.nowString())
+			}
 			envs = append(envs, changedEntitlement{koboBook{BookEntitlement: entitlement(b, true), BookMetadata: g.metadata(b, dev.Base)}})
 			continue
 		}

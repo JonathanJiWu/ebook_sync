@@ -125,6 +125,13 @@ func entitlement(b *library.Book, removed bool) koboEntitlement {
 	}
 }
 
+// deletedBook stands for a deleted book of which only the ID is kept, so
+// that the Kobo is told to remove it in the form it knows from other books.
+func deletedBook(id, now string) *library.Book {
+	return &library.Book{BookID: id, CreatedAt: now, Rec: &model.RevisionRecord{BookID: id, CreatedAt: now,
+		Metadata: model.Metadata{Title: "Deleted book", Language: "en"}}}
+}
+
 // metadata builds BookMetadata for a book's current revision.
 func (g *Gateway) metadata(b *library.Book, base string) koboMetadata {
 	rec := b.Rec
@@ -193,6 +200,9 @@ func koboText(s string) string {
 // KEPUB for the kepub renderer, EPUB3 and EPUB for the Adobe renderer, and
 // EPUB3FL first for fixed layout [H8].
 func downloadURLs(rec *model.RevisionRecord, base string) []koboDownload {
+	if rec.Artifact.SHA256 == "" {
+		return []koboDownload{} // of a deletedBook
+	}
 	url := base + library.DownloadPath(rec.BookID, rec.Artifact, rec.ContentRev)
 	size := rec.Artifact.Size
 	var formats []string

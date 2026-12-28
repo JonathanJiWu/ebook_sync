@@ -513,6 +513,72 @@ func TestDeleteAndRestore(t *testing.T) {
 	e.checkConsistent()
 }
 
+// TestDeletedLongAgo: a Kobo that was away while a deleted book's files and
+// details went is still told to remove it, in the form it knows.
+func TestDeletedLongAgo(t *testing.T) {
+	e := setup(t, nil)
+	keep, gone := e.add("Keep", 23, nil), e.add("Gone", 24, nil)
+	e.sync()
+	if err := e.lib.Trash(gone, true); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.advance(100 * 24 * time.Hour)
+	if err := e.lib.CleanUp(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.lib.Book(nil, gone); !errors.Is(err, library.ErrNotFound) {
+		t.Fatalf("the book's details are still there: %v", err)
+	}
+	usual := e.dev.Books[keep].Envelope
+	e.sync()
+	b := e.dev.Books[gone]
+	if !b.Removed {
+		t.Fatal("the deleted book is still on the device")
+	}
+	if e.dev.Books[keep].Removed {
+		t.Fatal("the wrong book was removed")
+	}
+	// Every field of a normal book is there, with the same kind of value.
+	var want, got map[string]map[string]any
+	if err := errors.Join(json.Unmarshal(usual, &want), json.Unmarshal(b.Envelope, &got)); err != nil {
+		t.Fatal(err)
+	}
+	for part, fields := range want {
+		for name, w := range fields {
+			g, ok := got[part][name]
+			if name == "CoverImageId" { // left out by a book without a cover, too
+				continue
+			}
+			if !ok || fmt.Sprintf("%T", g) != fmt.Sprintf("%T", w) {
+				t.Errorf("%s.%s is %#v; a normal book has %#v", part, name, g, w)
+			}
+			if w == keep && g != gone {
+				t.Errorf("%s.%s is %#v, not the book's ID", part, name, g)
+			}
+		}
+	}
+	if title, _ := got["BookMetadata"]["Title"].(string); title == "" || strings.Contains(string(b.Envelope), "Gone") {
+		t.Errorf("title %q in %s", title, b.Envelope)
+	}
+	if l := e.ledger()[gone]; l.State != "removed" {
+		t.Errorf("ledger %+v", l)
+	}
+	e.checkConsistent()
+	// The Kobo confirmed it: it is not told again, and nothing of the book
+	// is left with the next clean-up but its ID.
+	if err := e.lib.CleanUp(); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.ledger()[gone]; l != nil {
+		t.Errorf("the ledger still has it: %+v", l)
+	}
+	changed := b.Changed
+	e.sync()
+	if b := e.dev.Books[gone]; b.Changed != changed {
+		t.Error("the Kobo was told again")
+	}
+}
+
 func TestRemoveOnKobo(t *testing.T) {
 	e := setup(t, nil)
 	id := e.add("Unwanted", 31, nil)
