@@ -34,6 +34,10 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 	if b.Status != "active" {
 		return nil, fmt.Errorf("the book is not in the library")
 	}
+	edits, err := l.userEdits(b.Rec)
+	if err != nil {
+		return nil, err
+	}
 	var newCover *cover.Image
 	rec, err := l.derive(b, func(rec *model.RevisionRecord) error {
 		m := &rec.Metadata
@@ -88,6 +92,9 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 			}
 			m.Language = lang
 		}
+		// Only what changed counts as set by the user: the app's form sends
+		// every field.
+		rec.UserEdits = union(edits, changedDetails(b.Rec.Metadata, *m))
 		rec.CreatedBy = "metadata_edit"
 		rec.ChangeKinds = []string{"metadata"}
 		switch {
@@ -97,6 +104,7 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 				return fmt.Errorf("the cover image cannot be read: %w", err)
 			}
 			newCover = c
+			rec.UserEdits = union(rec.UserEdits, []string{model.EditCover})
 			rec.CreatedBy = "cover_edit"
 			if p.Title == nil && p.Authors == nil && p.SeriesName == nil && p.Description == nil && p.Tags == nil && p.Language == nil {
 				rec.ChangeKinds = []string{"cover"}
@@ -158,6 +166,10 @@ func (l *Library) Rollback(bookID string, toRev int) (*model.RevisionRecord, err
 	if !l.S.Blobs.Has(old.Artifact.SHA256) {
 		return nil, fmt.Errorf("the file of version %d is no longer stored", toRev)
 	}
+	edits, err := l.userEdits(old)
+	if err != nil {
+		return nil, err
+	}
 	rec, err := l.derive(b, func(rec *model.RevisionRecord) error {
 		rec.CreatedBy = "rollback"
 		rec.ChangeKinds = []string{"rollback"}
@@ -165,6 +177,7 @@ func (l *Library) Rollback(bookID string, toRev int) (*model.RevisionRecord, err
 		rec.RollbackOfRev = &r
 		rec.Source = old.Source
 		rec.Metadata = old.Metadata
+		rec.UserEdits = edits
 		rec.Artifact = old.Artifact
 		rec.Cover = old.Cover
 		rec.ContentFingerprint = old.ContentFingerprint
@@ -195,12 +208,14 @@ func (l *Library) SetRenderer(bookID, pref string) (*IngestResult, error) {
 	if pref != "auto" && pref != "epub" {
 		return nil, fmt.Errorf("unknown renderer %q", pref)
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	b, err := l.Book(nil, bookID)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := l.S.DB.Exec(`UPDATE books SET renderer_pref = ? WHERE book_id = ?`, pref, bookID); err != nil {
-		return nil, err
+	if b.Status != "active" {
+		return nil, fmt.Errorf("the book is not in the library")
 	}
 	data, err := l.S.Blobs.Get(b.Rec.Source.SHA256)
 	if err != nil {
@@ -210,11 +225,19 @@ func (l *Library) SetRenderer(bookID, pref string) (*IngestResult, error) {
 	if b.Rec.Source.FormatDetails.TxtEncoding != "" {
 		enc = b.Rec.Source.FormatDetails.TxtEncoding
 	}
-	res, err := l.Ingest(IngestRequest{Data: data, Filename: b.Rec.Source.OriginalFilename, CreatedBy: "renderer_switch", UpdateOf: bookID, TxtEncoding: enc})
+	res, err := l.ingest(IngestRequest{Data: data, Filename: b.Rec.Source.OriginalFilename, CreatedBy: "renderer_switch", UpdateOf: bookID,
+		TxtEncoding: enc, renderer: pref})
 	if err != nil {
 		return nil, err
 	}
-	return res, nil
+	switch res.Outcome {
+	case OutcomePublished: // the preference was saved with the new version
+		return res, nil
+	case OutcomeDuplicate: // already in that format; a fixed-layout book always is EPUB
+		_, err := l.S.DB.Exec(`UPDATE books SET renderer_pref = ? WHERE book_id = ?`, pref, bookID)
+		return res, err
+	}
+	return nil, errors.New(res.Message)
 }
 
 // Delivery decisions for a held update.

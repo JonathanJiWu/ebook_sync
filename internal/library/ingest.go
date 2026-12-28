@@ -46,6 +46,8 @@ type IngestRequest struct {
 	TxtEncoding string // the user's encoding choice
 	UpdateOf    string // the user chose to update this book
 	ForceNew    bool   // the user chose to add a separate book
+
+	renderer string // with UpdateOf: switch the book to this renderer_pref
 }
 
 // IngestResult tells the caller what happened.
@@ -65,6 +67,11 @@ type IngestResult struct {
 func (l *Library) Ingest(req IngestRequest) (*IngestResult, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.ingest(req)
+}
+
+// ingest is Ingest for callers that hold l.mu.
+func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	if req.CreatedBy == "" {
 		req.CreatedBy = "drop"
 	}
@@ -78,12 +85,14 @@ func (l *Library) Ingest(req IngestRequest) (*IngestResult, error) {
 		}
 		return res, err
 	}
-	// Rule 1: the exact file is already known.
+	// Rule 1: the exact file is already known. A book the Trash no longer
+	// gives back does not count.
 	if req.UpdateOf == "" && !req.ForceNew {
 		var bookID, status string
 		var rev int
 		err := l.S.DB.QueryRow(`SELECT r.book_id, b.status, r.rev FROM revisions r JOIN books b ON b.book_id = r.book_id
-			WHERE r.source_sha256 = ? ORDER BY (b.status = 'active') DESC, r.rev DESC LIMIT 1`, srcSHA).Scan(&bookID, &status, &rev)
+			WHERE r.source_sha256 = ? AND NOT (b.status = 'trashed' AND COALESCE(b.restorable_until, '9') < ?)
+			ORDER BY (b.status = 'active') DESC, r.rev DESC LIMIT 1`, srcSHA, model.FormatTime(l.now())).Scan(&bookID, &status, &rev)
 		if err == nil {
 			res.BookID, res.Rev = bookID, rev
 			if status == "trashed" {
@@ -398,6 +407,10 @@ func stringSimilarity(a, b string) float64 {
 // ResolveIntake applies the user's decision to a file waiting for input.
 // decision is "new", "update" (of the candidate) or "encoding:<name>".
 func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error) {
+	// The lock covers the check and the answer, so that a double click
+	// answers once.
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	var filename, origin, src, createdBy, outcome, candidate string
 	err := l.S.DB.QueryRow(`SELECT filename, COALESCE(origin_path,''), COALESCE(source_sha256,''), created_by, outcome, COALESCE(candidate,'')
 		FROM intake WHERE id = ?`, id).Scan(&filename, &origin, &src, &createdBy, &outcome, &candidate)
@@ -429,7 +442,7 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 	default:
 		return nil, fmt.Errorf("unknown decision %q", decision)
 	}
-	res, err := l.Ingest(req)
+	res, err := l.ingest(req)
 	if err != nil {
 		return nil, err
 	}

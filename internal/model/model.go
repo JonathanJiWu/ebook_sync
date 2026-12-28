@@ -220,6 +220,18 @@ const (
 	PushManual             = "manual"
 )
 
+// Details of a book the user can set. RevisionRecord.UserEdits names the
+// ones they did set, which stay when a new version of the file arrives.
+const (
+	EditTitle       = "title"
+	EditAuthors     = "authors"
+	EditSeries      = "series"
+	EditDescription = "description"
+	EditTags        = "tags"
+	EditLanguage    = "language"
+	EditCover       = "cover"
+)
+
 // RevisionRecord is the immutable record of one revision of one book
 // (docs/schemas/book-revision.schema.json).
 type RevisionRecord struct {
@@ -238,6 +250,7 @@ type RevisionRecord struct {
 	Source             Source       `json:"source"`
 	Metadata           Metadata     `json:"metadata"`
 	MetadataSHA256     string       `json:"metadata_sha256"`
+	UserEdits          []string     `json:"user_edits,omitzero"` // nil: written before 1.2, which did not record them
 	Artifact           Artifact     `json:"artifact"`
 	ArtifactRebuilt    bool         `json:"artifact_rebuilt"`
 	Cover              *Cover       `json:"cover"`

@@ -1464,6 +1464,14 @@ One immutable record per revision. The schema enforces the invariants the protoc
     },
     "metadata": {"$ref": "common.schema.json#/$defs/metadata"},
     "metadata_sha256": {"$ref": "common.schema.json#/$defs/sha256"},
+    "user_edits": {
+      "description": "The details the user set. They keep their value when a new version of the file arrives. Absent in records written before ebook_sync 1.2.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["title", "authors", "series", "description", "tags", "language", "cover"]
+      }
+    },
     "artifact": {"$ref": "common.schema.json#/$defs/artifact"},
     "artifact_rebuilt": {
       "description": "false for metadata-/cover-only revisions, which reuse the parent artifact bytes so the device copy stays valid.",

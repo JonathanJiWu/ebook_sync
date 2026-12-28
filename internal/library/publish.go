@@ -25,15 +25,24 @@ func decodePreview(sample []byte, enc string) (string, error) {
 // revision (rev 1 for a new book).
 func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID string, update bool) (*IngestResult, error) {
 	var parent *Book
+	edits := []string{}
+	var keepCover *model.Cover
+	renderer := req.renderer
 	if update {
 		b, err := l.Book(nil, bookID)
 		if err != nil {
 			return nil, err
 		}
 		parent = b
+		if edits, err = l.userEdits(parent.Rec); err != nil {
+			return nil, err
+		}
+		keepCover = keepUserEdits(r, parent.Rec, edits)
+		if renderer == "" {
+			renderer = parent.RendererPref
+		}
 	}
-	preferEPUB := parent != nil && parent.RendererPref == "epub"
-	art, err := r.Build(bookID, preferEPUB)
+	art, err := r.Build(bookID, renderer == "epub")
 	if err != nil {
 		return nil, err
 	}
@@ -42,11 +51,11 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		return nil, err
 	}
 	idem := idempotencyKey(bookID, r.Source.SHA256, metaSHA, art.Format)
-	if parent != nil {
-		var rev int
-		if err := l.S.DB.QueryRow(`SELECT rev FROM revisions WHERE book_id = ? AND idempotency_key = ? ORDER BY rev DESC LIMIT 1`, bookID, idem).Scan(&rev); err == nil {
-			return &IngestResult{Outcome: OutcomeDuplicate, BookID: bookID, Rev: rev, Message: "This version is already in your library."}, nil
-		}
+	// Only the current version makes this one a duplicate: an earlier one
+	// is a version the user has asked to have back (by switching the
+	// renderer, or by choosing "update" for its file).
+	if parent != nil && parent.Rec.IdempotencyKey == idem {
+		return &IngestResult{Outcome: OutcomeDuplicate, BookID: bookID, Rev: parent.CurrentRev, Message: "This version is already in your library."}, nil
 	}
 	// Store blobs before the publishing transaction; orphans are harmless.
 	artSHA, err := l.S.Blobs.Put(art.Data)
@@ -61,8 +70,8 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 			return nil, err
 		}
 	}
-	var cover *model.Cover
-	if r.Cover != nil {
+	cover := keepCover
+	if cover == nil && r.Cover != nil {
 		if _, err := l.S.Blobs.Put(r.Cover.JPEG); err != nil {
 			return nil, err
 		}
@@ -78,6 +87,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		Source:             r.Source,
 		Metadata:           r.Metadata,
 		MetadataSHA256:     metaSHA,
+		UserEdits:          edits,
 		Artifact:           model.Artifact{Format: art.Format, Renderer: art.Renderer, SHA256: artSHA, Size: int64(len(art.Data))},
 		ArtifactRebuilt:    true,
 		Cover:              cover,
@@ -130,7 +140,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		}
 	}
 	rec.RevisionID = fmt.Sprintf("%s@%d", bookID, rec.Rev)
-	if err := l.commit(rec, r.Text, req.OriginPath, identityRows(r)); err != nil {
+	if err := l.commit(rec, r.Text, req.OriginPath, req.renderer, identityRows(r)); err != nil {
 		return nil, err
 	}
 	msg := "Added to your library."
@@ -168,7 +178,8 @@ func identityRows(r *pipeline.Result) [][2]string {
 
 // commit is the publish point: one transaction inserts the revision,
 // supersedes the previous one, moves books.current_rev and appends a change.
-func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath string, ids [][2]string) error {
+// An empty originPath or renderer leaves the book's as it is.
+func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath, renderer string, ids [][2]string) error {
 	js, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -206,8 +217,9 @@ func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, o
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE books SET current_rev = ?, updated_at = ?, title = ?, sort_title = ?, authors = ?,
-			origin_path = COALESCE(NULLIF(?, ''), origin_path), metadata_push = 0 WHERE book_id = ?`,
-			rec.Rev, now, rec.Metadata.Title, rec.Metadata.SortTitle, authors, originPath, rec.BookID); err != nil {
+			origin_path = COALESCE(NULLIF(?, ''), origin_path), renderer_pref = COALESCE(NULLIF(?, ''), renderer_pref), metadata_push = 0
+			WHERE book_id = ?`,
+			rec.Rev, now, rec.Metadata.Title, rec.Metadata.SortTitle, authors, originPath, renderer, rec.BookID); err != nil {
 			return err
 		}
 		if ids != nil {
@@ -291,5 +303,5 @@ func (l *Library) commitDerived(rec *model.RevisionRecord, fromRev int) error {
 	if tf.MinHash == nil {
 		tf.MinHash = make([]uint64, epub.MinHashSize)
 	}
-	return l.commit(rec, tf, "", nil)
+	return l.commit(rec, tf, "", "", nil)
 }
