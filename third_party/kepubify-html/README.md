@@ -39,9 +39,14 @@ Every change is marked `MOD(ebook_sync)`:
 - **Text in CDATA sections** (`<![CDATA[a < b]]>`), which XHTML allows, is kept
   with `ParseOptionCDATA`. The original takes it for a comment. Where it is
   read as text, `&amp;` in it stays as it is.
+- **Elements that close themselves** (`<i/>`) are empty, as in XHTML, with
+  `ParseOptionLenientSelfClosing`. In the original this holds for `a`, `div`,
+  `p`, `script`, `span` and `title`; what follows `<style/>` or `<video/>`, it
+  takes for the inside of that element.
+- **`<br></br>`** is one line break with the same option, not two.
 
-Apart from CDATA sections, the result for documents within the limits is the
-same as the original's.
+Apart from these, the result for documents within the limits is the same as the
+original's.
 The tests, their data and the code generator of the original are left out.
 
 What this parser does not protect against is markup that turns into something

@@ -2412,7 +2412,26 @@ func (p *parser) parseCurrentToken() {
 	if p.hasSelfClosingToken {
 		// This is a parse error, but ignore it.
 		p.hasSelfClosingToken = false
+		// MOD(ebook_sync): in XHTML, an element that closes itself is empty,
+		// whichever it is: <i/> is <i></i>. HTML takes it for a start tag, and
+		// for some elements, such as <style/>, everything after it for text
+		// inside.
+		if p.lenientSelfClosing && !isVoidElement(p.tok.DataAtom) {
+			p.tokenizer.NextIsNotRawText()
+			p.parseImpliedToken(EndTagToken, p.tok.DataAtom, p.tok.Data)
+		}
 	}
+}
+
+// isVoidElement tells whether HTML has no end tag for an element, or whether
+// it is one that a document has once. MOD(ebook_sync)
+func isVoidElement(name a.Atom) bool {
+	switch name {
+	case a.Area, a.Base, a.Basefont, a.Bgsound, a.Br, a.Col, a.Embed, a.Frame, a.Hr, a.Image, a.Img, a.Input, a.Keygen,
+		a.Link, a.Meta, a.Param, a.Source, a.Track, a.Wbr, a.Html, a.Head, a.Body:
+		return true
+	}
+	return false
 }
 
 func (p *parser) parse() (err error) {
@@ -2423,6 +2442,7 @@ func (p *parser) parse() (err error) {
 			err = parserError(v)
 		}
 	}()
+	afterBr := false // MOD(ebook_sync)
 	// Iterate until EOF. Any other error will cause an early return.
 	for err != io.EOF {
 		// CDATA sections are allowed only in foreign content.
@@ -2438,6 +2458,14 @@ func (p *parser) parse() (err error) {
 				return err
 			}
 		}
+		// MOD(ebook_sync): in XHTML, <br></br> is one line break. HTML takes
+		// </br> for another <br>.
+		br := p.lenientSelfClosing && p.tok.DataAtom == a.Br
+		if br && afterBr && p.tok.Type == EndTagToken {
+			afterBr = false
+			continue
+		}
+		afterBr = br && p.tok.Type == StartTagToken
 		p.parseCurrentToken()
 	}
 	p.joinText() // MOD(ebook_sync)

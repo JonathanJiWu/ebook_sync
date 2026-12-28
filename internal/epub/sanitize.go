@@ -43,10 +43,11 @@ type Doc struct {
 }
 
 // ParseHTML parses a content document the way kepubify does, but keeps the
-// text in CDATA sections, which XHTML allows.
+// text in CDATA sections, which XHTML allows, and reads what is there for
+// readers without scripts.
 func ParseHTML(b []byte) (*html.Node, error) {
 	return html.ParseWithOptions(bytes.NewReader(b),
-		html.ParseOptionEnableScripting(true),
+		html.ParseOptionEnableScripting(false),
 		html.ParseOptionIgnoreBOM(true),
 		html.ParseOptionLenientSelfClosing(true),
 		html.ParseOptionCDATA(true))
@@ -92,19 +93,21 @@ func ToUTF8(b []byte) ([]byte, string, error) {
 
 // Elements removed together with their content.
 var dropElements = map[string]bool{
-	"script": true, "noscript": true, "iframe": true, "frame": true, "frameset": true,
-	"noframes": true, "noembed": true,
-	"object": true, "embed": true, "applet": true, "base": true, "template": true,
-	"audio": true, "video": true, "source": true, "track": true, "canvas": true,
-	"input": true, "button": true, "select": true, "textarea": true, "option": true,
-	"datalist": true, "output": true, "keygen": true, "portal": true, "param": true,
+	"script": true, "iframe": true, "frame": true, "frameset": true, "noframes": true, "noembed": true,
+	"embed": true, "base": true, "template": true, "source": true, "track": true, "param": true,
+	"input": true, "select": true, "textarea": true, "option": true,
+	"datalist": true, "output": true, "keygen": true, "portal": true,
 	// SVG animation can rewrite attributes (for example href to javascript:).
 	"animate": true, "animatemotion": true, "animatetransform": true, "animatecolor": true,
 	"set": true, "discard": true, "handler": true, "listener": true,
 }
 
-// Elements replaced by their children.
-var unwrapElements = map[string]bool{"form": true, "blink": true, "marquee": true}
+// Elements replaced by their children. What is inside many of them is there
+// for readers that cannot show the element, such as a picture for a film.
+var unwrapElements = map[string]bool{
+	"object": true, "applet": true, "audio": true, "video": true, "canvas": true, "noscript": true, "button": true,
+	"form": true, "blink": true, "marquee": true,
+}
 
 // Elements that HTML writes without an end tag. Inside a drawing or a formula
 // they are ordinary elements, but cannot be written with something inside.
@@ -378,6 +381,7 @@ func (s *docSanitizer) element(n *html.Node) fate {
 	case n.DataAtom == atom.Title && n.Namespace == "" && n.Parent.DataAtom != atom.Head:
 		return drop // from a second page in the same file; it is never shown
 	case unwrapElements[name]:
+		s.unsafe++
 		return unwrap
 	case name == "xmp", name == "plaintext":
 		// What is inside is text, but is not written as such.

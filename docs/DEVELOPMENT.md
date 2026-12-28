@@ -407,7 +407,7 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | AT-15 Remove on the Kobo | `gateway.TestRemoveOnKobo`, `gateway.TestDeleteAnswers200` | Simulated |
 | AT-16 Hub offline | `gateway.TestHubOffline`, `gateway.TestStoreOutageAndAuthExpiry`, `gateway.TestFirstSyncNeedsTheStore` | Simulated |
 | AT-17 Firewall | none | Not implemented |
-| AT-18 Malformed corpus | `epub.TestRejections`, `epub.TestXXEIgnored`, `epub.TestSanitize`, fuzz targets | Partial: no 200-file corpus yet |
+| AT-18 Malformed corpus | `epub.TestRejections`, `epub.TestXXEIgnored`, `epub.TestSanitize`, `epub.TestXHTML`, fuzz targets | Partial: no 200-file corpus yet |
 | AT-19 Battery | none | Needs hardware |
 | AT-20 Crash safety | `main.TestKilled`, `store.TestSavedForGood` | The real program is killed while it adds books and while a simulated Kobo syncs. A power cut right after a book was added was tried by hand on ext4, XFS and btrfs disks: nothing was lost in 18 tries |
 | AT-24 Rollback | `library.TestEditRollbackTrash`, `web.TestUploadAndActions` | Simulated |
