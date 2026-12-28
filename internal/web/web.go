@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -61,7 +62,7 @@ func New(h *hub.Hub, secret string, port int) *Server {
 	s := &Server{H: h, Secret: secret, Port: port, Version: "dev", OpenFolder: desktop.OpenFolder, mux: http.NewServeMux()}
 	m := s.mux
 	m.HandleFunc("GET /{$}", s.packed(s.index))
-	m.HandleFunc("GET /static/", s.packed(http.FileServerFS(static).ServeHTTP))
+	m.HandleFunc("GET /static/", s.packed(ownFile))
 	m.HandleFunc("GET /api/state", s.packed(s.state))
 	m.HandleFunc("GET /api/events", s.events)
 	m.HandleFunc("GET /api/books/{id}", s.packed(s.book))
@@ -192,6 +193,26 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(b)
+}
+
+// fileTypes are the types of the app's own files. Go would ask Windows for them,
+// and what other programs left there can be wrong: a browser takes no script or
+// style that is called anything else.
+var fileTypes = map[string]string{
+	".css": "text/css; charset=utf-8",
+	".js":  "text/javascript; charset=utf-8",
+	".png": "image/png",
+	".svg": "image/svg+xml",
+}
+
+var ownFiles = http.FileServerFS(static)
+
+// ownFile serves one of the app's own files.
+func ownFile(w http.ResponseWriter, r *http.Request) {
+	if kind := fileTypes[path.Ext(r.URL.Path)]; kind != "" {
+		w.Header().Set("Content-Type", kind)
+	}
+	ownFiles.ServeHTTP(w, r)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

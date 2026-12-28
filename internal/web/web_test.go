@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -160,6 +161,30 @@ func TestPageHeaders(t *testing.T) {
 				t.Errorf("%s: %s: %q, want %q", name, h, got, want)
 			}
 		}
+	}
+}
+
+// TestFileTypes: Go asks Windows what kind of file a .js or a .css is, and other
+// programs may have left something else there. The browser would then refuse the
+// app's script and style.
+func TestFileTypes(t *testing.T) {
+	s := newServer(t)
+	for name, want := range map[string]string{"app.js": "text/javascript; charset=utf-8", "app.css": "text/css; charset=utf-8", "icon.svg": "image/svg+xml", "icon-192.png": "image/png"} {
+		ext := filepath.Ext(name)
+		before := mime.TypeByExtension(ext)
+		if err := mime.AddExtensionType(ext, "application/x-other"); err != nil {
+			t.Fatal(err)
+		}
+		w := call(s, "GET", "/static/"+name, nil, signedIn)
+		if err := mime.AddExtensionType(ext, before); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Header().Get("Content-Type"); w.Code != http.StatusOK || got != want {
+			t.Errorf("%s: %d %q, want %q", name, w.Code, got, want)
+		}
+	}
+	if w := call(s, "GET", "/static/none.js", nil, signedIn); w.Code != http.StatusNotFound || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+		t.Errorf("a file that is not there: %d %v", w.Code, w.Header())
 	}
 }
 
