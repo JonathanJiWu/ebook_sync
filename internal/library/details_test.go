@@ -95,7 +95,7 @@ func TestRefusalsExplainThemselves(t *testing.T) {
 	}
 	res = IngestResult{}
 	res.problem(errors.New("disk full"), "The book could not be published")
-	if res.Outcome != OutcomeFailed || res.Code != "" || res.Message != "The book could not be published: disk full" {
+	if res.Outcome != OutcomeFailed || res.Code != "" || res.Message != "The book could not be published: disk full." {
 		t.Errorf("a failure became %+v", res)
 	}
 }

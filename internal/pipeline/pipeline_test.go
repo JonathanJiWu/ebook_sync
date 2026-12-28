@@ -39,6 +39,8 @@ func TestSniff(t *testing.T) {
 		{text, "book.mobi", "", "FMT-005"},
 		{text, "book.azw3", "", "FMT-005"},
 		{[]byte("%PDF-1.7"), "book.pdf", "", "FMT-001"},
+		{[]byte("PK\x03\x04rest"), "comic.CBZ", "", "FMT-001"},
+		{[]byte("Rar!\x1a\x07"), "comic.cbr", "", "FMT-001"},
 		{[]byte{0, 1, 2, 3, 0xff}, "blob.bin", "", "FMT-002"},
 	} {
 		f, err := Sniff(c.data, c.name)

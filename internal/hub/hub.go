@@ -137,7 +137,7 @@ func (h *Hub) Config() Config {
 	return h.Cfg
 }
 
-// WatchError is why the folder watcher stopped, if it did.
+// WatchError is why the Kobo folder is not being watched, if it is not.
 func (h *Hub) WatchError() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -276,15 +276,22 @@ func (h *Hub) restartWatcher() {
 	ctx, cancel := context.WithCancel(h.serveCtx)
 	done := make(chan struct{})
 	w := watch.New(h.L, cfg.KoboFolder, h.Log)
+	w.Report = func(err error) {
+		text := ""
+		if err != nil {
+			text = err.Error() + "."
+			h.Log.Error("the Kobo folder is not being watched", "err", err)
+		} else {
+			h.Log.Info("the Kobo folder is being watched again", "folder", cfg.KoboFolder)
+		}
+		h.mu.Lock()
+		h.watchErr = text
+		h.mu.Unlock()
+		h.L.Changed()
+	}
 	go func() {
 		defer close(done)
-		if err := w.Run(ctx); err != nil {
-			h.Log.Error("folder watcher stopped", "folder", cfg.KoboFolder, "err", err)
-			h.mu.Lock()
-			h.watchErr = err.Error()
-			h.mu.Unlock()
-			h.L.Changed()
-		}
+		w.Run(ctx)
 	}()
 	h.watchStop, h.watchDone = cancel, done
 }

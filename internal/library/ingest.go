@@ -71,7 +71,7 @@ func (r *IngestResult) problem(err error, what string) {
 		r.Outcome, r.Message, r.Code = OutcomeRejected, rej.Message, rej.Code
 		return
 	}
-	r.Outcome, r.Message = OutcomeFailed, what+": "+err.Error()
+	r.Outcome, r.Message = OutcomeFailed, what+": "+store.Why(err)+"."
 }
 
 // Ingest runs identity resolution and the pipeline, and publishes.
@@ -89,14 +89,7 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	req.Filename = pipeline.FileName(req.Filename)
 	srcSHA := store.SHA256Hex(req.Data)
 	res := &IngestResult{}
-	finish := func() (*IngestResult, error) {
-		id, err := l.recordIntake(req, srcSHA, res)
-		res.IntakeID = id
-		if err == nil {
-			l.Changed()
-		}
-		return res, err
-	}
+	finish := func() (*IngestResult, error) { return l.finish(req, srcSHA, res) }
 	// Rule 1: the exact file is already known. A book the Trash no longer
 	// gives back does not count.
 	if req.UpdateOf == "" && !req.ForceNew {
@@ -183,7 +176,39 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	return finish()
 }
 
+// Refuse records a file that could not be read, or need not be, and why. err
+// is a *model.Reject if the reason lies in the file itself.
+func (l *Library) Refuse(req IngestRequest, err error) (*IngestResult, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	req.Filename = pipeline.FileName(req.Filename)
+	res := &IngestResult{}
+	res.problem(err, "The file could not be read")
+	return l.finish(req, "", res)
+}
+
+// finish records what happened to a file.
+func (l *Library) finish(req IngestRequest, srcSHA string, res *IngestResult) (*IngestResult, error) {
+	id, err := l.recordIntake(req, srcSHA, res)
+	res.IntakeID = id
+	if err == nil {
+		l.Changed()
+	}
+	return res, err
+}
+
 func (l *Library) recordIntake(req IngestRequest, srcSHA string, res *IngestResult) (int64, error) {
+	now := model.FormatTime(l.now())
+	if req.OriginPath != "" && (res.Outcome == OutcomeRejected || res.Outcome == OutcomeFailed) {
+		// A file in the Kobo folder is tried again. The same trouble with it
+		// is recorded once.
+		var id int64
+		err := l.S.DB.QueryRow(`UPDATE intake SET at = ? WHERE id = (SELECT MAX(id) FROM intake WHERE origin_path = ?)
+			AND outcome = ? AND source_sha256 = ? AND message = ? RETURNING id`, now, req.OriginPath, res.Outcome, srcSHA, res.Message).Scan(&id)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return id, err
+		}
+	}
 	opts := ""
 	if res.Options != nil {
 		b, _ := json.Marshal(res.Options)
@@ -191,7 +216,7 @@ func (l *Library) recordIntake(req IngestRequest, srcSHA string, res *IngestResu
 	}
 	r, err := l.S.DB.Exec(`INSERT INTO intake(at, filename, origin_path, source_sha256, created_by, outcome, reason, candidate, options, book_id, rev, message)
 		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, 0), ?)`,
-		model.FormatTime(l.now()), req.Filename, req.OriginPath, srcSHA, req.CreatedBy, res.Outcome, res.Reason, res.Candidate, opts, res.BookID, res.Rev, res.Message)
+		now, req.Filename, req.OriginPath, srcSHA, req.CreatedBy, res.Outcome, res.Reason, res.Candidate, opts, res.BookID, res.Rev, res.Message)
 	if err != nil {
 		return 0, err
 	}
@@ -461,6 +486,7 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 		return res, nil // the question stays, since another answer may work
 	}
 	_, _ = l.S.DB.Exec(`UPDATE intake SET outcome = ?, message = ? WHERE id = ?`, OutcomeResolved, "Resolved: "+res.Message, id)
+	_, _ = l.S.DB.Exec(`UPDATE watched_files SET book_id = ? WHERE path = ?`, res.BookID, origin)
 	l.Changed()
 	return res, nil
 }

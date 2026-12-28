@@ -203,7 +203,7 @@ async function refresh() {
     if (e.status === 401) signedOut(e.data);
     return;
   }
-  for (const k of ["books", "trash", "intake", "missing", "devices", "events", "addresses"]) s[k] = s[k] || [];
+  for (const k of ["books", "trash", "intake", "missing", "refused", "devices", "events", "addresses"]) s[k] = s[k] || [];
   state = s;
   document.documentElement.dataset.platform = s.platform;
   render();
@@ -1017,7 +1017,7 @@ function openUSB() {
   d.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-// ---- needs a decision ----
+// ---- needs attention ----
 
 function renderAttention() {
   const pendingIntake = state.intake.filter((i) => i.outcome === "needs_input");
@@ -1037,19 +1037,49 @@ function renderAttention() {
     return el("div", { class: "notice" }, el("strong", {}, i.filename), el("p", {}, i.message), choices,
       el("div", { class: "row-actions" }, button("Ignore this file", () => decide("dismiss"), "link")));
   }));
-  $("#missing").replaceChildren(...state.missing.map((m) => el("div", { class: "notice" },
+  $("#refused").replaceChildren(...refusedNotice());
+  $("#missing").replaceChildren(...missingNotices());
+  $("#attention").hidden = !pendingIntake.length && !state.refused.length && !state.missing.length;
+}
+
+// Files in the Kobo folder that could not be added.
+function refusedNotice() {
+  const list = state.refused;
+  if (!list.length) return [];
+  const line = (r) => el("li", {}, el("strong", {}, r.filename), `: ${r.message}`);
+  const first = list.length > 4 ? 3 : 4;
+  const rest = list.slice(first).map(line);
+  if (state.refused_count > list.length) rest.push(el("li", {}, `And ${plural(state.refused_count - list.length, "more file")}.`));
+  return [el("div", { class: "notice" },
+    el("strong", {}, list.length === 1 ? "A file in your Kobo folder can’t be added" : `${state.refused_count} files in your Kobo folder can’t be added`),
+    el("ul", {}, list.slice(0, first).map(line)),
+    rest.length ? el("details", {}, el("summary", {}, "Show the others"), el("ul", {}, rest)) : null,
+    el("div", { class: "row-actions" },
+      button("OK, hide this", () => api("POST", "/api/refused/dismiss", { id: list[0].id }).then(scheduleRefresh).catch(fail))))];
+}
+
+// Books whose file left the Kobo folder: one question for each, unless there
+// are many.
+function missingNotices() {
+  const keep = (list) => api("POST", "/api/missing/forget", { paths: list.map((m) => m.path) }).then(scheduleRefresh).catch(fail);
+  const one = (m) => el("div", { class: "notice" },
     el("strong", {}, m.title),
     el("p", {}, "Its file was removed from your Kobo folder. Do you also want to delete the book from your library and your Kobo?"),
     el("div", { class: "row-actions" },
       button("Delete the book", async () => {
         try {
           await act(m.book_id, "trash", { confirm: true });
-          await api("POST", "/api/missing/forget", { path: m.path });
-          scheduleRefresh();
+          await keep([m]);
         } catch { /* reported */ }
       }, "danger"),
-      button("Keep it", () => api("POST", "/api/missing/forget", { path: m.path }).then(scheduleRefresh).catch(fail))))));
-  $("#attention").hidden = pendingIntake.length === 0 && state.missing.length === 0;
+      button("Keep it", () => keep([m]))));
+  const all = state.missing;
+  if (all.length <= 3) return all.map(one);
+  return [el("div", { class: "notice" },
+    el("strong", {}, `The files of ${all.length} books were removed from your Kobo folder`),
+    el("p", {}, "The books stay in your library and on your Kobo unless you delete them here."),
+    el("details", {}, el("summary", {}, "Decide for each book"), all.map(one)),
+    el("div", { class: "row-actions" }, button("Keep them all", () => keep(all))))];
 }
 
 // ---- library ----
@@ -1443,7 +1473,7 @@ async function upload(files) {
       const r = await api("POST", "/api/books", f, { "X-Filename": encodeURIComponent(f.name), "Content-Type": "application/octet-stream" });
       const kind = { published: "ok", resolved: "ok", duplicate: "info", needs_input: "warn" }[r.outcome] || "bad";
       if (r.outcome === "needs_input") row.dataset.intake = String(r.intake_id);
-      finishUpload(row, kind, r.outcome === "needs_input" ? `${r.message} See “Needs your decision”.` : r.message || r.outcome);
+      finishUpload(row, kind, r.outcome === "needs_input" ? `${r.message} See “Needs your attention”.` : r.message || r.outcome);
     } catch (e) {
       finishUpload(row, "bad", e.message);
     }

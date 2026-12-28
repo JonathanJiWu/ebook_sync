@@ -62,8 +62,26 @@ func ebsync(t *testing.T, env []string, args ...string) (string, int) {
 // program is "ebsync serve", running.
 type program struct {
 	cmd    *exec.Cmd
-	output bytes.Buffer // to be read once it has ended
+	output output
 	ended  chan struct{}
+}
+
+// output is what a program says, readable while it runs.
+type output struct {
+	mu   sync.Mutex
+	text bytes.Buffer
+}
+
+func (o *output) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.Write(p)
+}
+
+func (o *output) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.text.String()
 }
 
 // startServe starts "ebsync serve" and waits until a Kobo can reach it.

@@ -151,6 +151,22 @@ once, and the Kobo gets the new file as an update at the next Sync. If the origi
 Activity says so: adding the book again repairs both. Damaged files stay in `blobs/tmp/` for 30
 days.
 
+### The Kobo folder
+
+The hub watches `kobo_folder` and its subfolders (`internal/watch`), and also looks through them
+every minute. It adds a new or changed file once that has been the same for two seconds.
+
+- **A file that cannot be added** is listed in the app, with the reason, until it is fixed,
+  removed or hidden with *OK*. The Kobo's other formats (PDF, CBZ, CBR) are listed too.
+- **A file that cannot be read or saved now**, because another program still writes it or the disk
+  is full, is tried again: after 5 seconds, then with pauses that double, up to an hour.
+- **If the program dies while it adds a file**, it tries that file once more at the next start. After
+  the second time it leaves the file alone, so that no file can keep it from starting.
+- **Deleting a file** does not delete its book: the app asks. It does not ask when the file was
+  moved or renamed inside the folder, or when a copy of it is still there.
+- **If the folder cannot be opened**, because its drive or network folder is not there, the app says
+  so. No book counts as removed then, and the hub tries again every minute.
+
 ### Settings
 
 `config.json` (written with defaults on first run):

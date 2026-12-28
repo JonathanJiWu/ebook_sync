@@ -45,6 +45,21 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	return err
 }
 
+// Why says what went wrong with a file, for use in a sentence: without the
+// name of the file, which is often that of a temporary one and tells the user
+// nothing, and without the full stop that ends the messages of Windows.
+func Why(err error) string {
+	var path *fs.PathError
+	var link *os.LinkError
+	switch {
+	case errors.As(err, &path):
+		err = path.Err
+	case errors.As(err, &link):
+		err = link.Err
+	}
+	return strings.TrimSuffix(err.Error(), ".")
+}
+
 // Sweep deletes files that a program which was stopped left half-written, once
 // they are a day old, and damaged ones that were set aside, after 30 days.
 func (s *Store) Sweep(now time.Time) error {

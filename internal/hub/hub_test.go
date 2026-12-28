@@ -670,6 +670,27 @@ func TestSettingsMoveTheWatcher(t *testing.T) {
 		t.Errorf("watch error %q", e)
 	}
 
+	// A folder that cannot be opened is reported, until another one is chosen.
+	drive := filepath.Join(t.TempDir(), "drive")
+	if err := os.WriteFile(drive, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.Cfg.KoboFolder = filepath.Join(drive, "Books") // as when its drive is gone
+	h.mu.Unlock()
+	h.restartWatcher()
+	for deadline := time.Now().Add(20 * time.Second); !strings.HasPrefix(h.WatchError(), h.Config().KoboFolder+" cannot be opened: "); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("watch error %q for a folder that cannot be opened", h.WatchError())
+		}
+	}
+	if _, err := h.UpdateSettings(Settings{KoboFolder: moved, NewBookCap: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if e := h.WatchError(); e != "" {
+		t.Errorf("watch error %q with a good folder", e)
+	}
+
 	cancel()
 	if err := <-served; err != nil {
 		t.Fatalf("serve: %v", err)

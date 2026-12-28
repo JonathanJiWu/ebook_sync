@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS intake (
   message       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS intake_outcome ON intake(outcome, id);
+CREATE INDEX IF NOT EXISTS intake_origin ON intake(origin_path, id);
 
 CREATE TABLE IF NOT EXISTS watched_files (
   path          TEXT PRIMARY KEY,
@@ -190,6 +191,7 @@ CREATE TABLE IF NOT EXISTS watched_files (
   seen_at       TEXT NOT NULL,
   missing_since TEXT
 );
+CREATE INDEX IF NOT EXISTS watched_files_book ON watched_files(book_id);
 
 CREATE TABLE IF NOT EXISTS kv (
   key   TEXT PRIMARY KEY,

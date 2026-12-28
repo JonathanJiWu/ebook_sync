@@ -2,8 +2,10 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +22,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
+	"github.com/JonathanJiWu/ebook_sync/internal/watch"
 )
 
 const (
@@ -516,4 +519,84 @@ func stateOf(t *testing.T, s http.Handler) stateView {
 		t.Fatal(err)
 	}
 	return st
+}
+
+// TestFolderNotices: the app lists files in the Kobo folder that could not be
+// added, and books whose files are gone, until the user has seen them.
+func TestFolderNotices(t *testing.T) {
+	s := newServer(t)
+	folder := s.H.Config().KoboFolder
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w := watch.New(s.H.L, folder, nil)
+	w.Stable, w.GoneFor = 10*time.Millisecond, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	put := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(folder, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	until := func(what string, ok func(stateView) bool) stateView {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			v := stateOf(t, s)
+			if ok(v) {
+				return v
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not within 20 seconds; refused %+v, missing %+v", what, v.Refused, v.Missing)
+			}
+		}
+	}
+	post := func(path, body string) {
+		t.Helper()
+		if w := call(s, "POST", path, []byte(body), posting); w.Code != 200 {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+		}
+	}
+
+	const refused = 120
+	for i := range refused {
+		put(fmt.Sprintf("paper %03d.pdf", i), []byte("%PDF-1.7"))
+	}
+	v := until("the refused files", func(v stateView) bool { return v.RefusedCount == refused })
+	if len(v.Refused) != 100 || v.Refused[0].Filename != "paper 119.pdf" || !strings.Contains(v.Refused[0].Message, "PDF") {
+		t.Errorf("%d refused files in the list, the first %+v", len(v.Refused), v.Refused[0])
+	}
+	put("later.pdf", []byte("%PDF-1.7"))
+	until("a later file", func(v stateView) bool { return v.RefusedCount == refused+1 })
+	post("/api/refused/dismiss", fmt.Sprintf(`{"id": %d}`, v.Refused[0].ID))
+	if v := stateOf(t, s); len(v.Refused) != 1 || v.RefusedCount != 1 || v.Refused[0].Filename != "later.pdf" {
+		t.Errorf("after dismissing the files in the list: %+v", v.Refused)
+	}
+
+	for i := range 3 {
+		put(fmt.Sprintf("%d.epub", i), testbooks.EPUB(testbooks.Spec{Title: fmt.Sprintf("Harbor %d", i), Author: "Ada Writer", Language: "en",
+			UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-00000000000%d", i), Chapters: testbooks.Prose(uint64(i), 3, nil)}))
+	}
+	until("the books", func(v stateView) bool { return len(v.Books) == 3 })
+	for i := range 3 {
+		if err := os.Remove(filepath.Join(folder, fmt.Sprintf("%d.epub", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v = until("the files that are gone", func(v stateView) bool { return len(v.Missing) == 3 })
+	paths, err := json.Marshal(map[string][]string{"paths": {v.Missing[0].Path, v.Missing[1].Path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("/api/missing/forget", string(paths))
+	left := stateOf(t, s).Missing
+	if len(left) != 1 || left[0].Path != v.Missing[2].Path {
+		t.Errorf("after keeping two books: %+v", left)
+	}
+	if n := len(stateOf(t, s).Books); n != 3 {
+		t.Errorf("%d books, want 3", n)
+	}
 }

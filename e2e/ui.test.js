@@ -437,6 +437,37 @@ describe("ebook_sync app", () => {
     await card("Notes from the Harbour").waitFor();
   });
 
+  it("tells about files in the Kobo folder that it cannot add", async () => {
+    const inFolder = (name) => path.join(dirs.kobo, name);
+    fs.writeFileSync(inFolder("Broken Lantern.epub"), "PK\x03\x04 and nothing else");
+    fs.writeFileSync(inFolder("Tax form.pdf"), "%PDF-1.7");
+    const notice = page.locator("#refused .notice");
+    await waitText("#refused .notice", "2 files in your Kobo folder", 15000);
+    const text = await notice.textContent();
+    assert.match(text, /Broken Lantern\.epub/);
+    assert.match(text, /Tax form\.pdf: PDF files are not supported/);
+    await shot("refused");
+    await notice.locator("text=OK, hide this").click();
+    await page.locator("#attention").waitFor({ state: "hidden" });
+    fs.rmSync(inFolder("Broken Lantern.epub"));
+    fs.rmSync(inFolder("Tax form.pdf"));
+  });
+
+  it("asks once about many files that left the Kobo folder", async () => {
+    const notes = ["Fog All Night", "Two Boats", "A New Lamp", "Rain on the Glass"];
+    const file = (title) => path.join(dirs.kobo, `${title} - Lena Park.txt`);
+    for (const title of notes) fs.writeFileSync(file(title), `${title}\n\nby Lena Park\n\nThis is all there is to say about ${title.toLowerCase()}.\n`);
+    for (const title of notes) await card(title).waitFor({ timeout: 15000 });
+    for (const title of notes) fs.rmSync(file(title));
+    await waitText("#missing > .notice > strong", "The files of 4 books were removed", 15000);
+    assert.equal(await page.locator("#missing > .notice").count(), 1);
+    await page.click("#missing >> text=Decide for each book");
+    await shot("missing");
+    await page.click("#missing >> text=Keep them all");
+    await page.locator("#attention").waitFor({ state: "hidden" });
+    for (const title of notes) await card(title).waitFor();
+  });
+
   it("watches a new Kobo folder after a settings change", async () => {
     await settings({ folder: dirs.kobo2 });
     await page.locator("#settings").waitFor({ state: "hidden" });

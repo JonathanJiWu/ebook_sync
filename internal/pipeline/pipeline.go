@@ -95,16 +95,35 @@ func guarded[T any](log *slog.Logger, filename string, crashed error, stage func
 // book's name), not a TXT book.
 var bookExtensions = map[string]bool{".epub": true, ".kepub": true, ".mobi": true, ".azw": true, ".azw3": true, ".prc": true}
 
+var (
+	errPDF   = model.Rejectf("FMT-001", model.RejectUnsupported, "PDF files are not supported; the Kobo can open PDFs copied over USB.")
+	errComic = model.Rejectf("FMT-001", model.RejectUnsupported, "Comic files (CBZ, CBR) are not supported; the Kobo can open them when they are copied over USB.")
+)
+
+// Unsupported refuses, by its name, a file in a format that the Kobo can open
+// but ebook_sync does not handle.
+func Unsupported(filename string) error {
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".pdf":
+		return errPDF
+	case ".cbz", ".cbr":
+		return errComic
+	}
+	return nil
+}
+
 // Sniff identifies the format of a file by content (then extension).
 func Sniff(data []byte, filename string) (string, error) {
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch {
+	case ext == ".cbz", ext == ".cbr":
+		return "", errComic
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return "epub", nil
 	case len(data) >= 68 && string(data[60:68]) == "BOOKMOBI", bytes.HasPrefix(data, []byte("TPZ")):
 		return "mobi", nil
 	case bytes.HasPrefix(data, []byte("%PDF")):
-		return "", model.Rejectf("FMT-001", model.RejectUnsupported, "PDF files are not supported; the Kobo can open PDFs copied over USB.")
+		return "", errPDF
 	case ext == ".txt" || ext == ".text":
 		return "txt", nil
 	case bookExtensions[ext]:

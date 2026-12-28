@@ -116,7 +116,7 @@ func ReadZip(data []byte, lim Limits) (*Files, error) {
 func readZip(data []byte, lim Limits, want func(name string) bool) (*Files, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, model.Rejectf("ZIP-001", model.RejectDamaged, "This file is damaged: it is not a readable ZIP/EPUB archive (%v).", err)
+		return nil, model.Rejectf("ZIP-001", model.RejectDamaged, "This file is damaged: it cannot be opened as an EPUB (%v). If you downloaded it, download it again.", err)
 	}
 	if len(zr.File) > lim.MaxEntries {
 		return nil, model.Rejectf("ZIP-002", model.RejectUnsafe, "This book has %d files inside; the limit is %d.", len(zr.File), lim.MaxEntries)

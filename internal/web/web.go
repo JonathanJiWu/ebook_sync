@@ -68,6 +68,7 @@ func New(h *hub.Hub, secret string, port int) *Server {
 	m.HandleFunc("POST /api/books/{id}/devices/{dev}/{action}", s.deviceBookAction)
 	m.HandleFunc("POST /api/intake/{id}", s.intakeDecision)
 	m.HandleFunc("POST /api/missing/forget", s.forgetMissing)
+	m.HandleFunc("POST /api/refused/dismiss", s.dismissRefused)
 	m.HandleFunc("POST /api/devices/{id}/forget", s.forgetDevice)
 	m.HandleFunc("GET /api/volumes", s.localOnly(s.volumes))
 	m.HandleFunc("POST /api/pair", s.localOnly(s.pair))
@@ -431,20 +432,22 @@ type stateView struct {
 	Trash   []bookView          `json:"trash"`
 	Intake  []library.IntakeRow `json:"intake"`
 	Missing []watch.Missing     `json:"missing"`
+	Refused []watch.Refused     `json:"refused"` // the latest maxRefused
 	Devices []deviceView        `json:"devices"`
 	Events  []library.EventRow  `json:"events"`
 	Folder  string              `json:"folder"`
 	Ports   [2]int              `json:"ports"`
 
-	Version    string        `json:"version"`
-	Platform   string        `json:"platform"`
-	DataDir    string        `json:"data_dir"`
-	Addresses  []string      `json:"addresses"` // this computer's LAN addresses
-	Settings   hub.Settings  `json:"settings"`
-	Watching   bool          `json:"watching"`
-	WatchError string        `json:"watch_error,omitempty"`
-	TrashDays  int           `json:"trash_days"`
-	Limits     settingLimits `json:"limits"`
+	Version      string        `json:"version"`
+	Platform     string        `json:"platform"`
+	DataDir      string        `json:"data_dir"`
+	Addresses    []string      `json:"addresses"` // this computer's LAN addresses
+	Settings     hub.Settings  `json:"settings"`
+	Watching     bool          `json:"watching"`
+	WatchError   string        `json:"watch_error,omitempty"`
+	RefusedCount int           `json:"refused_count"`
+	TrashDays    int           `json:"trash_days"`
+	Limits       settingLimits `json:"limits"`
 	// Online is set when ebook_sync runs online.
 	Online *onlineView `json:"online,omitempty"`
 }
@@ -460,6 +463,9 @@ type settingLimits struct {
 	MaxNewBookCap int `json:"max_new_book_cap"`
 	MaxUploadMB   int `json:"max_upload_mb"`
 }
+
+// maxRefused is how many files that could not be added the app lists at once.
+const maxRefused = 100
 
 // quietEvents are bookkeeping that would crowd the Activity list.
 var quietEvents = map[string]bool{"batch_acked": true, "filtered": true}
@@ -532,6 +538,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(out.Books, func(i, j int) bool { return out.Books[i].UpdatedAt > out.Books[j].UpdatedAt })
 	out.Intake, _ = s.H.L.Intake(30)
 	out.Missing, _ = watch.MissingFiles(s.H.L)
+	out.Refused, _ = watch.RefusedFiles(s.H.L)
+	out.RefusedCount = len(out.Refused)
+	out.Refused = out.Refused[:min(len(out.Refused), maxRefused)]
 	out.Events = s.activity(40)
 	// Lists are [] rather than null in JSON.
 	if out.Intake == nil {
@@ -539,6 +548,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	if out.Missing == nil {
 		out.Missing = []watch.Missing{}
+	}
+	if out.Refused == nil {
+		out.Refused = []watch.Refused{}
 	}
 	if out.Devices == nil {
 		out.Devices = []deviceView{}
@@ -713,6 +725,8 @@ type actionBody struct {
 	Series   *string  `json:"series"`
 	Index    *float64 `json:"series_index"`
 	Path     string   `json:"path"`
+	Paths    []string `json:"paths"`
+	ID       int64    `json:"id"`
 	Volume   string   `json:"volume"`
 	IP       string   `json:"ip"`
 	Force    bool     `json:"force"`
@@ -833,7 +847,23 @@ func (s *Server) forgetMissing(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	if err := watch.Forget(s.H.L, body.Path); err != nil {
+	if body.Path != "" {
+		body.Paths = append(body.Paths, body.Path)
+	}
+	if err := watch.Forget(s.H.L, body.Paths...); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+}
+
+func (s *Server) dismissRefused(w http.ResponseWriter, r *http.Request) {
+	body, err := readBody(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := watch.Dismiss(s.H.L, body.ID); err != nil {
 		fail(w, err)
 		return
 	}

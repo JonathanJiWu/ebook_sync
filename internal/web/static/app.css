@@ -265,7 +265,10 @@ main > section { margin: 1.6rem 0; }
 
 /* Needs a decision */
 .notice { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: var(--radius); padding: .85rem 1rem; margin-bottom: .6rem; box-shadow: var(--shadow); }
-.notice > strong { overflow-wrap: anywhere; }
+.notice > strong, .notice li { overflow-wrap: anywhere; }
+.notice ul { margin: .4rem 0; padding-left: 1.2rem; }
+.notice summary { cursor: pointer; color: var(--accent); width: fit-content; }
+.notice .notice { margin: .6rem 0 0; box-shadow: none; }
 .choices { display: grid; gap: .6rem; margin-top: .6rem; }
 .choice { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: .5rem; background: var(--panel-2); }
 .preview { white-space: pre-wrap; font: .84rem/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--bg); padding: .45rem .55rem; border-radius: 6px; max-height: 6.5rem; overflow: auto; margin-top: .4rem; }

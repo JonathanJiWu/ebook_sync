@@ -61,7 +61,8 @@ stops ebook_sync. `README-Windows.txt`, in the zip, says how to start ebook_sync
 
 - Click **Add books**, or drag book files onto the ebook_sync page.
 - Or save them in your Kobo folder, `C:\Users\<you>\Books\Kobo`. ebook_sync adds what you put
-  there by itself. You can choose another folder in Settings.
+  there by itself, and tells you if it can't add a file. You can choose another folder in
+  Settings.
 
 Then tap **Sync** on your Kobo. In ebook_sync, each book says where it is:
 

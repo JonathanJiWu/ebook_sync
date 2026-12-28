@@ -1,8 +1,13 @@
 package watch
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,77 +16,482 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
+// folder is a watched Kobo folder whose clock the test turns.
+type folder struct {
+	*testing.T
+	w    *Watcher
+	l    *library.Library
+	root string
+	log  bytes.Buffer
+	now  time.Time
+}
+
+func newFolder(t *testing.T) *folder {
+	t.Helper()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	f := &folder{T: t, l: library.New(s), root: filepath.Join(t.TempDir(), "Kobo"), now: time.Now()}
+	f.w = New(f.l, f.root, slog.New(slog.NewTextHandler(&f.log, nil)))
+	if err := os.MkdirAll(f.root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// put writes a file into the folder, with a modification time of its own.
+func (f *folder) put(name string, data []byte) string {
+	f.Helper()
+	p := filepath.Join(f.root, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		f.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		f.Fatal(err)
+	}
+	f.now = f.now.Add(time.Second)
+	if err := os.Chtimes(p, f.now, f.now); err != nil {
+		f.Fatal(err)
+	}
+	return p
+}
+
+func (f *folder) remove(name string) {
+	f.Helper()
+	if err := os.Remove(filepath.Join(f.root, name)); err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *folder) move(from, to string) {
+	f.Helper()
+	p := filepath.Join(f.root, to)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		f.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(f.root, from), p); err != nil {
+		f.Fatal(err)
+	}
+}
+
+// look has the watcher look at the folder, and again after some time.
+func (f *folder) look(after time.Duration) {
+	f.w.look(f.now)
+	f.now = f.now.Add(after)
+	f.w.Settle(context.Background(), f.now)
+}
+
+// settled is long enough for a new file to be added and for one that is gone
+// to be asked about.
+const settled = time.Minute
+
+func (f *folder) books() []*library.Book {
+	f.Helper()
+	books, err := f.l.Books(nil, "active")
+	if err != nil {
+		f.Fatal(err)
+	}
+	return books
+}
+
+func (f *folder) wantBooks(n int, when string) {
+	f.Helper()
+	if got := len(f.books()); got != n {
+		f.Fatalf("%s: %d books in the library, want %d\n%s", when, got, n, f.log.String())
+	}
+}
+
+// wantMissing checks which files the app asks about, by the title of their
+// book.
+func (f *folder) wantMissing(when string, titles ...string) {
+	f.Helper()
+	m, err := MissingFiles(f.l)
+	if err != nil {
+		f.Fatal(err)
+	}
+	var got []string
+	for _, x := range m {
+		got = append(got, x.Title)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(titles) {
+		f.Fatalf("%s: the app asks about %v, want %v", when, got, titles)
+	}
+}
+
+// wantRefused checks which files the app lists as not added, the latest
+// first: "name: a part of the message".
+func (f *folder) wantRefused(when string, want ...string) []Refused {
+	f.Helper()
+	list, err := RefusedFiles(f.l)
+	if err != nil {
+		f.Fatal(err)
+	}
+	ok := len(list) == len(want)
+	for i := 0; ok && i < len(list); i++ {
+		name, part, _ := strings.Cut(want[i], ": ")
+		ok = list[i].Filename == name && strings.Contains(list[i].Message, part)
+	}
+	if !ok {
+		f.Fatalf("%s: refused %+v, want %q\n%s", when, list, want, f.log.String())
+	}
+	return list
+}
+
+func (f *folder) intakeRows() int {
+	f.Helper()
+	rows, err := f.l.Intake(1000)
+	if err != nil {
+		f.Fatal(err)
+	}
+	return len(rows)
+}
+
 func book(edits map[int]int) []byte {
 	return testbooks.EPUB(testbooks.Spec{Title: "Folder Book", Author: "Ada Writer", Language: "en",
 		UniqueID: "urn:uuid:dddddddd-4444-4444-8444-444444444444", Chapters: testbooks.Prose(5, 4, edits)})
 }
 
+// numbered makes different books.
+func numbered(i int) []byte {
+	return testbooks.EPUB(testbooks.Spec{Title: fmt.Sprintf("Harbor %02d", i), Author: "Ada Writer", Language: "en",
+		UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", i), Chapters: testbooks.Prose(uint64(i), 4, nil)})
+}
+
 func TestFolderImport(t *testing.T) {
-	s, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+	f := newFolder(t)
+	p := f.put("Series/folder-book.epub", book(nil))
+	f.put("other.epub.crdownload", []byte("partial"))
+	f.put("cover.jpg", []byte("a picture"))
+	f.look(time.Second)
+	f.wantBooks(0, "before the file was stable")
+	f.look(3 * time.Second)
+	f.wantBooks(1, "once it was")
+	b := f.books()[0]
+	if b.OriginPath != p {
+		t.Fatalf("the book is from %s, want %s", b.OriginPath, p)
 	}
-	defer s.Close()
-	l := library.New(s)
-	root := t.TempDir()
-	w := New(l, root, nil)
-	sub := filepath.Join(root, "Series")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(sub, "folder-book.epub")
-	if err := os.WriteFile(p, book(nil), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "other.epub.crdownload"), []byte("partial"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	w.Scan()
-	w.Settle(time.Now()) // not stable for long enough yet
-	if books, _ := l.Books(nil, "active"); len(books) != 0 {
-		t.Fatal("imported before the file was stable")
-	}
-	w.Settle(time.Now().Add(3 * time.Second))
-	books, _ := l.Books(nil, "active")
-	if len(books) != 1 || books[0].OriginPath != p {
-		t.Fatalf("books %+v", books)
-	}
-	id := books[0].BookID
 
 	// The same path with new contents: an update of the same book (rule 3).
-	time.Sleep(10 * time.Millisecond)
-	if err := os.WriteFile(p, book(map[int]int{2: 1}), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	w.Scan()
-	w.Settle(time.Now().Add(3 * time.Second))
-	b, _ := l.Book(nil, id)
-	if b.CurrentRev != 2 {
+	f.put("Series/folder-book.epub", book(map[int]int{2: 1}))
+	f.look(settled)
+	if b, _ := f.l.Book(nil, b.BookID); b.CurrentRev != 2 {
 		t.Fatalf("rev %d after the file changed", b.CurrentRev)
 	}
 	// An unchanged file is not imported again.
-	w.Scan()
-	w.Settle(time.Now().Add(3 * time.Second))
-	if rows, _ := l.Intake(50); len(rows) != 2 {
-		t.Fatalf("%d intake rows", len(rows))
+	f.look(settled)
+	if n := f.intakeRows(); n != 2 {
+		t.Fatalf("%d intake rows", n)
 	}
 
 	// Deleting the file is reported, not propagated.
-	if err := os.Remove(p); err != nil {
+	f.remove("Series/folder-book.epub")
+	f.look(settled)
+	f.wantMissing("after deleting the file", "Folder Book")
+	f.wantBooks(1, "after deleting the file")
+	if err := Forget(f.l, p); err != nil {
 		t.Fatal(err)
 	}
-	w.Scan()
-	m, err := MissingFiles(l)
-	if err != nil || len(m) != 1 || m[0].BookID != id {
-		t.Fatalf("missing %+v %v", m, err)
-	}
-	if b, _ := l.Book(nil, id); b.Status != "active" {
-		t.Fatal("deleting the file deleted the book")
-	}
-	if err := Forget(l, p); err != nil {
+	f.wantMissing("after \"Keep it\"")
+	f.look(settled)
+	f.wantMissing("later")
+}
+
+// A file that cannot be added is listed for the user, with the reason, for as
+// long as it lies in the folder and the user has not seen it.
+func TestRefusedFiles(t *testing.T) {
+	f := newFolder(t)
+	f.put("broken.epub", book(nil)[:3000])
+	f.put("paper.pdf", []byte("%PDF-1.7"))
+	f.put("comic.cbz", []byte("PK\x03\x04"))
+	large := f.put("large.epub", nil)
+	if err := os.Truncate(large, 301<<20); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := MissingFiles(l); len(m) != 0 {
-		t.Fatal("forget did not clear the report")
+	all := []string{"paper.pdf: PDF files are not supported", "large.epub: larger than 300 MB", "comic.cbz: Comic files (CBZ, CBR) are not supported", "broken.epub: damaged"}
+	for range 3 {
+		f.look(settled)
 	}
+	f.wantBooks(0, "with only files that cannot be added")
+	list := f.wantRefused("after three looks", all...)
+	if n := f.intakeRows(); n != 4 {
+		t.Fatalf("%d intake rows for four files", n)
+	}
+
+	// A good file in its place, or none, ends it.
+	f.put("broken.epub", book(nil))
+	f.remove("large.epub")
+	f.look(settled)
+	f.wantBooks(1, "with a good file in place of the damaged one")
+	f.wantRefused("then", all[0], all[2])
+
+	// "OK" hides the files listed so far, but not what comes later.
+	if err := Dismiss(f.l, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.wantRefused("after \"OK\"")
+	f.look(settled)
+	f.wantRefused("later")
+	f.put("broken.epub", book(nil)[:2000])
+	f.look(settled)
+	f.wantRefused("when a file is damaged now", all[3])
+	f.wantBooks(1, "then")
+}
+
+// A file that another program still holds is added as soon as it can be read.
+// The user hears of it only when that takes long.
+func TestFileInUse(t *testing.T) {
+	f := newFolder(t)
+	release := hold(t, f.put("copying.epub", book(nil)))
+	f.look(3 * time.Second)
+	f.wantRefused("at first")
+	for range 30 {
+		f.look(3 * time.Second)
+	}
+	f.wantRefused("after more than a minute", "copying.epub: could not be read")
+	if n := f.intakeRows(); n != 1 {
+		t.Fatalf("%d intake rows for one file", n)
+	}
+	release()
+	f.look(2 * time.Minute)
+	f.look(3 * time.Second)
+	f.wantBooks(1, "once the file can be read")
+	f.wantRefused("then")
+}
+
+// A book that could not be saved, for want of space, is tried again: at first
+// soon, then less and less often.
+func TestTriedAgain(t *testing.T) {
+	f := newFolder(t)
+	tmp := filepath.Join(f.l.S.Dir, "blobs", "tmp")
+	if err := os.RemoveAll(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("in the way"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.put("book.epub", book(nil))
+	f.look(3 * time.Second)
+	list := f.wantRefused("when it could not be saved", "book.epub: could not be published")
+	tries := func() int { return strings.Count(f.log.String(), "adding a file") }
+	if n := tries(); n != 1 {
+		t.Fatalf("%d tries at first", n)
+	}
+	for range 60 * 60 / 5 {
+		f.look(5 * time.Second)
+	}
+	if n := tries(); n < 5 || n > 12 {
+		t.Errorf("%d tries in an hour", n)
+	}
+	if n := f.intakeRows(); n != 1 {
+		t.Errorf("%d intake rows for one file", n)
+	}
+	if err := Dismiss(f.l, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	f.look(2 * time.Hour)
+	f.wantRefused("tried again after \"OK\"")
+
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.look(2 * time.Hour)
+	f.wantBooks(1, "once there is space")
+	f.look(settled)
+	if n := f.intakeRows(); n != 2 {
+		t.Errorf("%d intake rows: added more than once?", n)
+	}
+}
+
+// The app does not ask about a file that was moved or renamed in the folder,
+// or whose copy is still there.
+func TestMovedFile(t *testing.T) {
+	f := newFolder(t)
+	f.put("a.epub", numbered(1))
+	f.look(settled)
+	f.move("a.epub", "Series/one.epub")
+	f.look(settled)
+	f.wantMissing("after moving the file")
+	f.put("copy.epub", numbered(1))
+	f.look(settled)
+	f.remove("Series/one.epub")
+	f.look(settled)
+	f.wantMissing("with a copy left")
+	f.put("one.epub", numbered(1))
+	f.look(settled)
+	f.remove("copy.epub")
+	f.remove("one.epub")
+	f.look(settled)
+	f.wantMissing("without any copy", "Harbor 01")
+	f.wantBooks(1, "in the end")
+
+	// It asks no longer once the file is back, wherever that is.
+	f.put("back/one.epub", numbered(1))
+	f.look(settled)
+	f.look(settled)
+	f.wantMissing("with the file back in another place")
+}
+
+// Some programs save a file by deleting it first. That is not a deletion.
+func TestReplacedFile(t *testing.T) {
+	f := newFolder(t)
+	f.put("a.epub", book(nil))
+	f.look(settled)
+	f.remove("a.epub")
+	f.look(3 * time.Second)
+	f.wantMissing("three seconds after it went")
+	f.put("a.epub", book(map[int]int{2: 1}))
+	f.look(settled)
+	f.wantMissing("with the file back")
+	if b := f.books()[0]; b.CurrentRev != 2 {
+		t.Fatalf("rev %d", b.CurrentRev)
+	}
+}
+
+// The folder can be on a drive that is not always there. Its books are not
+// "removed" then, and the watcher goes on when the drive is back.
+func TestFolderAway(t *testing.T) {
+	f := newFolder(t)
+	var problems []error
+	f.w.Report = func(err error) { problems = append(problems, err) }
+	for i := range 3 {
+		f.put(fmt.Sprintf("%d.epub", i), numbered(i))
+	}
+	f.look(settled)
+	f.wantBooks(3, "at first")
+	if len(problems) != 0 {
+		t.Fatalf("problems with a good folder: %v", problems)
+	}
+
+	// A file where the folder was: the folder cannot be opened or made.
+	if err := os.Rename(f.root, f.root+" away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.root, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		f.look(settled)
+	}
+	f.wantMissing("while the folder is away")
+	if len(problems) != 1 || problems[0] == nil || !strings.Contains(problems[0].Error(), f.root) {
+		t.Fatalf("reported %v, want one problem with the folder", problems)
+	}
+
+	if err := os.Remove(f.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.root+" away", f.root); err != nil {
+		t.Fatal(err)
+	}
+	f.put("new.epub", numbered(9))
+	f.look(settled)
+	f.wantBooks(4, "with the folder back")
+	if len(problems) != 2 || problems[1] != nil {
+		t.Fatalf("reported %v, want the end of the problem", problems)
+	}
+
+	// An empty folder in its place (a drive that is not mounted) asks about
+	// the files, but no longer once they are back.
+	if err := os.Rename(f.root, f.root+" away"); err != nil {
+		t.Fatal(err)
+	}
+	f.look(settled)
+	if m, _ := MissingFiles(f.l); len(m) != 4 {
+		t.Fatalf("%d files missing from an empty folder", len(m))
+	}
+	if err := os.Remove(f.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(f.root+" away", f.root); err != nil {
+		t.Fatal(err)
+	}
+	f.look(settled)
+	f.wantMissing("with the files back")
+	if n := f.intakeRows(); n != 4 {
+		t.Fatalf("%d intake rows for four books", n)
+	}
+}
+
+// A link to a book elsewhere is added once, not every minute.
+func TestLinkedFile(t *testing.T) {
+	f := newFolder(t)
+	real := filepath.Join(t.TempDir(), "real.epub")
+	if err := os.WriteFile(real, book(nil), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(f.root, "link.epub")); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	for range 3 {
+		f.look(settled)
+	}
+	f.wantBooks(1, "with a link")
+	if n := f.intakeRows(); n != 1 {
+		t.Fatalf("%d intake rows after three looks", n)
+	}
+	if err := os.WriteFile(real, book(map[int]int{2: 1}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.look(settled)
+	if b := f.books()[0]; b.CurrentRev != 2 {
+		t.Fatalf("rev %d after the linked file changed", b.CurrentRev)
+	}
+}
+
+// A file that waited for the user's answer counts as the file of its book
+// afterwards.
+func TestAnsweredFile(t *testing.T) {
+	f := newFolder(t)
+	f.put("a.epub", book(nil))
+	f.look(settled)
+	f.put("b.epub", testbooks.EPUB(testbooks.Spec{Title: "Folder Book", Author: "Ada Writer", Language: "en",
+		UniqueID: "urn:uuid:eeeeeeee-4444-4444-8444-444444444444", Chapters: testbooks.Prose(6, 4, nil)}))
+	f.look(settled)
+	rows, err := f.l.Intake(1)
+	if err != nil || len(rows) != 1 || rows[0].Outcome != library.OutcomeNeedsInput {
+		t.Fatalf("no question about the second file: %+v %v", rows, err)
+	}
+	if _, err := f.l.ResolveIntake(rows[0].ID, "new"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantBooks(2, "after \"Add as a separate book\"")
+	f.remove("b.epub")
+	f.look(settled)
+	f.wantMissing("after deleting the second file", "Folder Book")
+}
+
+// Stopping the watcher (the program ends, or the user chooses another folder)
+// does not wait until all new files are added. The next start goes on.
+func TestStopWhileAdding(t *testing.T) {
+	f := newFolder(t)
+	const n = 30
+	for i := range n {
+		f.put(fmt.Sprintf("%02d.epub", i), numbered(i))
+	}
+	run := func(until int) {
+		w := New(f.l, f.root, nil)
+		w.Stable = 50 * time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); w.Run(ctx) }()
+		for deadline := time.Now().Add(30 * time.Second); len(f.books()) < until; {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d books after 30 seconds", len(f.books()))
+			}
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+		<-done
+	}
+	run(1)
+	if got := len(f.books()); got > n/2 {
+		t.Fatalf("%d of %d books were added before the watcher stopped", got, n)
+	}
+	run(n)
 }
