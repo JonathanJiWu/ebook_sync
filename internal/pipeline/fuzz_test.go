@@ -1,9 +1,13 @@
 package pipeline
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"errors"
+	"io"
 	"log/slog"
+	"path"
 	"strings"
 	"testing"
 
@@ -18,7 +22,8 @@ var fuzzOpt = Options{MobiTool: "/nonexistent/mobitool"}
 // nothing panics; every failure is a Reject, which carries a code and a
 // message for the user; and an artifact that passes validation is accepted
 // again by the pipeline with the same title, so the hub never sends a file
-// that it would itself refuse.
+// that it would itself refuse. Its chapters are well-formed XML, or the Kobo
+// would show an error in their place.
 func checkPipeline(t *testing.T, data []byte, name string) {
 	t.Helper()
 	var rej *model.Reject
@@ -49,6 +54,7 @@ func checkPipeline(t *testing.T, data []byte, name string) {
 		if a.Validation.Status == "fail" {
 			continue
 		}
+		checkXML(t, a.Data)
 		again, err := Analyze(a.Data, "artifact.epub", fuzzOpt)
 		if err != nil {
 			t.Fatalf("the pipeline refuses its own %s artifact: %v", a.Format, err)
@@ -56,6 +62,34 @@ func checkPipeline(t *testing.T, data []byte, name string) {
 		if again.Metadata.Title != r.Metadata.Title {
 			t.Fatalf("the title changed in the round trip: %q became %q", r.Metadata.Title, again.Metadata.Title)
 		}
+	}
+}
+
+// checkXML reads the chapters and lists of a finished book as strict XML.
+func checkXML(t *testing.T, book []byte) {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(book), int64(len(book)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		switch strings.ToLower(path.Ext(f.Name)) {
+		case ".xhtml", ".html", ".htm", ".opf", ".ncx", ".svg":
+		default:
+			continue
+		}
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := xml.NewDecoder(r)
+		for err == nil {
+			_, err = d.Token()
+		}
+		if err != io.EOF {
+			t.Fatalf("%s is not well-formed XML: %v", f.Name, err)
+		}
+		r.Close()
 	}
 }
 

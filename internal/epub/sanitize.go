@@ -3,7 +3,9 @@ package epub
 import (
 	"bytes"
 	"errors"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -35,15 +37,18 @@ type Doc struct {
 	Depth      int
 	Title      string   // first heading or <title>, for generated tables of contents
 	Images     []string // zip paths of referenced images, in document order
+	Styles     []string // zip paths of the stylesheets it uses
 	TextChars  int
 }
 
-// ParseHTML parses a content document the way kepubify does.
+// ParseHTML parses a content document the way kepubify does, but keeps the
+// text in CDATA sections, which XHTML allows.
 func ParseHTML(b []byte) (*html.Node, error) {
 	return html.ParseWithOptions(bytes.NewReader(b),
 		html.ParseOptionEnableScripting(true),
 		html.ParseOptionIgnoreBOM(true),
-		html.ParseOptionLenientSelfClosing(true))
+		html.ParseOptionLenientSelfClosing(true),
+		html.ParseOptionCDATA(true))
 }
 
 // RenderHTML renders polyglot XHTML the way kepubify does.
@@ -87,6 +92,7 @@ func ToUTF8(b []byte) ([]byte, string, error) {
 // Elements removed together with their content.
 var dropElements = map[string]bool{
 	"script": true, "noscript": true, "iframe": true, "frame": true, "frameset": true,
+	"noframes": true, "noembed": true,
 	"object": true, "embed": true, "applet": true, "base": true, "template": true,
 	"audio": true, "video": true, "source": true, "track": true, "canvas": true,
 	"input": true, "button": true, "select": true, "textarea": true, "option": true,
@@ -99,12 +105,26 @@ var dropElements = map[string]bool{
 // Elements replaced by their children.
 var unwrapElements = map[string]bool{"form": true, "blink": true, "marquee": true}
 
+// Elements that HTML writes without an end tag. Inside a drawing or a formula
+// they are ordinary elements, but cannot be written with something inside.
+var voidElements = map[string]bool{
+	"area": true, "base": true, "br": true, "col": true, "embed": true, "hr": true, "img": true,
+	"input": true, "keygen": true, "link": true, "meta": true, "param": true, "source": true,
+	"track": true, "wbr": true,
+}
+
 // Attributes that are always removed.
 var dropAttrs = map[string]bool{
-	"srcset": true, "action": true, "formaction": true, "background": true, "ping": true,
+	"srcset": true, "imagesrcset": true, "action": true, "formaction": true, "background": true, "ping": true,
 	"dynsrc": true, "lowsrc": true, "codebase": true, "classid": true, "archive": true,
 	"manifest": true, "profile": true, "icon": true, "data": true, "autofocus": true,
 	"contenteditable": true, "sizes": true, "integrity": true, "crossorigin": true,
+}
+
+// SVG attributes whose value is CSS that can refer to a file.
+var paintAttrs = map[string]bool{
+	"clip-path": true, "cursor": true, "fill": true, "filter": true, "marker": true, "marker-end": true,
+	"marker-mid": true, "marker-start": true, "mask": true, "stroke": true,
 }
 
 // Block elements that delimit paragraphs for text fingerprints.
@@ -119,7 +139,8 @@ var blockElements = map[string]bool{
 	"thead": true, "tr": true, "ul": true,
 }
 
-// docSanitizer sanitizes one content document.
+// docSanitizer sanitizes one content document. What it leaves is safe, and
+// means the same, whether it is read as HTML or as XML, which the Kobo does.
 type docSanitizer struct {
 	path     string
 	dir      string
@@ -130,6 +151,10 @@ type docSanitizer struct {
 	nodes    int
 	depth    int
 	images   []string
+	styles   []string
+	prefixes map[string]int  // XML prefixes declared around the current element
+	missing  map[string]bool // well-known prefixes used without a declaration
+	xmlDecl  bool            // the chapter has an XML declaration
 }
 
 // SanitizeDoc parses, cleans and re-renders a content document. renames maps
@@ -155,15 +180,15 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 	case err != nil:
 		return nil, nil, model.Rejectf("EPUB-013", model.RejectDamaged, "The chapter %s cannot be parsed (%v).", zpath, err)
 	}
-	s := &docSanitizer{path: zpath, dir: dirOf(zpath), renames: renames}
+	s := &docSanitizer{path: zpath, dir: dirOf(zpath), renames: renames, prefixes: map[string]int{"xml": 1}, missing: map[string]bool{}}
 	s.walk(root, 0)
+	s.finish(root)
 	if s.depth > DOMMaxDepth {
 		return nil, nil, model.Rejectf("EPUB-014", model.RejectUnsafe, "The chapter %s nests elements %d levels deep (limit %d).", zpath, s.depth, DOMMaxDepth)
 	}
 	if s.nodes > DOMRejectNodes {
 		return nil, nil, model.Rejectf("EPUB-015", model.RejectTooLarge, "The chapter %s has %d elements (limit %d).", zpath, s.nodes, DOMRejectNodes)
 	}
-	fixXMLDecl(root)
 	out, err := RenderHTML(root)
 	if err != nil {
 		return nil, nil, model.Rejectf("EPUB-013", model.RejectDamaged, "The chapter %s cannot be rendered (%v).", zpath, err)
@@ -184,7 +209,7 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 	if s.nodes > DOMWarnNodes {
 		findings = append(findings, model.NewFinding("EPUB-018", model.SevWarn, zpath, "This chapter has %d elements; page turns may be slow.", s.nodes))
 	}
-	d := &Doc{Path: zpath, Bytes: out, Nodes: s.nodes, Depth: s.depth, Images: s.images}
+	d := &Doc{Path: zpath, Bytes: out, Nodes: s.nodes, Depth: s.depth, Images: s.images, Styles: s.styles}
 	d.Paragraphs, d.Title = extractText(root)
 	for _, p := range d.Paragraphs {
 		d.TextChars += utf8.RuneCountInString(p)
@@ -199,178 +224,385 @@ func dirOf(p string) string {
 	return ""
 }
 
+// fate is what becomes of an element.
+type fate int
+
+const (
+	keep   fate = iota // it stays; look at what is inside next
+	done               // it stays as it is now, with what is inside
+	drop               // it goes, with everything inside
+	unwrap             // it goes; what is inside takes its place
+)
+
 func (s *docSanitizer) walk(n *html.Node, depth int) {
 	s.nodes++
-	if depth > s.depth {
-		s.depth = depth
-	}
+	s.depth = max(s.depth, depth)
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		switch c.Type {
-		case html.ElementNode:
-			if s.element(c) {
-				s.walk(c, depth+1)
-			}
 		case html.CommentNode:
-			// Conditional comments and the like serve no purpose in a book.
-			if !strings.HasPrefix(c.Data, "?xml") {
+			// Comments serve no purpose in a book. The parser reads an XML
+			// declaration as one.
+			if n.Type == html.DocumentNode && strings.HasPrefix(c.Data, "?xml ") {
+				s.xmlDecl = true
+			}
+			n.RemoveChild(c)
+		case html.DoctypeNode:
+			cleanDoctype(c)
+			s.walk(c, depth+1)
+		case html.ElementNode:
+			declared := s.declare(c)
+			switch s.element(c) {
+			case keep:
+				s.walk(c, depth+1)
+			case drop:
+				n.RemoveChild(c)
+			case unwrap:
+				if c.FirstChild != nil {
+					next = c.FirstChild
+				}
+				for k := c.FirstChild; k != nil; k = c.FirstChild {
+					c.RemoveChild(k)
+					n.InsertBefore(k, c)
+				}
 				n.RemoveChild(c)
 			}
+			for _, p := range declared {
+				s.prefixes[p]--
+			}
 		default:
+			c.Data = xmlText(c.Data)
 			s.walk(c, depth+1)
 		}
 		c = next
 	}
 }
 
-// element sanitizes one element; it returns false if the element was removed
-// (its children are then not visited by the caller).
-func (s *docSanitizer) element(n *html.Node) bool {
-	name := strings.ToLower(n.Data)
-	parent := n.Parent
-	if dropElements[name] && !(name == "set" && n.Namespace == "") {
+// declare counts the prefixes that an element declares, and returns them.
+func (s *docSanitizer) declare(n *html.Node) []string {
+	var declared []string
+	for _, a := range n.Attr {
+		if prefix, key, ok := xmlName(qnameOf(a)); ok && prefix == "xmlns" && namespaceOK(key, xmlText(a.Val)) {
+			declared = append(declared, key)
+		}
+	}
+	if n.DataAtom == atom.Svg {
+		declared = append(declared, "xlink") // attrs sees to it
+	}
+	for _, p := range declared {
+		s.prefixes[p]++
+	}
+	return declared
+}
+
+// finish puts the XML declaration back and declares prefixes that the
+// chapter forgot to.
+func (s *docSanitizer) finish(root *html.Node) {
+	for c := root.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		for _, p := range []string{"epub", "xlink"} {
+			if s.missing[p] && !hasAttr(c, "xmlns:"+p) {
+				c.Attr = append(c.Attr, html.Attribute{Key: "xmlns:" + p, Val: knownPrefixes[p]})
+			}
+		}
+	}
+	if s.xmlDecl {
+		root.InsertBefore(&html.Node{Type: html.CommentNode, Data: `?xml version="1.0" encoding="utf-8"?`}, root.FirstChild)
+	}
+}
+
+// cleanDoctype keeps a doctype that XML allows as well. An old HTML page has
+// one that it does not.
+func cleanDoctype(n *html.Node) {
+	n.Data = "html"
+	public, system := false, false
+	for _, a := range n.Attr {
+		if strings.ContainsFunc(a.Val, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(" -()+,./:=?;!*#@$_%", r))
+		}) {
+			n.Attr = nil
+			return
+		}
+		public = public || a.Key == "public" && a.Val != ""
+		system = system || a.Key == "system" && a.Val != ""
+	}
+	if public && !system {
+		n.Attr = nil
+	}
+}
+
+// xmlName splits a name into its prefix and local part, in lower case. ok is
+// false for a name that XML does not allow, and for one with letters outside
+// ASCII, which no element or attribute of a book has.
+func xmlName(name string) (prefix, local string, ok bool) {
+	start := true
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+			start = false
+		case !start && (c >= '0' && c <= '9' || c == '-' || c == '.'):
+		case !start && c == ':' && prefix == "":
+			prefix, start = name[:i], true
+		default:
+			return "", "", false
+		}
+	}
+	if start {
+		return "", "", false
+	}
+	local = name
+	if prefix != "" {
+		local = name[len(prefix)+1:]
+	}
+	return strings.ToLower(prefix), strings.ToLower(local), true
+}
+
+// element cleans an element, but not what is inside it, and decides its fate.
+func (s *docSanitizer) element(n *html.Node) fate {
+	prefix, name, ok := xmlName(n.Data)
+	switch {
+	case !ok:
+		return unwrap
+	case name == "set" && n.Namespace == "" && prefix == "":
+		return unwrap // not SVG's
+	case dropElements[name]:
 		s.unsafe++
-		parent.RemoveChild(n)
-		return false
-	}
+		return drop
+	case prefix != "" && (prefix == "xml" || s.prefixes[prefix] == 0):
+		return unwrap // such as Word's <o:p> and <st1:place>
+	case voidElements[n.Data] && n.FirstChild != nil:
+		return unwrap
+	case n.DataAtom == atom.Title && n.Namespace == "" && n.Parent.DataAtom != atom.Head:
+		return drop // from a second page in the same file; it is never shown
+	case unwrapElements[name]:
+		return unwrap
+	case name == "xmp", name == "plaintext":
+		// What is inside is text, but is not written as such.
+		if n.Namespace != "" {
+			return unwrap
+		}
+		n.Data, n.DataAtom, name = "pre", atom.Pre, "pre"
 	// Unwrap a previous KEPUB conversion so kepubify starts from clean markup.
-	if (name == "span" && hasClass(n, "koboSpan")) || (name == "div" && (attr(n, "id") == "book-columns" || attr(n, "id") == "book-inner")) || unwrapElements[name] {
-		s.unwrap(n)
-		return false
-	}
-	switch name {
-	case "style":
+	case name == "span" && hasClass(n, "koboSpan"), name == "div" && (attr(n, "id") == "book-columns" || attr(n, "id") == "book-inner"):
+		return unwrap
+	case name == "style":
 		if hasClass(n, "kobostylehacks") || attr(n, "id") == "kobostylehacks" {
-			parent.RemoveChild(n)
-			return false
+			return drop
 		}
-		if n.FirstChild != nil && n.FirstChild.Type == html.TextNode {
-			var text strings.Builder
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				if c.Type == html.TextNode {
-					text.WriteString(c.Data)
-				}
-			}
-			clean, st := SanitizeCSS([]byte(text.String()), s.rewriteLocal)
-			s.remote += st.Remote + st.Imports
-			s.unsafe += st.Unsafe
-			for n.FirstChild != nil {
-				n.RemoveChild(n.FirstChild)
-			}
-			n.AppendChild(&html.Node{Type: html.TextNode, Data: string(clean)})
-		}
+		s.style(n)
 		s.attrs(n, name)
-		return false
-	case "meta":
+		return done
+	case name == "meta":
 		if strings.EqualFold(attr(n, "http-equiv"), "refresh") || strings.HasPrefix(attr(n, "name"), "Adept.") {
 			s.unsafe++
-			parent.RemoveChild(n)
-			return false
+			return drop
 		}
-	case "link":
+		metaCharset(n)
+	case name == "link":
 		rel := strings.ToLower(attr(n, "rel"))
 		href := attr(n, "href")
-		if !strings.Contains(rel, "stylesheet") || IsRemote(href) || strings.Contains(rel, "import") {
-			if IsRemote(href) {
-				s.remote++
-			}
-			parent.RemoveChild(n)
-			return false
+		if IsRemote(href) {
+			s.removed(href)
+			return drop
 		}
-	case "img", "image":
-		src := attr(n, "src")
-		if name == "image" {
-			src = firstNonEmpty(attrNS(n, "xlink", "href"), attr(n, "href"))
+		if !strings.Contains(rel, "stylesheet") || strings.Contains(rel, "import") {
+			return drop
 		}
-		if src != "" && !isLocalRef(src) && !isDataImage(src) {
-			s.remote++
-			parent.RemoveChild(n)
-			return false
+		if t := strings.ToLower(strings.TrimSpace(attr(n, "type"))); t == "" || strings.HasPrefix(t, "text/css") {
+			s.styles = append(s.styles, Resolve(s.dir, href))
+		}
+	case name == "img", name == "image":
+		if src := imageSource(n, name); src != "" && !isLocalRef(src) && !isDataImage(src) {
+			s.removed(src)
+			return drop
 		}
 	}
 	s.attrs(n, name)
 	if name == "img" || name == "image" {
-		src := attr(n, "src")
-		if name == "image" {
-			src = firstNonEmpty(attrNS(n, "xlink", "href"), attr(n, "href"))
-		}
-		if isLocalRef(src) && src != "" && !strings.HasPrefix(src, "#") {
+		if src := imageSource(n, name); src != "" && isLocalRef(src) && !strings.HasPrefix(src, "#") {
 			s.images = append(s.images, Resolve(s.dir, src))
 		}
 	}
-	return true
+	return keep
 }
 
-func (s *docSanitizer) unwrap(n *html.Node) {
-	parent := n.Parent
-	for c := n.FirstChild; c != nil; {
-		next := c.NextSibling
+func imageSource(n *html.Node, name string) string {
+	if name == "image" {
+		return firstNonEmpty(attrNS(n, "xlink", "href"), attr(n, "href"))
+	}
+	return attr(n, "src")
+}
+
+// style cleans a stylesheet inside a chapter. It is written without escapes,
+// so whatever else is inside goes, and SanitizeCSS leaves no markup.
+func (s *docSanitizer) style(n *html.Node) {
+	var text strings.Builder
+	for c := n.FirstChild; c != nil; c = n.FirstChild {
+		if c.Type == html.TextNode {
+			text.WriteString(c.Data)
+		}
 		n.RemoveChild(c)
-		parent.InsertBefore(c, n)
-		if c.Type == html.ElementNode {
-			if s.element(c) {
-				s.walk(c, 1)
+	}
+	if text.Len() == 0 {
+		return
+	}
+	// kepubify removes every U+FFFD later on. What is left must not become
+	// something else then.
+	clean, _ := s.css(strings.ReplaceAll(xmlText(text.String()), "\uFFFD", ""))
+	n.AppendChild(&html.Node{Type: html.TextNode, Data: clean})
+}
+
+// css cleans CSS. The original stays if nothing in it had to go.
+func (s *docSanitizer) css(src string) (clean string, changed bool) {
+	b, st := SanitizeCSS([]byte(src), s.rewriteLocal)
+	s.remote += st.Remote
+	s.unsafe += st.Unsafe
+	return string(b), st != cssStats{}
+}
+
+// removed counts a reference that was removed.
+func (s *docSanitizer) removed(ref string) {
+	if isOnline(ref) {
+		s.remote++
+	} else {
+		s.unsafe++
+	}
+}
+
+var charsetRE = regexp.MustCompile(`(?i)charset\s*=\s*["']?([^\s"';]*)["']?`)
+
+// metaCharset makes a chapter say that it is UTF-8, which it is by now.
+func metaCharset(n *html.Node) {
+	for i, a := range n.Attr {
+		switch {
+		case strings.EqualFold(a.Key, "charset") && !strings.EqualFold(strings.TrimSpace(a.Val), "utf-8"):
+			n.Attr[i].Val = "utf-8"
+		case strings.EqualFold(a.Key, "content") && strings.EqualFold(attr(n, "http-equiv"), "content-type"):
+			if m := charsetRE.FindStringSubmatch(a.Val); m != nil && !strings.EqualFold(m[1], "utf-8") {
+				n.Attr[i].Val = charsetRE.ReplaceAllString(a.Val, "charset=utf-8")
 			}
 		}
-		c = next
 	}
-	parent.RemoveChild(n)
+}
+
+// knownPrefixes are the prefixes that books use, and sometimes forget to
+// declare.
+var knownPrefixes = map[string]string{"epub": NSEPUB, "xlink": NSXLink}
+
+func hasAttr(n *html.Node, qname string) bool {
+	return slices.ContainsFunc(n.Attr, func(a html.Attribute) bool { return qnameOf(a) == qname })
+}
+
+func qnameOf(a html.Attribute) string {
+	if a.Namespace != "" {
+		return a.Namespace + ":" + a.Key
+	}
+	return a.Key
+}
+
+// namespaceRE matches the URIs that people use for namespaces.
+var namespaceRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/#-]+$`)
+
+// namespaceOK reports whether XML allows a prefix to stand for a namespace.
+// Readers stop at one that is no URI.
+func namespaceOK(prefix, ns string) bool {
+	if prefix == "xml" || prefix == "xmlns" || ns == NSXML || ns == "http://www.w3.org/2000/xmlns/" {
+		return false
+	}
+	_, err := url.Parse(ns)
+	return err == nil && namespaceRE.MatchString(ns)
+}
+
+// defaultNamespace is what xmlns has to say on an element.
+func defaultNamespace(n *html.Node) string {
+	switch n.Namespace {
+	case "svg":
+		return NSSVG
+	case "math":
+		return NSMathML
+	}
+	return NSXHTML
 }
 
 // attrs filters the attributes of an element.
 func (s *docSanitizer) attrs(n *html.Node, name string) {
+	ns := defaultNamespace(n)
+	hasNS := false
+	names := map[string]bool{}
 	out := n.Attr[:0]
 	for _, a := range n.Attr {
-		key := strings.ToLower(a.Key)
-		if key == "xml:base" || (a.Namespace == "xml" && key == "base") {
-			continue // could point relative references at the internet
+		qname := qnameOf(a)
+		prefix, key, ok := xmlName(qname)
+		if !ok || names[qname] {
+			continue // XML allows neither an odd name nor the same one twice
 		}
-		if i := strings.LastIndexByte(key, ':'); i >= 0 && a.Namespace == "" && !strings.HasPrefix(key, "xmlns") {
-			// epub:type, xml:lang and friends are inert.
-			local := key[i+1:]
-			if strings.HasPrefix(local, "on") {
-				s.unsafe++
+		a.Val = xmlText(a.Val)
+		if prefix != "" && prefix != "xmlns" && s.prefixes[prefix] == 0 {
+			if knownPrefixes[prefix] == "" {
 				continue
 			}
-			if local == "href" && !s.linkOK(n, name, &a) {
-				continue
-			}
-			out = append(out, a)
-			continue
+			s.missing[prefix] = true
 		}
 		switch {
+		case qname == "xmlns":
+			// Which element it is was decided by the HTML rules.
+			if a.Val != ns {
+				continue
+			}
+			hasNS = true
+		case prefix == "xmlns":
+			if !namespaceOK(key, a.Val) {
+				continue
+			}
+			if key == "xlink" {
+				a.Val = NSXLink
+			}
+		case prefix == "xml" && key == "base":
+			continue // could point relative references at the internet
 		case strings.HasPrefix(key, "on"):
 			s.unsafe++
 			continue
-		case dropAttrs[key]:
+		case prefix == "" && dropAttrs[key]:
 			continue
 		case key == "style":
-			clean, st := SanitizeCSS([]byte(a.Val), s.rewriteLocal)
-			s.remote += st.Remote + st.Imports
-			s.unsafe += st.Unsafe
-			a.Val = strings.TrimSpace(string(clean))
-			if a.Val == "" {
+			clean, _ := s.css(a.Val)
+			if a.Val = strings.TrimSpace(clean); a.Val == "" {
 				continue
 			}
-		case key == "href" || key == "src" || key == "poster":
+		case key == "href", key == "src", key == "poster", key == "altimg":
 			if !s.linkOK(n, name, &a) {
 				continue
 			}
-		case key == "cite" || key == "longdesc" || key == "usemap":
+		case key == "cite", key == "longdesc", key == "usemap":
 			if !isLocalRef(a.Val) {
 				continue
 			}
+		case paintAttrs[key]:
+			if clean, changed := s.css(a.Val); changed {
+				a.Val = strings.TrimSpace(clean)
+			}
 		}
+		names[qname] = true
 		out = append(out, a)
 	}
 	n.Attr = out
+	// As XML, an element without a prefix takes the namespace of the one
+	// around it.
+	if !hasNS && !strings.Contains(n.Data, ":") && (n.Parent == nil || n.Parent.Type != html.ElementNode || defaultNamespace(n.Parent) != ns) {
+		n.Attr = append(n.Attr, html.Attribute{Key: "xmlns", Val: ns})
+	}
+	if n.DataAtom == atom.Svg && !names["xmlns:xlink"] {
+		n.Attr = append(n.Attr, html.Attribute{Namespace: "xmlns", Key: "xlink", Val: NSXLink})
+	}
 }
 
 // linkOK decides whether a URL attribute may stay, rewriting renamed targets.
 func (s *docSanitizer) linkOK(n *html.Node, name string, a *html.Attribute) bool {
 	v := strings.TrimSpace(a.Val)
 	lv := strings.ToLower(v)
-	navigational := (name == "a" || name == "area" || n.Namespace == "math") && (a.Key == "href" || strings.HasSuffix(a.Key, ":href") || a.Namespace == "xlink")
+	navigational := (name == "a" || name == "area" || n.Namespace == "math") && strings.HasSuffix(strings.ToLower(a.Key), "href")
 	switch {
 	case v == "":
 		return true
@@ -382,11 +614,7 @@ func (s *docSanitizer) linkOK(n *html.Node, name string, a *html.Attribute) bool
 	case (name == "img" || name == "image") && isDataImage(v):
 		return true
 	}
-	if !navigational {
-		s.remote++
-	} else {
-		s.unsafe++
-	}
+	s.removed(v)
 	return false
 }
 
@@ -450,16 +678,6 @@ func hasClass(n *html.Node, class string) bool {
 		}
 	}
 	return false
-}
-
-// fixXMLDecl rewrites a preserved XML declaration to declare UTF-8.
-func fixXMLDecl(doc *html.Node) {
-	for c := doc.FirstChild; c != nil; c = c.NextSibling {
-		if c.Type == html.CommentNode && strings.HasPrefix(c.Data, "?xml") {
-			c.Data = `?xml version="1.0" encoding="utf-8"?`
-			return
-		}
-	}
 }
 
 // extractText returns the normalized paragraphs of the body and a title.

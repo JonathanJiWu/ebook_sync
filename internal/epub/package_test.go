@@ -3,9 +3,19 @@ package epub
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"io"
+	"math/rand/v2"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
 )
 
 // finish runs a book through every stage and returns the finished file's
@@ -138,4 +148,147 @@ func TestAddedNamesDoNotCollide(t *testing.T) {
 	data := bookOf(t, opfOf("", `<item id="i" href="i.png" media-type="image/png"/><item id="w" href="w.webp" media-type="image/webp"/>`, `<itemref idref="i"/>`),
 		map[string]string{"i.png": pngMagic, "w.webp": "", "TOC.ncx": "x", "EBSYNC-page-i.xhtml": onePage})
 	finish(t, data, true)
+}
+
+// A chapter that begins with a drawing, as many title pages do, is still a
+// chapter: it was taken for an image, and removed if it was not perfect XML.
+func TestChapterWithADrawingIsNotAnImage(t *testing.T) {
+	data := bookOf(t, opfOf("", pageItem, pageRef), map[string]string{
+		"c.xhtml": `<?xml version="1.0"?><html><body><svg width="1"><g/></svg><p>1 < 2</p></body></html>`,
+	})
+	b, pkg := finish(t, data, true)
+	if len(pkg.SpineItems()) != 1 || b.Docs["c.xhtml"] == nil || b.Docs["c.xhtml"].Paragraphs[0] != "1 < 2" {
+		t.Errorf("the chapter is gone: %+v", b.Findings)
+	}
+}
+
+// A picture or drawing that the book forgot to list is shown like any other,
+// so it is checked like any other.
+func TestUnlistedFiles(t *testing.T) {
+	const page = `<html><body><p>x</p><img src="i/pic.dat"/><img src="i/a.svg"/><img src="i/b.bmp"/></body></html>`
+	svg := `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect id="r"/></svg>`
+	bmp := "BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00" + strings.Repeat("\x00", 24) + "\xff\x00\x00\x00"
+	b, pkg := finish(t, bookOf(t, opfOf("", pageItem, pageRef), map[string]string{
+		"c.xhtml": page, "i/pic.dat": pngOf(t, 10, 10), "i/a.svg": svg, "i/b.bmp": bmp, "i/notes.txt": "keep me", "x.js": "alert(1)",
+	}), true)
+	if s := string(b.Files.Get("i/a.svg")); strings.Contains(s, "alert") || !strings.Contains(s, `id="r"`) {
+		t.Errorf("the drawing is %q", s)
+	}
+	if b.Files.Has("i/b.bmp") || !b.Files.Has("i/b.png") || !strings.Contains(string(b.Docs["c.xhtml"].Bytes), `src="i/b.png"`) {
+		t.Errorf("the BMP image was not converted: %v", b.Files.Order)
+	}
+	for name, mediaType := range map[string]string{"i/pic.dat": "image/png", "i/a.svg": "image/svg+xml", "i/b.png": "image/png"} {
+		if it := pkg.ItemByPath(name); it == nil || it.MediaType != mediaType {
+			t.Errorf("%s is listed as %+v", name, it)
+		}
+	}
+	if b.Files.Has("x.js") || !b.Files.Has("i/notes.txt") {
+		t.Errorf("the files are %v", b.Files.Order)
+	}
+
+	// 40,000 x 40,000 pixels: a reader could run out of memory.
+	big := []byte(pngOf(t, 10, 10))
+	copy(big[16:], "\x00\x00\x9c\x40\x00\x00\x9c\x40")
+	binary.BigEndian.PutUint32(big[29:], crc32.ChecksumIEEE(big[12:29]))
+	b, err := Open(bookOf(t, opfOf("", pageItem, pageRef), map[string]string{"c.xhtml": page, "i/pic.dat": string(big)}), DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rej *model.Reject
+	if err := b.Normalize(); !errors.As(err, &rej) || rej.Code != "IMG-004" {
+		t.Errorf("a huge unlisted image: %v", err)
+	}
+}
+
+func pngOf(t *testing.T, w, h int) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// What makes a file a stylesheet is how the book uses it, not its name.
+func TestStylesheetsWithOtherNames(t *testing.T) {
+	const css = `@import "http://evil.example/a.css"; p { color: red }`
+	b, _ := finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="listed.style" media-type="text/css"/><item id="x" href="page.xpgt" media-type="application/vnd.adobe-page-template+xml"/>`, pageRef), map[string]string{
+		"c.xhtml": `<html><head><link rel="stylesheet" href="listed.style"/><link rel="alternate stylesheet" type="Text/CSS; charset=x" href="linked.dat?v=1"/>` +
+			`<link rel="stylesheet" type="application/vnd.adobe-page-template+xml" href="page.xpgt"/></head><body><p>x</p></body></html>`,
+		"listed.style": css, "linked.dat": css, "page.xpgt": `<ade:template xmlns:ade="x"/>`,
+	}), true)
+	for _, name := range []string{"listed.style", "linked.dat"} {
+		if s := string(b.Files.Get(name)); strings.Contains(s, "evil") || !strings.Contains(s, "color: red") {
+			t.Errorf("%s is %q", name, s)
+		}
+	}
+	if s := string(b.Files.Get("page.xpgt")); s != `<ade:template xmlns:ade="x"/>` {
+		t.Errorf("Adobe's page template is not CSS: %q", s)
+	}
+}
+
+// A stylesheet of many megabytes is no stylesheet: it would only fill the
+// memory of the computer and the reader.
+func TestHugeStylesheet(t *testing.T) {
+	b, _ := finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="s.css" media-type="text/css"/>`, pageRef), map[string]string{
+		"c.xhtml": onePage, "s.css": repeat(300_000, func(i int) string { return "p." + strconv.Itoa(i) + " { margin: 0 }\n" }),
+	}), true)
+	if n := len(b.Files.Get("s.css")); n != 0 {
+		t.Errorf("%d bytes are left", n)
+	}
+	if !slices.ContainsFunc(b.Findings, func(f model.Finding) bool { return f.Code == "CSS-001" && f.Severity == model.SevWarn }) {
+		t.Errorf("nothing says so: %+v", b.Findings)
+	}
+	// A font inside a stylesheet makes it large, but does not stay.
+	b, _ = finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="s.css" media-type="text/css"/>`, pageRef), map[string]string{
+		"c.xhtml": onePage, "s.css": `@font-face { font-family: a; src: url(data:font/woff;base64,` + noise(3<<20) + `) } p { color: red }`,
+	}), true)
+	if s := string(b.Files.Get("s.css")); len(s) > 200 || !strings.Contains(s, "color: red") {
+		t.Errorf("%d bytes are left: %.200s", len(s), s)
+	}
+}
+
+// noise returns n characters that do not compress well.
+func noise(n int) string {
+	r := rand.New(rand.NewPCG(1, 2))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[r.IntN(64)]
+	}
+	return string(b)
+}
+
+// Only what would go online is called that.
+func TestFindingsTellTheInternetApart(t *testing.T) {
+	online := func(b *Book) int {
+		n := 0
+		for _, f := range b.Findings {
+			if strings.Contains(f.Message, "internet") {
+				n++
+			}
+		}
+		return n
+	}
+	for css, want := range map[string]int{
+		`@import "other.css";`: 0,
+		`@font-face { font-family: a; src: url(data:font/woff;base64,AAAA) }`: 0,
+		`p { background: url(file:///x) }`:                                    0,
+		`@import url("http://evil.example/a.css");`:                           1,
+		`@import '//evil.example/a.css' screen;`:                              1,
+		`p { background: url(https://evil.example/a.png) }`:                   1,
+	} {
+		for _, inside := range []bool{false, true} {
+			files := map[string]string{"c.xhtml": onePage, "s.css": css}
+			if inside {
+				files = map[string]string{"c.xhtml": `<html><head><style>` + css + `</style></head><body><p>x</p></body></html>`, "s.css": ""}
+			}
+			b, _ := finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="s.css" media-type="text/css"/>`, pageRef), files), true)
+			if n := online(b); n != want {
+				t.Errorf("%s (in the chapter: %v): %+v", css, inside, b.Findings)
+			}
+			if !slices.ContainsFunc(b.Findings, func(f model.Finding) bool { return strings.HasPrefix(f.Code, "SAN-") }) {
+				t.Errorf("%s (in the chapter: %v): nothing is said", css, inside)
+			}
+		}
+	}
 }

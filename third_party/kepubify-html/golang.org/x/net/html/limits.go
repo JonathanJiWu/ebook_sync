@@ -45,6 +45,13 @@ func parserError(v any) error {
 	return fmt.Errorf("html: internal error: %v", v)
 }
 
+// ParseOptionCDATA controls whether CDATA sections are text in the whole
+// document, as they are in XHTML, and not only inside SVG and MathML. HTML
+// takes the others for comments.
+func ParseOptionCDATA(enable bool) ParseOption {
+	return func(p *parser) { p.cdata = enable }
+}
+
 // count records a node that is added to the tree.
 func (p *parser) count(n *Node) {
 	p.nodes++

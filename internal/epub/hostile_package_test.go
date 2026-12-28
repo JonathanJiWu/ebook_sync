@@ -111,6 +111,20 @@ func TestHostilePackages(t *testing.T) {
 			opf:   opfOf("", chapter+`<item id="s" href="s.svg" media-type="image/svg+xml"/>`, ref),
 			files: map[string]string{"c.xhtml": page, "s.svg": `<svg xmlns="http://www.w3.org/2000/svg">` + repeat(3000000, func(i int) string { return fmt.Sprintf(`<g id="%08x"/>`, r.Uint32()) }) + `</svg>`},
 		},
+		"a drawing with 600,000 scripts": {
+			opf:   opfOf("", chapter+`<item id="s" href="s.svg" media-type="image/svg+xml"/>`, ref),
+			files: map[string]string{"c.xhtml": page, "s.svg": `<svg xmlns="http://www.w3.org/2000/svg">` + repeat(600000, func(i int) string { return fmt.Sprintf(`<script id="%08x"/>`, r.Uint32()) }) + `</svg>`},
+		},
+		"9,000 pictures that are not listed": {
+			opf: opfOf("", chapter, ref),
+			files: func() map[string]string {
+				m := map[string]string{"c.xhtml": page}
+				for i := range 9000 {
+					m[fmt.Sprintf("%d.png", i)] = "\x89PNG\r\n\x1a\nnot really"
+				}
+				return m
+			}(),
+		},
 		"9,000 fonts scrambled": {
 			opf: opfOf("", chapter+repeat(9000, func(i int) string { return fmt.Sprintf(`<item id="f%d" href="f%d" media-type="font/otf"/>`, i, i) }), ref),
 			files: map[string]string{"c.xhtml": page, "META-INF/encryption.xml": `<encryption>` + repeat(60000, func(i int) string {

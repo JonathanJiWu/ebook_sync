@@ -63,6 +63,9 @@ type parser struct {
 	// pieces of text nodes made of more than one. MOD(ebook_sync)
 	nodes, attrs int
 	text         map[*Node][]byte
+	// cdata is whether CDATA sections are text in the whole document, as in
+	// XHTML. MOD(ebook_sync)
+	cdata bool
 }
 
 func (p *parser) top() *Node {
@@ -2423,8 +2426,9 @@ func (p *parser) parse() (err error) {
 	// Iterate until EOF. Any other error will cause an early return.
 	for err != io.EOF {
 		// CDATA sections are allowed only in foreign content.
+		// MOD(ebook_sync): or everywhere, with ParseOptionCDATA.
 		n := p.oe.top()
-		p.tokenizer.AllowCDATA(n != nil && n.Namespace != "")
+		p.tokenizer.AllowCDATA(p.cdata || n != nil && n.Namespace != "")
 		// Read and parse the next token.
 		p.tokenizer.Next()
 		p.tok = p.tokenizer.Token()

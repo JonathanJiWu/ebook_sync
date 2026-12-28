@@ -3,6 +3,7 @@ package epub
 import (
 	"bytes"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/css"
@@ -12,40 +13,99 @@ import (
 // instead. ok=false means the reference must not be loaded (remote or unsafe).
 type refRewriter func(ref string) (string, bool)
 
-// cssStats counts what SanitizeCSS removed.
+// cssStats counts what SanitizeCSS removed: references to the internet, what
+// readers cannot or must not use, and pieces that mean nothing.
 type cssStats struct {
-	Remote, Imports, Unsafe int
+	Remote, Unsafe, Broken int
 }
+
+// removed counts a reference that was removed.
+func (st *cssStats) removed(ref string) {
+	if isOnline(ref) {
+		st.Remote++
+	} else {
+		st.Unsafe++
+	}
+}
+
+// removedURL stands in for a url() that was removed.
+const removedURL = "data:,"
 
 // SanitizeCSS removes everything from a stylesheet (or inline style) that could
 // load remote content, run code or misbehave on e-ink: @import, @charset,
 // @keyframes, remote url()s, expression(), behavior, -moz-binding and
 // position: fixed. Local url()s are passed through rewrite.
 func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
+	out, st := sanitizeCSS(src, rewrite)
+	// What is left could read differently now that something is gone. Then it
+	// is cleaned again.
+	for found, tries := st, 0; found != (cssStats{}); tries++ {
+		if tries == 3 {
+			return nil, st
+		}
+		out, found = sanitizeCSS(out, func(ref string) (string, bool) { return ref, isLocalRef(ref) || isDataImage(ref) })
+	}
+	return out, st
+}
+
+// Functions that load what a plain string names, or that run code.
+var cssDropFunctions = map[string]bool{
+	"expression(": true, "image-set(": true, "-webkit-image-set(": true, "image(": true, "src(": true,
+	"element(": true, "-moz-element(": true,
+}
+
+func sanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 	var st cssStats
 	src = bytes.ReplaceAll(src, []byte("<![CDATA["), nil)
 	src = bytes.ReplaceAll(src, []byte("]]>"), nil)
 	l := css.NewLexer(parse.NewInputBytes(src))
 	var out bytes.Buffer
 	var (
-		prop       string // property of the current declaration (lower case)
+		prop       string // property of the current declaration
 		lastIdent  string // last identifier seen in the current declaration
+		identAt    int    // where that identifier starts in out
 		skipDecl   bool   // dropping tokens until ; or }
 		skipStmt   bool   // dropping an at-rule until ; (or its block)
+		importing  bool   // the at-rule is an @import whose address is still to come
 		skipBlock  int    // >0 while dropping a block; counts brace depth
 		awaitBlock bool   // dropping an at-rule prelude, then its block
 		nsRule     bool   // inside @namespace, whose url() is a name, not a fetch
 	)
-	writeURL := func(ref string) {
-		if nsRule {
-			out.WriteString(`url("` + cssEscapeString(ref) + `")`)
-			return
+	// gap keeps what comes before and after a dropped piece apart: together
+	// they could mean something else.
+	gap := func() {
+		if b := out.Bytes(); len(b) > 0 && b[len(b)-1] != ' ' {
+			out.WriteByte(' ')
 		}
-		if v, ok := rewrite(ref); ok {
+	}
+	writeURL := func(ref string) {
+		switch v, ok := rewrite(ref); {
+		case nsRule, ref == removedURL:
+			out.WriteString(`url("` + cssEscapeString(ref) + `")`)
+		case ok:
 			out.WriteString(`url("` + cssEscapeString(v) + `")`)
-		} else {
-			st.Remote++
-			out.WriteString(`url("data:,")`)
+		default:
+			st.removed(ref)
+			out.WriteString(`url("` + removedURL + `")`)
+		}
+	}
+	// arguments reads up to the parenthesis that closes a function.
+	arguments := func() string {
+		var args strings.Builder
+		for depth := 1; ; {
+			tt, data := l.Next()
+			switch tt {
+			case css.ErrorToken:
+				return args.String()
+			case css.LeftParenthesisToken, css.FunctionToken:
+				depth++
+			case css.RightParenthesisToken:
+				depth--
+			}
+			if depth == 0 {
+				return args.String()
+			}
+			args.Write(data)
 		}
 	}
 	for {
@@ -74,6 +134,15 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 		}
 		if skipStmt {
 			switch tt {
+			case css.StringToken, css.URLToken:
+				if importing {
+					importing = false
+					if tt == css.StringToken {
+						st.removed(unquoteCSSString(string(data)))
+					} else {
+						st.removed(unquoteCSSURL(string(data)))
+					}
+				}
 			case css.SemicolonToken:
 				skipStmt = false
 			case css.LeftBraceToken:
@@ -94,18 +163,16 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 		}
 		switch tt {
 		case css.AtKeywordToken:
-			kw := strings.ToLower(string(data))
-			switch {
-			case kw == "@import":
-				st.Imports++
-				skipStmt = true
-				continue
-			case kw == "@charset":
-				skipStmt = true
+			switch kw := cssName(data); {
+			case kw == "@import", kw == "@charset":
+				st.Broken++ // until its address says more
+				skipStmt, importing = true, kw == "@import"
+				gap()
 				continue
 			case strings.HasSuffix(kw, "keyframes"):
 				st.Unsafe++
 				awaitBlock = true
+				gap()
 				continue
 			case kw == "@namespace":
 				nsRule = true
@@ -114,44 +181,25 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 			writeURL(unquoteCSSURL(string(data)))
 			continue
 		case css.BadURLToken, css.BadStringToken, css.CDOToken, css.CDCToken:
+			st.Broken++
+			gap()
 			continue
 		case css.FunctionToken:
-			fn := strings.ToLower(string(data))
-			switch fn {
-			case "url(":
-				ref := ""
-				for {
-					t2, d2 := l.Next()
-					if t2 == css.ErrorToken || t2 == css.RightParenthesisToken {
-						break
-					}
-					if t2 == css.StringToken {
-						ref = unquoteCSSString(string(d2))
-					}
-				}
-				writeURL(ref)
+			fn := cssName(data)
+			if fn == "url(" {
+				// The name is written with escapes.
+				writeURL(unquoteCSSURL("(" + arguments() + ")"))
 				continue
-			case "expression(", "image-set(", "-webkit-image-set(", "element(", "-moz-element(":
+			}
+			if cssDropFunctions[fn] {
 				st.Unsafe++
-				depth := 1
-				for depth > 0 {
-					t2, _ := l.Next()
-					switch t2 {
-					case css.ErrorToken:
-						depth = 0
-					case css.LeftParenthesisToken, css.FunctionToken:
-						depth++
-					case css.RightParenthesisToken:
-						depth--
-					}
-				}
+				arguments()
 				out.WriteString("none")
 				continue
 			}
 		case css.IdentToken:
-			id := strings.ToLower(string(data))
-			lastIdent = id
-			if prop == "position" && id == "fixed" {
+			lastIdent, identAt = cssName(data), out.Len()
+			if prop == "position" && lastIdent == "fixed" {
 				out.WriteString("static")
 				continue
 			}
@@ -161,8 +209,7 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 				if prop == "behavior" || prop == "-moz-binding" || prop == "-ms-behavior" {
 					st.Unsafe++
 					skipDecl = true
-					// Remove the property name we already wrote.
-					trimTrailingIdent(&out, lastIdent)
+					out.Truncate(identAt)
 					prop, lastIdent = "", ""
 					continue
 				}
@@ -178,16 +225,12 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 		res = bytes.ReplaceAll(res, []byte("<"), []byte(`\3c `))
 		res = bytes.ReplaceAll(res, []byte("&"), []byte(`\26 `))
 	}
-	return res, st
+	return bytes.ReplaceAll(res, []byte("]]>"), []byte("]] >")), st
 }
 
-func trimTrailingIdent(b *bytes.Buffer, ident string) {
-	s := b.Bytes()
-	t := bytes.TrimRight(s, " \t\r\n\f")
-	if len(t) >= len(ident) && strings.EqualFold(string(t[len(t)-len(ident):]), ident) {
-		b.Truncate(len(t) - len(ident))
-	}
-}
+// cssName returns the name that a token stands for: lower case, and without
+// escapes such as \75 for u.
+func cssName(tok []byte) string { return strings.ToLower(unescapeCSS(string(tok))) }
 
 func unquoteCSSURL(tok string) string {
 	s := tok
@@ -211,7 +254,7 @@ func unquoteCSSString(s string) string {
 	return unescapeCSS(s)
 }
 
-// unescapeCSS handles the escapes that appear in practice in url()s.
+// unescapeCSS replaces escapes with the characters they stand for.
 func unescapeCSS(s string) string {
 	if !strings.Contains(s, `\`) {
 		return s
@@ -233,11 +276,24 @@ func unescapeCSS(s string) string {
 			for _, h := range s[i:j] {
 				r = r*16 + rune(hexVal(byte(h)))
 			}
+			if r == 0 {
+				r = utf8.RuneError
+			}
 			b.WriteRune(r)
-			if j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\n') {
+			switch {
+			case strings.HasPrefix(s[j:], "\r\n"):
+				j += 2
+			case j < len(s) && strings.IndexByte(" \t\n\r\f", s[j]) >= 0:
 				j++
 			}
 			i = j - 1
+			continue
+		}
+		switch s[i] {
+		case '\r', '\n', '\f': // a string goes on in the next line
+			if strings.HasPrefix(s[i:], "\r\n") {
+				i++
+			}
 			continue
 		}
 		b.WriteByte(s[i])
@@ -261,6 +317,6 @@ func hexVal(c byte) int {
 }
 
 func cssEscapeString(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\a `, "\r", "", "<", `\3c `, "&", `\26 `)
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\a `, "\r", "", "\f", `\c `, "<", `\3c `, "&", `\26 `)
 	return r.Replace(s)
 }

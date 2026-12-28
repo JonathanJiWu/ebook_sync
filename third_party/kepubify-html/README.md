@@ -36,13 +36,17 @@ Every change is marked `MOD(ebook_sync)`:
   v0.62.0); attributes of formatting elements are compared by a checksum first;
   and values are compared without copying them (CVE-2024-45338, fixed in
   v0.33.0).
+- **Text in CDATA sections** (`<![CDATA[a < b]]>`), which XHTML allows, is kept
+  with `ParseOptionCDATA`. The original takes it for a comment. Where it is
+  read as text, `&amp;` in it stays as it is.
 
-For documents within the limits, the result is the same as the original's.
+Apart from CDATA sections, the result for documents within the limits is the
+same as the original's.
 The tests, their data and the code generator of the original are left out.
 
 What this parser does not protect against is markup that turns into something
-else when it is written and read again. ebook_sync checks what it wrote
-instead: see `SanitizeDoc` in `internal/epub`.
+else when it is written and read again. `SanitizeDoc` in `internal/epub` sees
+to that.
 
 ## To compare it with the original
 

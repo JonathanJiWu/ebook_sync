@@ -43,6 +43,7 @@ const (
 	NSXHTML     = "http://www.w3.org/1999/xhtml"
 	NSEPUB      = "http://www.idpf.org/2007/ops"
 	NSSVG       = "http://www.w3.org/2000/svg"
+	NSMathML    = "http://www.w3.org/1998/Math/MathML"
 	NSXLink     = "http://www.w3.org/1999/xlink"
 	NSXML       = "http://www.w3.org/XML/1998/namespace"
 )

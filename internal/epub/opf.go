@@ -181,9 +181,24 @@ func Relative(fromDir, target string) string {
 	return strings.Join(segs, "/")
 }
 
-// IsRemote reports whether an href points outside the book.
+var urlCleaner = strings.NewReplacer("\t", "", "\n", "", "\r", "", `\`, "/", "\uFFFD", "")
+
+// cleanURL does what a browser does to an address before it reads it, and
+// what kepubify does to text.
+func cleanURL(href string) string {
+	return urlCleaner.Replace(strings.TrimFunc(href, func(r rune) bool { return r <= ' ' }))
+}
+
+// isOnline reports whether an href points at the internet.
+func isOnline(href string) bool {
+	h := strings.ToLower(cleanURL(href))
+	return strings.HasPrefix(h, "//") || strings.HasPrefix(h, "http:") || strings.HasPrefix(h, "https:") || strings.HasPrefix(h, "ftp:")
+}
+
+// IsRemote reports whether an href points outside the book: at the internet,
+// or at something else that a reader must not open.
 func IsRemote(href string) bool {
-	h := strings.ToLower(strings.TrimSpace(href))
+	h := cleanURL(href)
 	if strings.HasPrefix(h, "//") {
 		return true
 	}

@@ -3,6 +3,7 @@ package epub
 import (
 	"bytes"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,6 +17,11 @@ const (
 	MaxImageSide = 3200
 	MaxFontBytes = 10 << 20
 	MaxFonts     = 30
+
+	// The largest stylesheet that a book keeps, and that ebook_sync reads.
+	// Fonts inside a stylesheet make it large, but do not stay.
+	MaxStylesheetBytes = 2 << 20
+	maxStylesheetInput = 16 << 20
 )
 
 // Book is an EPUB on its way through the pipeline.
@@ -70,6 +76,7 @@ func (b *Book) info(code, p, format string, args ...any) {
 // Normalize repairs, sanitizes and measures the book in place.
 func (b *Book) Normalize() error {
 	b.removeJunk()
+	b.listFiles()
 	if err := b.cleanManifest(); err != nil {
 		return err
 	}
@@ -77,10 +84,10 @@ func (b *Book) Normalize() error {
 		return err
 	}
 	b.processFonts()
-	b.processStylesheets()
 	if err := b.processDocs(); err != nil {
 		return err
 	}
+	b.processStylesheets()
 	b.ensureNCX()
 	b.findCover()
 	b.fixPackage()
@@ -108,6 +115,37 @@ func (b *Book) removeJunk() {
 		if it := listed[name]; it != nil {
 			b.Pkg.RemoveItem(it)
 		}
+	}
+}
+
+// listFiles lists the images, stylesheets, fonts and scripts that the book
+// contains but does not list. A chapter can use them all the same, so they
+// need the same checks as the others.
+func (b *Book) listFiles() {
+	listed := map[string]bool{}
+	for _, it := range b.Pkg.Items() {
+		if name, ok := b.Files.Lookup(it.Path); ok {
+			listed[name] = true
+		}
+	}
+	n := 0
+	for _, name := range slices.Clone(b.Files.Order) {
+		if listed[name] || strings.HasPrefix(name, "META-INF/") {
+			continue
+		}
+		mt := extTypes[strings.ToLower(path.Ext(name))]
+		if f := imaging.Sniff(b.Files.Get(name)); f != "" && f != imaging.SVG {
+			mt = imaging.MediaType(f)
+		} else if strings.HasPrefix(mt, "image/") && mt != "image/svg+xml" {
+			continue // not really an image
+		}
+		if mt == "image/svg+xml" || mt == "text/css" || mt == "application/javascript" || strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "font/") {
+			b.Pkg.AddItem(b.Pkg.UniqueID("ebsync-file"), name, mt, "")
+			n++
+		}
+	}
+	if n > 0 {
+		b.info("EPUB-019", "", "The book did not list %d of its files; added them to the list.", n)
 	}
 }
 
@@ -240,8 +278,8 @@ func (b *Book) wrapImage(it *Item) *Item {
 func (b *Book) processImages() error {
 	for _, it := range b.Pkg.Items() {
 		data := b.Files.Get(it.Path)
-		if data == nil {
-			continue
+		if data == nil || isContentType(it) {
+			continue // a chapter with a drawing in it is not an image
 		}
 		f := imaging.Sniff(data)
 		if !strings.HasPrefix(it.MediaType, "image/") && f == "" {
@@ -383,10 +421,43 @@ func (b *Book) processFonts() {
 	}
 }
 
+// stylesheets returns the files that are stylesheets, going by their names,
+// by what the book says they are, and by how its chapters use them.
+func (b *Book) stylesheets() []string {
+	used := map[string]bool{}
+	for _, d := range b.Docs {
+		for _, name := range d.Styles {
+			if real, ok := b.Files.Lookup(name); ok {
+				used[real] = true
+			}
+		}
+	}
+	types := map[string]string{}
+	for _, it := range b.Pkg.Items() {
+		types[it.Path] = it.MediaType
+	}
+	var out []string
+	for _, name := range b.Files.Order {
+		ext := strings.ToLower(path.Ext(name))
+		mt := firstNonEmpty(types[name], extTypes[ext])
+		// A link can name something else by mistake.
+		other := strings.HasPrefix(name, "META-INF/") || strings.Contains(mt, "xml") || strings.HasPrefix(mt, "image/") || isFontType(mt)
+		if ext == ".css" || mt == "text/css" || used[name] && !other {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // processStylesheets sanitizes every stylesheet in the archive.
 func (b *Book) processStylesheets() {
-	for _, name := range append([]string(nil), b.Files.Order...) {
-		if !strings.EqualFold(path.Ext(name), ".css") {
+	for _, name := range b.stylesheets() {
+		tooLarge := func() {
+			b.warn("CSS-001", name, "Removed the stylesheet %s because it is larger than %d MB, which can crash the reader. The book may look plainer.", name, MaxStylesheetBytes>>20)
+			b.Files.Put(name, nil)
+		}
+		if len(b.Files.Get(name)) > maxStylesheetInput {
+			tooLarge()
 			continue
 		}
 		src, _, err := ToUTF8(b.Files.Get(name))
@@ -414,8 +485,12 @@ func (b *Book) processStylesheets() {
 			}
 			return v, ok
 		})
-		if n := st.Remote + st.Imports; n > 0 {
-			b.warn("SAN-001", name, "Removed %d reference(s) to content on the internet from a stylesheet.", n)
+		if len(clean) > MaxStylesheetBytes {
+			tooLarge()
+			continue
+		}
+		if st.Remote > 0 {
+			b.warn("SAN-001", name, "Removed %d reference(s) to content on the internet from a stylesheet.", st.Remote)
 		}
 		if st.Unsafe > 0 {
 			b.info("SAN-004", name, "Removed %d unsupported or unsafe rule(s) from a stylesheet.", st.Unsafe)

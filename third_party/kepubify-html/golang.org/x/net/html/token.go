@@ -680,6 +680,7 @@ func (z *Tokenizer) readMarkupDeclaration() TokenType {
 	}
 	if z.allowCDATA && z.readCDATA() {
 		z.convertNUL = true
+		z.textIsRaw = true // MOD(ebook_sync): "&amp;" means just that here
 		return TextToken
 	}
 	// It's a bogus comment.
