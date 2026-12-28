@@ -6,20 +6,29 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const SVGNS = "http://www.w3.org/2000/svg";
 
+// el makes an element. A handler is set as a property, like onclick, so that
+// show can give an element that stays a new one.
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === undefined || v === null || v === false) continue;
     if (k === "class") n.className = v;
-    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (k.startsWith("on")) n[k] = v;
     else if (k === "value" && (tag === "input" || tag === "select" || tag === "textarea")) n.value = v;
     else n.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids.flat(Infinity)) {
-    if (k === null || k === undefined || k === false) continue;
-    n.append(k instanceof Node ? k : document.createTextNode(String(k)));
-  }
+  n.append(...nodes(kids));
   return n;
+}
+
+function nodes(kids) {
+  return kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false)
+    .map((k) => (k instanceof Node ? k : document.createTextNode(String(k))));
+}
+
+// said is text for screen readers only.
+function said(text) {
+  return el("span", { class: "sr-only" }, text);
 }
 
 function icon(name, cls) {
@@ -36,26 +45,118 @@ function button(label, onclick, cls, extra) {
   return el("button", { type: "button", class: `btn ${cls || ""}`.trim(), onclick, ...(extra || {}) }, label);
 }
 
+// ---- showing changes ----
+
+// show makes the inside of box look like kids, and changes only what differs.
+// A change elsewhere then does not disturb the person at this page: controls
+// keep the focus, lists they opened stay open, pictures do not flicker, and a
+// screen reader reads only what is new. Elements in a list have a data-id,
+// which tells them apart.
+function show(box, ...kids) {
+  const next = nodes(kids);
+  const ids = new Set(next.map(idOf).filter(Boolean));
+  const old = new Map();
+  for (const n of [...box.childNodes]) {
+    const id = idOf(n);
+    if (!id) continue;
+    if (ids.has(id)) old.set(id, n);
+    else n.remove();
+  }
+  let at = box.firstChild;
+  for (const n of next) {
+    const id = idOf(n);
+    const o = id ? old.get(id) : at;
+    if (!o || o.nodeName !== n.nodeName || idOf(o) !== id) {
+      box.insertBefore(n, at);
+      continue;
+    }
+    if (o === at) at = at.nextSibling;
+    else box.insertBefore(o, at);
+    if (o !== n) become(o, n);
+  }
+  while (at) {
+    const rest = at.nextSibling;
+    at.remove();
+    at = rest;
+  }
+}
+
+const idOf = (n) => (n.dataset && n.dataset.id) || "";
+const HANDLERS = ["onclick", "onchange", "oninput", "onsubmit"];
+
+function become(o, n) {
+  if (o.nodeType !== Node.ELEMENT_NODE) {
+    if (o.data !== n.data) o.data = n.data;
+    return;
+  }
+  // Whether a list is open is up to the person at the page.
+  for (const a of [...o.attributes]) if (a.name !== "open" && !n.hasAttribute(a.name)) o.removeAttribute(a.name);
+  for (const a of n.attributes) if (a.name !== "open" && o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+  for (const h of HANDLERS) if (o[h] !== n[h]) o[h] = n[h];
+  show(o, ...n.childNodes);
+  if (n.matches("select, input:not([type=file])") && o.value !== n.value) o.value = n.value;
+}
+
+// keepFocus makes a change, and sees to it that the focus does not get lost.
+// If what had it is gone, often because it was used, the heading of that part
+// of the page gets the focus, or else the page's content: never the control
+// that took its place, which a second press of the same key would use too.
+function keepFocus(change) {
+  const n = document.activeElement;
+  const parts = [];
+  for (let p = n && n.parentElement; p; p = p.parentElement) if (p.matches("section, dialog")) parts.push(p);
+  change();
+  if (!n || n === document.body || (n === document.activeElement && inSight(n))) return;
+  if (inSight(n)) { // it was moved
+    n.focus({ preventScroll: true });
+    return;
+  }
+  const part = parts.find(inSight);
+  focusOn((part && $("summary, h2, h3", part)) || $("#main"));
+}
+
+function inSight(n) {
+  return n.isConnected && n.getClientRects().length > 0;
+}
+
+function focusOn(n) {
+  if (n.tabIndex < 0) n.setAttribute("tabindex", "-1");
+  n.focus({ preventScroll: true });
+}
+
+// goTo brings a part of the page into view, and the focus to its heading.
+function goTo(part, block = "start") {
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  part.scrollIntoView({ behavior: still ? "auto" : "smooth", block });
+  focusOn($("summary, h2, h3", part) || part);
+}
+
 // ---- talking to the hub ----
 
 let offline = false;
 
 async function api(method, path, body, headers) {
+  const reading = method === "GET";
   const opt = { method, headers: { "X-EBS": "1", ...(headers || {}) } };
+  // A computer that went to sleep never answers.
+  if (reading && AbortSignal.timeout) opt.signal = AbortSignal.timeout(60000);
   if (body instanceof Blob || body instanceof ArrayBuffer) opt.body = body;
   else if (body !== undefined) {
     opt.body = JSON.stringify(body);
     opt.headers["Content-Type"] = "application/json";
   }
-  let r;
+  let r, data;
   try {
     r = await fetch(path, opt);
+    data = await r.json().catch((e) => {
+      if (reading && r.ok) throw e; // the answer was cut off
+      return {};
+    });
   } catch {
     setOffline(true);
     throw Object.assign(new Error("ebook_sync is not answering. Is it still running?"), { offline: true });
   }
   setOffline(false);
-  const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { status: r.status, data });
   return data;
 }
@@ -78,19 +179,62 @@ function retryWhileOffline() {
 
 // ---- small helpers ----
 
+// toast shows a message for a few seconds, and longer while the mouse or the
+// focus is on it. An error stays until it is closed.
 function toast(msg, kind, action) {
+  const error = kind === "error";
+  const box = $(error ? "#toasts-wrong" : "#toasts-said");
   // The same message again replaces the one still showing rather than stacking up.
-  if (!action) for (const old of [...$("#toasts").children]) if (old.dataset.msg === msg && !$("button", old)) old.remove();
-  const t = el("div", { class: `toast ${kind || ""}`, role: kind === "error" ? "alert" : "status", "data-msg": msg },
-    kind === "error" ? icon("alert") : kind === "ok" ? icon("check") : null,
+  if (!action) for (const old of [...box.children]) if (old.dataset.msg === msg) old.remove();
+  const close = () => keepFocus(() => t.remove());
+  const t = el("div", { class: `toast ${kind || ""}`, "data-msg": action ? null : msg },
+    error ? icon("alert") : kind === "ok" ? icon("check") : null,
     el("span", {}, msg),
-    action ? el("button", { type: "button", class: "btn link", onclick: () => { t.remove(); action.run(); } }, action.label) : null);
-  $("#toasts").append(t);
-  setTimeout(() => { t.classList.add("leaving"); setTimeout(() => t.remove(), 300); }, kind === "error" ? 8000 : action ? 7000 : 4000);
+    action ? button(action.label, () => { close(); action.run(); }, "link") : null,
+    error ? button("Close", close, "link") : null);
+  placeToasts();
+  box.append(t);
+  if (error) return;
+  let timer = null;
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      t.classList.add("leaving");
+      timer = setTimeout(close, 300);
+    }, action ? 7000 : 4000);
+  };
+  const stay = () => {
+    clearTimeout(timer);
+    t.classList.remove("leaving");
+  };
+  t.addEventListener("pointerenter", stay);
+  t.addEventListener("focusin", stay);
+  t.addEventListener("pointerleave", wait);
+  t.addEventListener("focusout", wait);
+  wait();
+}
+
+// placeToasts keeps the messages in front: an open dialog covers everything
+// outside it, and nothing there can be read out or clicked.
+function placeToasts() {
+  const at = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
+  if ($("#toasts").parentNode !== at) at.append($("#toasts"));
+}
+
+// openDialog and the close event of every dialog keep the messages in front.
+function openDialog(d) {
+  d.showModal();
+  placeToasts();
+}
+
+// sentence makes a sentence of a message of the hub.
+function sentence(msg) {
+  const s = msg.charAt(0).toUpperCase() + msg.slice(1);
+  return /[.!?…]$/.test(s) ? s : `${s}.`;
 }
 
 function fail(e) {
-  if (!e.offline) toast(e.message, "error");
+  if (!e.offline) toast(sentence(e.message), "error");
 }
 
 function ago(ts) {
@@ -147,17 +291,23 @@ function ask({ title, body, ok = "OK", cancel = "Cancel", danger = false }) {
   $("#confirm-cancel").textContent = cancel;
   if (d.open) d.close();
   d.returnValue = "";
-  d.showModal();
+  openDialog(d);
   (danger ? $("#confirm-cancel") : okBtn).focus();
   return new Promise((resolve) => d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true }));
 }
 
-// Closing a dialog by clicking the backdrop around it.
-function closeOnBackdrop(d) {
-  d.addEventListener("mousedown", (e) => {
-    if (e.target !== d) return;
+// closeOnBackdrop closes a dialog with a click beside it. The click must begin
+// and end there: a text that is being selected may lead the mouse out.
+function closeOnBackdrop(d, close) {
+  const beside = (e) => {
     const r = d.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) d.close();
+    return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+  };
+  let began = false;
+  d.addEventListener("pointerdown", (e) => { began = beside(e); });
+  d.addEventListener("click", (e) => {
+    if (began && beside(e)) close();
+    began = false;
   });
 }
 
@@ -194,8 +344,39 @@ function ejectHow() {
 // ---- state ----
 
 let state = null;
+let looking = Promise.resolve(); // the look at the hub's state that is under way
+let nextLook = null; // the one after it
+let lookTook = 0;
 
-async function refresh() {
+// refresh looks at the hub's state and shows it. There is one look at a time,
+// so that an older answer never replaces a newer one. What is asked for while
+// one is under way is seen by one look after it.
+function refresh() {
+  if (!nextLook) {
+    const start = async () => {
+      nextLook = null;
+      const t = performance.now();
+      looking = look();
+      await looking;
+      lookTook = performance.now() - t;
+    };
+    nextLook = looking.then(start, start);
+  }
+  return nextLook;
+}
+
+// scheduleRefresh looks soon. While many things change at once, as when a
+// folder of books is added, at least half of the time is left for them.
+let pending = null;
+function scheduleRefresh() {
+  if (pending) return;
+  pending = setTimeout(() => {
+    pending = null;
+    refresh();
+  }, Math.max(120, lookTook));
+}
+
+async function look() {
   let s;
   try {
     s = await api("GET", "/api/state");
@@ -210,12 +391,6 @@ async function refresh() {
   if (s.online) startPhoneApp();
 }
 
-let pending = null;
-function scheduleRefresh() {
-  clearTimeout(pending);
-  pending = setTimeout(refresh, 120);
-}
-
 function signedOut(data) {
   // Online, the server's own page asks for the password.
   if (data && data.signin) {
@@ -227,9 +402,16 @@ function signedOut(data) {
     el("p", {}, "This page opens from ebook_sync itself, which signs you in."),
     el("p", { class: "muted" }, "Start ebook_sync again (on Windows, double-click ebsync.exe). If it is already running, it opens this app in your browser.")));
   for (const id of ["#footer", "#device-chip", "#add-books", "#open-settings"]) $(id).hidden = true;
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  $("#main").focus();
 }
 
 function render() {
+  keepFocus(renderAll);
+  if (detail.id && $("#detail").open) loadDetail(detail.id, true);
+}
+
+function renderAll() {
   $("#loading").hidden = true;
   for (const id of ["#library", "#activity", "#footer"]) $(id).hidden = false;
   renderMode();
@@ -243,7 +425,6 @@ function render() {
   renderTrash();
   renderEvents();
   renderFooter();
-  if (detail.id && $("#detail").open) loadDetail(detail.id, true);
 }
 
 // renderMode adapts the page's fixed text to where ebook_sync runs: online
@@ -297,62 +478,63 @@ function renderChip() {
   const devs = state.devices;
   if (!devs.length) {
     chip.className = "chip";
-    chip.replaceChildren(el("span", { class: "dot" }), "No Kobo paired yet");
+    show(chip, el("span", { class: "dot" }), "No Kobo paired yet");
     return;
   }
   if (devs.length > 1) {
     const worst = devs.map(deviceStatus).find((s) => s.cls !== "ok");
     chip.className = `chip ${worst ? worst.cls : "ok"}`;
-    chip.replaceChildren(el("span", { class: "dot" }), `${devs.length} Kobos`);
+    show(chip, el("span", { class: "dot" }), `${devs.length} Kobos`);
     return;
   }
   const s = deviceStatus(devs[0]);
   chip.className = `chip ${s.cls}`;
-  chip.replaceChildren(el("span", { class: "dot" }), `${devs[0].name} · ${s.text}`);
+  show(chip, el("span", { class: "dot" }), `${devs[0].name} · ${s.text}`);
 }
 
-function banner(kind, iconName, content, actions) {
-  return el("div", { class: `banner ${kind}`, role: "status" }, icon(iconName),
+function banner(id, kind, iconName, content, actions) {
+  return el("div", { class: `banner ${kind}`, "data-id": id }, icon(iconName),
     el("div", {}, content, actions && actions.length ? el("div", { class: "row-actions" }, actions) : null));
 }
 
 function renderBanners() {
   if (online()) {
-    $("#banners").replaceChildren(...onlineBanners());
+    show($("#banners"), onlineBanners());
     return;
   }
   const out = [];
   if (state.watch_error) {
-    out.push(banner("warn", "alert", [el("strong", {}, "Your Kobo folder is not being watched. "), state.watch_error],
+    out.push(banner("folder", "warn", "alert", [el("strong", {}, "Your Kobo folder is not being watched. "), state.watch_error],
       [button("Choose another folder", openSettings)]));
   }
   if (!state.addresses.length) {
-    out.push(banner("warn", "wifi-off", [el("strong", {}, "This computer is not on a network your Kobo can reach. "),
+    out.push(banner("network", "warn", "wifi-off", [el("strong", {}, "This computer is not on a network your Kobo can reach. "),
       "Connect it to the same Wi-Fi as your Kobo."]));
   } else {
     for (const d of state.devices) {
       if (d.host && !d.address_ok) {
-        out.push(banner("warn", "alert", [el("strong", {}, `${d.name} can't reach this computer. `),
+        out.push(banner(d.id, "warn", "alert", [el("strong", {}, `${d.name} can't reach this computer. `),
           `It was set up to connect to ${d.host}, but this computer's address is now ${state.addresses.join(" or ")}. `,
           "Connect the Kobo by USB and pair it again. (To keep the address from changing, reserve it for this computer in your router.)"],
           [button("Pair again over USB", openUSB)]));
       }
     }
   }
-  $("#banners").replaceChildren(...out);
+  show($("#banners"), out);
 }
 
 function onlineBanners() {
   const out = [];
   const c = state.online.check;
   if (c && !c.ok) {
-    out.push(banner("warn", "alert", [el("strong", {}, "Your Kobo may not be able to sync through this server's address. "), c.problem,
-      el("span", { class: "muted small" }, ` (checked ${ago(c.at)}: ${c.url})`)],
+    out.push(banner("check", "warn", "alert", [el("strong", {}, "Your Kobo may not be able to sync through this server's address. "), c.problem,
+      // A time that stays the same: a screen reader reads out what changes here.
+      el("span", { class: "muted small" }, ` (checked at ${new Date(c.at).toLocaleTimeString([], { timeStyle: "short" })}: ${c.url})`)],
     [button("Check again", checkAddress)]));
   }
   for (const d of state.devices) {
     if (d.host && !d.address_ok) {
-      out.push(banner("warn", "alert", [el("strong", {}, `${d.name} syncs with an old address of this server. `),
+      out.push(banner(d.id, "warn", "alert", [el("strong", {}, `${d.name} syncs with an old address of this server. `),
         `It was set up to connect to ${d.host}, but the server's address is now ${state.online.origin}. `,
         "Connect the Kobo by USB and pair it again."],
       [button("Pair again", openUSB)]));
@@ -375,8 +557,14 @@ async function checkAddress() {
 
 // ---- setup ----
 
+const steps = ["#step-connect", "#step-sync", "#step-books"];
+
 function setStep(sel, st) {
-  $(sel).className = `step ${st}`;
+  const step = $(sel);
+  step.className = `step ${st}`;
+  if (st === "current") step.setAttribute("aria-current", "step");
+  else step.removeAttribute("aria-current");
+  $(".step-state", step).textContent = `Step ${steps.indexOf(sel) + 1}${st === "done" ? ", done" : ""}: `;
 }
 
 function renderSetup() {
@@ -397,16 +585,16 @@ function renderSetup() {
   const storeWait = paired && devs[devs.length - 1].store_wait;
   wait.className = storeWait ? "note warn" : "note";
   if (storeWait) {
-    wait.replaceChildren(el("strong", {}, storeWaitText[0]), storeWaitText[1]);
+    show(wait, el("strong", {}, storeWaitText[0]), storeWaitText[1]);
   } else if (paired && online()) {
-    wait.replaceChildren(el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
+    show(wait, el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
       el("p", { class: "muted small" }, "This page updates by itself. If nothing happens after you tap Sync, open ",
         el("code", {}, state.online.origin), " in the Kobo's web browser (in Beta Features). If it shows the ebook_sync sign-in page, the Kobo can reach your server; you need not sign in there. ",
         "Otherwise, check that the Kobo's Wi-Fi is connected to the internet."));
   } else if (paired) {
     const d = devs[devs.length - 1];
     const test = d.host ? `http://${d.host}:${state.ports[0]}/` : "";
-    wait.replaceChildren(el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
+    show(wait, el("div", { class: "searching" }, el("span", { class: "spinner" }), el("strong", {}, "Waiting for your Kobo to sync…")),
       el("p", { class: "muted small" }, "This page updates by itself. If nothing happens after you tap Sync: ",
         test ? ["open ", el("code", {}, test), " in the Kobo's web browser (in Beta Features). If the page says ebook_sync can see the device, the connection works. "] : null,
         state.platform === "windows" ? "Check that Windows Firewall allows ebsync on private networks, and that " : "Check that ",
@@ -450,7 +638,7 @@ const pairUI = (() => {
     try {
       r = await api("GET", "/api/volumes" + (path ? `?path=${encodeURIComponent(path)}` : ""));
     } catch (e) {
-      results.replaceChildren(el("p", { class: "error-text", role: "alert" }, e.message));
+      results.replaceChildren(el("p", { class: "error-text" }, sentence(e.message)));
       return;
     } finally {
       findBtn.disabled = false;
@@ -518,7 +706,7 @@ const pairUI = (() => {
 
   function pairedCard(res) {
     const bl = res.baseline || {};
-    return el("div", { class: "success", role: "status" }, icon("check"),
+    return el("div", { class: "success" }, icon("check"),
       el("div", {},
         el("strong", {}, "Paired. Your Kobo now syncs with this computer."),
         el("ol", {},
@@ -559,14 +747,14 @@ const pairUI = (() => {
       const how = r.restored_from
         ? ["The sync setting was put back from ", el("code", {}, r.restored_from), "."]
         : ["No copy was found on the Kobo, so its sync address was set back to the Kobo store's, ", el("code", {}, r.endpoint), "."];
-      results.replaceChildren(el("div", { class: "success", role: "status" }, icon("check"),
+      results.replaceChildren(el("div", { class: "success" }, icon("check"),
         el("div", {}, el("strong", {}, "Unpaired. "), how,
           el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`))));
       manual.hidden = explain.hidden = true;
       // Unpairing the last Kobo brings back the setup steps, which this
       // message moves into: keep it in view.
       await refresh();
-      results.scrollIntoView({ behavior: "smooth", block: "center" });
+      goTo(results, "center");
     } catch (e) {
       fail(e);
     }
@@ -866,7 +1054,7 @@ const browserPairUI = (() => {
   }
 
   function problem(msg) {
-    return el("p", { class: "error-text", role: "alert" }, msg);
+    return el("p", { class: "error-text" }, sentence(msg));
   }
 
   async function choose() {
@@ -934,7 +1122,7 @@ const browserPairUI = (() => {
   }
 
   function pairedCard(res) {
-    return el("div", { class: "success", role: "status" }, icon("check"),
+    return el("div", { class: "success" }, icon("check"),
       el("div", {},
         el("strong", {}, "Paired. Your Kobo now syncs with your ebook_sync server."),
         el("ol", {},
@@ -968,13 +1156,13 @@ const browserPairUI = (() => {
       const how = r.restored_from
         ? ["The sync setting was put back from ", el("code", {}, confPath(r.restored_from)), "."]
         : ["No copy was found on the Kobo, so its sync address was set back to the Kobo store's, ", el("code", {}, r.endpoint), "."];
-      results.replaceChildren(el("div", { class: "success", role: "status" }, icon("check"),
+      results.replaceChildren(el("div", { class: "success" }, icon("check"),
         el("div", {}, el("strong", {}, "Unpaired. "), how,
           el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`))));
       // Unpairing the last Kobo brings back the setup steps, which this
       // message moves into: keep it in view.
       await refresh();
-      results.scrollIntoView({ behavior: "smooth", block: "center" });
+      goTo(results, "center");
     } catch (e) {
       status.replaceChildren();
       if (!e.offline) status.replaceChildren(problem(e.message));
@@ -1009,37 +1197,49 @@ function placePairUI(slot) {
 
 function openUSB() {
   if (!$("#setup").hidden) {
-    $("#setup").scrollIntoView({ behavior: "smooth" });
+    goTo($("#setup"));
     return;
   }
-  const d = $("#usb");
-  d.open = true;
-  d.scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#usb").open = true;
+  goTo($("#usb"));
 }
 
 // ---- needs attention ----
 
 function renderAttention() {
   const pendingIntake = state.intake.filter((i) => i.outcome === "needs_input");
+  $("#attention").hidden = !pendingIntake.length && !state.refused.length && !state.missing.length;
   const titleOf = (id) => (state.books.find((b) => b.id === id) || {}).title || "another book";
-  $("#intake").replaceChildren(...pendingIntake.map((i) => {
-    const decide = (d) => api("POST", `/api/intake/${i.id}`, { decision: d }).then((r) => { toast(r.message, "ok"); scheduleRefresh(); }).catch(fail);
+  show($("#intake"), pendingIntake.map((i) => {
+    const decide = (d) => api("POST", `/api/intake/${i.id}`, { decision: d }).then((r) => { toast(r.message, outcomeKind(r.outcome)); scheduleRefresh(); }).catch(fail);
     let choices;
     if (i.reason === "txt_encoding") {
       const prev = (i.options && i.options.previews) || {};
       choices = el("div", { class: "choices" }, ((i.options && i.options.encodings) || []).map((enc) =>
-        el("div", { class: "choice" }, button(`Read it as ${enc}`, () => decide(`encoding:${enc}`)), el("div", { class: "preview" }, prev[enc] || ""))));
+        el("div", { class: "choice" }, button(`Read it as ${enc}`, () => decide(`encoding:${enc}`)),
+          el("div", { class: "preview", role: "group", tabindex: "0", "aria-label": `The text read as ${enc}` }, prev[enc] || ""))));
     } else {
       choices = el("div", { class: "row-actions" },
         button(`Replace “${titleOf(i.candidate)}”`, () => decide("update"), "primary"),
         button("Add as a separate book", () => decide("new")));
     }
-    return el("div", { class: "notice" }, el("strong", {}, i.filename), el("p", {}, i.message), choices,
+    return notice(`intake-${i.id}`, i.filename, el("p", {}, i.message), choices,
       el("div", { class: "row-actions" }, button("Ignore this file", () => decide("dismiss"), "link")));
   }));
-  $("#refused").replaceChildren(...refusedNotice());
-  $("#missing").replaceChildren(...missingNotices());
-  $("#attention").hidden = !pendingIntake.length && !state.refused.length && !state.missing.length;
+  show($("#refused"), refusedNotice());
+  show($("#missing"), missingNotices());
+}
+
+// outcomeKind is the kind of message for what came of adding a file.
+function outcomeKind(outcome) {
+  return { published: "ok", resolved: "ok", duplicate: "", needs_input: "" }[outcome] ?? "error";
+}
+
+// notice is something to decide. Its buttons have the same words in every
+// notice: as a group with a name, a screen reader tells which one it is.
+function notice(id, title, ...kids) {
+  const name = `notice-${hash(id)}`;
+  return el("div", { class: "notice", role: "group", "data-id": id, "aria-labelledby": name }, el("strong", { id: name }, title), kids);
 }
 
 // Files in the Kobo folder that could not be added.
@@ -1050,8 +1250,7 @@ function refusedNotice() {
   const first = list.length > 4 ? 3 : 4;
   const rest = list.slice(first).map(line);
   if (state.refused_count > list.length) rest.push(el("li", {}, `And ${plural(state.refused_count - list.length, "more file")}.`));
-  return [el("div", { class: "notice" },
-    el("strong", {}, list.length === 1 ? "A file in your Kobo folder can’t be added" : `${state.refused_count} files in your Kobo folder can’t be added`),
+  return [notice("refused", list.length === 1 ? "A file in your Kobo folder can’t be added" : `${state.refused_count} files in your Kobo folder can’t be added`,
     el("ul", {}, list.slice(0, first).map(line)),
     rest.length ? el("details", {}, el("summary", {}, "Show the others"), el("ul", {}, rest)) : null,
     el("div", { class: "row-actions" },
@@ -1062,8 +1261,7 @@ function refusedNotice() {
 // are many.
 function missingNotices() {
   const keep = (list) => api("POST", "/api/missing/forget", { paths: list.map((m) => m.path) }).then(scheduleRefresh).catch(fail);
-  const one = (m) => el("div", { class: "notice" },
-    el("strong", {}, m.title),
+  const one = (m) => notice(`missing-${m.path}`, m.title,
     el("p", {}, "Its file was removed from your Kobo folder. Do you also want to delete the book from your library and your Kobo?"),
     el("div", { class: "row-actions" },
       button("Delete the book", async () => {
@@ -1075,8 +1273,7 @@ function missingNotices() {
       button("Keep it", () => keep([m]))));
   const all = state.missing;
   if (all.length <= 3) return all.map(one);
-  return [el("div", { class: "notice" },
-    el("strong", {}, `The files of ${all.length} books were removed from your Kobo folder`),
+  return [notice("missing", `The files of ${all.length} books were removed from your Kobo folder`,
     el("p", {}, "The books stay in your library and on your Kobo unless you delete them here."),
     el("details", {}, el("summary", {}, "Decide for each book"), all.map(one)),
     el("div", { class: "row-actions" }, button("Keep them all", () => keep(all))))];
@@ -1104,19 +1301,15 @@ function sortBooks(list) {
   return [...list].sort((a, b) => key(a).localeCompare(key(b), undefined, { sensitivity: "base", numeric: true }));
 }
 
+// bookCard shows a book. A click anywhere on it opens the book: the title is
+// a button for the keyboard and for screen readers.
 function bookCard(b) {
-  const open = () => openDetail(b.id);
-  return el("article", {
-    class: "card", tabindex: "0", role: "button", "data-id": b.id,
-    "aria-label": `${b.title}${b.authors ? `, by ${b.authors}` : ""}`,
-    onclick: open,
-    onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } },
-  },
+  return el("li", { class: "card", "data-id": b.id, onclick: () => openDetail(b.id) },
   coverEl(b),
   el("div", { class: "card-body" },
-    el("h3", { class: "title" }, b.title),
-    el("div", { class: "by" }, b.authors || "Unknown author"),
-    b.series ? el("div", { class: "series" }, b.series) : null,
+    el("h3", { class: "title" }, el("button", { type: "button", class: "open" }, el("span", { dir: "auto" }, b.title))),
+    el("div", { class: "by", dir: "auto" }, b.authors || "Unknown author"),
+    b.series ? el("div", { class: "series", dir: "auto" }, b.series) : null,
     el("div", { class: "meta" }, `${formatName(b.format)} · ${size(b.size)}`, b.rev > 1 ? ` · version ${b.rev}` : "",
       b.warnings ? ` · ${plural(b.warnings, "note")}` : ""),
     el("div", { class: "pills" }, devicePills(b))));
@@ -1129,15 +1322,9 @@ function renderBooks() {
   $("#count").textContent = all.length ? String(all.length) : "";
   $("#empty").hidden = all.length > 0;
   $(".tools").hidden = all.length === 0;
-  $("#no-match").hidden = !(all.length && !list.length);
+  $("#matches").textContent = !q || !all.length ? "" : list.length ? `${plural(list.length, "book")} found` : "No book matches your search.";
   $("#empty-folder").textContent = state.folder;
-  const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest("#books .card");
-  const focusedID = focused && focused.dataset.id;
-  $("#books").replaceChildren(...list.map(bookCard));
-  if (focusedID) {
-    const n = $(`#books .card[data-id="${CSS.escape(focusedID)}"]`);
-    if (n) n.focus();
-  }
+  show($("#books"), list.map(bookCard));
 }
 
 // ---- Kobos ----
@@ -1145,7 +1332,7 @@ function renderBooks() {
 function deviceCard(d) {
   const s = deviceStatus(d);
   const test = online() ? state.online.origin : d.host ? `http://${d.host}:${state.ports[0]}/` : "";
-  return el("div", { class: "device panel" },
+  return el("div", { class: "device panel", "data-id": d.id },
     el("div", { class: "device-head" }, icon("device"),
       el("div", {}, el("h3", {}, d.name), el("div", { class: `status ${s.cls}` }, el("span", { class: "dot" }), s.text))),
     el("dl", { class: "kv" },
@@ -1176,7 +1363,7 @@ async function forgetDevice(d) {
 function renderDevices() {
   const devs = state.devices;
   $("#kobos-title").textContent = devs.length > 1 ? "Kobos" : "Kobo";
-  $("#devices").replaceChildren(...(devs.length ? devs.map(deviceCard) : [el("p", { class: "muted" }, "No Kobo is paired yet.")]));
+  show($("#devices"), devs.length ? devs.map(deviceCard) : el("p", { class: "muted" }, "No Kobo is paired yet."));
   $("#usb").hidden = !$("#setup").hidden; // during setup, pairing is step 1
   $("#kobos").hidden = !devs.length && !$("#setup").hidden;
 }
@@ -1188,14 +1375,28 @@ function renderTrash() {
   $("#trash-section").hidden = n === 0;
   $("#trash-count").textContent = n ? String(n) : "";
   $("#trash-note").textContent = `Deleted books can be restored for ${state.trash_days} days. Restoring one sends it back to your Kobo.`;
-  $("#trash").replaceChildren(...state.trash.map((b) => {
+  show($("#trash"), state.trash.map((b) => {
     const open = !b.restorable_until || Date.parse(b.restorable_until) > Date.now();
-    return el("div", { class: "row" }, coverEl(b, "tiny"),
-      el("div", {}, el("strong", {}, b.title), el("div", { class: "muted small" }, b.authors || "Unknown author",
+    return el("div", { class: "row", "data-id": b.id }, coverEl(b, "tiny"),
+      el("div", {}, el("strong", { dir: "auto" }, b.title), el("div", { class: "muted small" }, b.authors || "Unknown author",
         " · ", open ? (b.restorable_until ? `can be restored until ${dateStr(b.restorable_until)}` : "") : "no longer restorable")),
-      open ? button("Restore", () => act(b.id, "restore").then(() => toast(`Restored “${b.title}”`, "ok")).catch(() => {})) : null);
+      open ? button(["Restore", said(` “${b.title}”`)], () => act(b.id, "restore").then(() => toast(`Restored “${b.title}”`, "ok")).catch(() => {})) : null);
   }));
 }
+
+// changes says what is new in a version of a book: "Details changed, cover
+// changed".
+function changes(kinds) {
+  return kinds.map((k, i) => {
+    const text = kindText[k] || k;
+    return i ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+  }).join(", ");
+}
+
+const kindText = {
+  initial: "First version", content: "Text changed", markup: "Layout changed", metadata: "Details changed", cover: "Cover changed",
+  renderer: "Renderer changed", rollback: "Rolled back", pipeline: "Rebuilt",
+};
 
 // ---- activity ----
 
@@ -1212,13 +1413,22 @@ const eventText = {
     return m[2].split(", ").includes("initial") ? `Added from ${m[3]}` : `New version (${m[1]}) from ${m[3]}`;
   }],
   downloaded: ["ok", () => "Downloaded to the Kobo"],
-  download_interrupted: ["warn", (e) => `Download interrupted (${e.detail}); tap the book on the Kobo to try again`],
+  download_interrupted: ["warn", (e) => {
+    const m = /^(\d+) of (\d+) bytes$/.exec(e.detail);
+    return `Download interrupted${m ? ` after ${size(m[1])} of ${size(m[2])}` : ""}; tap the book on the Kobo to try again`;
+  }],
   reading_status: ["", (e) => readingText[e.detail] || `Reading status: ${e.detail}`],
   removed_on_kobo: ["", () => "Removed from My Books on the Kobo"],
   trashed: ["", () => "Moved to the Trash"],
   restored: ["ok", () => "Restored from the Trash"],
-  metadata_edit: ["", (e) => `Details edited (${e.detail})`],
-  rollback: ["", (e) => `Earlier version restored (${e.detail})`],
+  metadata_edit: ["", (e) => {
+    const m = /^rev (\d+) \(([^)]*)\)$/.exec(e.detail);
+    return m ? `${changes(m[2].split(", "))} (version ${m[1]})` : "Details changed";
+  }],
+  rollback: ["", (e) => {
+    const m = /^rev (\d+) restores rev (\d+)$/.exec(e.detail);
+    return m ? `Version ${m[2]} restored, as version ${m[1]}` : "Earlier version restored";
+  }],
   decision: ["", (e) => decisionText[e.detail] || `Decision: ${e.detail}`],
   remove_from_device: ["", () => "Leaves the Kobo at the next Sync"],
   send_again: ["", () => "Goes back to the Kobo at the next Sync"],
@@ -1251,13 +1461,13 @@ function renderEvents() {
   const titles = new Map([...state.books, ...state.trash].map((b) => [b.id, b.title]));
   const names = new Map(state.devices.map((d) => [d.id, d.name]));
   const list = showAllEvents ? state.events : state.events.slice(0, 12);
-  $("#events").replaceChildren(...(list.length ? list.map((e) => {
+  show($("#events"), list.length ? list.map((e) => {
     const [cls, text] = eventText[e.kind] || ["", (x) => `${x.kind.replaceAll("_", " ")}: ${x.detail}`];
-    return el("li", {}, el("time", { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at)),
+    return el("li", { "data-id": e.id }, el("time", { datetime: e.at, title: new Date(e.at).toLocaleString() }, ago(e.at)),
       el("div", { class: `ev ${cls}` }, el("span", { class: "dot" }),
         el("span", {}, titles.has(e.book_id) ? el("strong", {}, `${titles.get(e.book_id)}: `) : null,
           state.devices.length > 1 && names.has(e.device_id) ? `${names.get(e.device_id)}: ` : null, text(e))));
-  }) : [el("li", {}, el("span", { class: "empty-row" }, "Nothing yet."))]));
+  }) : el("li", {}, el("span", { class: "empty-row" }, "Nothing yet.")));
   // A first run shows the setup steps, not an empty Activity list.
   $("#activity").hidden = !state.events.length && !$("#setup").hidden;
   const more = $("#more-events");
@@ -1303,18 +1513,28 @@ async function deleteBook(b) {
 
 // ---- book detail ----
 
-const detail = { id: null, dirty: false, rev: 0 };
-
-const kindText = {
-  initial: "First version", content: "Text changed", markup: "Layout changed", metadata: "Details changed", cover: "Cover changed",
-  renderer: "Renderer changed", rollback: "Rolled back", pipeline: "Rebuilt",
-};
+// detail is the book in the window. form holds the words its form began with.
+const detail = { id: null, form: null };
+const FIELDS = ["title", "authors", "series", "index"];
 
 async function openDetail(id) {
   detail.id = id;
-  detail.dirty = false;
-  detail.rev = 0;
+  detail.form = null;
   await loadDetail(id, false);
+}
+
+// unsaved tells whether the form has words that are not saved.
+function unsaved() {
+  return !!detail.form && FIELDS.some((f) => $(`#f-${f}`).value !== detail.form[f]);
+}
+
+async function closeDetail() {
+  if (unsaved()) {
+    const yes = await ask({ title: "Close without saving?", body: ["What you changed in this book's details is not saved yet."],
+      ok: "Close without saving", cancel: "Keep editing", danger: true });
+    if (!yes) return;
+  }
+  $("#detail").close();
 }
 
 async function loadDetail(id, refreshing) {
@@ -1327,24 +1547,27 @@ async function loadDetail(id, refreshing) {
     return;
   }
   if (detail.id !== id) return;
-  renderDetail(d, !refreshing || !detail.dirty || detail.rev !== d.book.rev);
+  // What the last book left behind, such as lists that were opened, goes.
+  if (!refreshing) for (const box of ["#detail-head", "#detail-kobo", "#detail-form", "#detail-updates", "#detail-history", "#detail-actions"]) $(box).replaceChildren();
+  keepFocus(() => renderDetail(d));
   if (!$("#detail").open) {
-    $("#detail").showModal();
+    openDialog($("#detail"));
     $("#detail-close").focus();
   }
 }
 
-function renderDetail(d, rebuildForm) {
+const readingLabel = (r) => r.replace(/^\w+/, (s) => ({ ReadyToRead: "not started", Reading: "being read", Finished: "finished" }[s] || s));
+
+function renderDetail(d) {
   const b = d.book;
-  const m = d.metadata;
   const id = b.id;
   const active = b.status === "active";
 
-  $("#detail-head").replaceChildren(coverEl(b, "big"),
+  show($("#detail-head"), coverEl(b, "big"),
     el("div", {},
-      el("h2", { id: "detail-title" }, b.title),
-      el("div", { class: "by" }, b.authors || "Unknown author"),
-      b.series ? el("div", { class: "muted" }, b.series) : null,
+      el("h2", { id: "detail-title", dir: "auto" }, b.title),
+      el("div", { class: "by", dir: "auto" }, b.authors || "Unknown author"),
+      b.series ? el("div", { class: "muted", dir: "auto" }, b.series) : null,
       el("div", { class: "pills" },
         el("span", { class: "pill" }, formatName(b.format)),
         el("span", { class: "pill" }, size(b.size)),
@@ -1353,9 +1576,9 @@ function renderDetail(d, rebuildForm) {
 
   // On your Kobo
   $("#detail-kobo-section").hidden = !active;
-  const rows = b.devices.map((dv) => el("div", { class: "devstate" },
+  const rows = b.devices.map((dv) => el("div", { class: "devstate", "data-id": dv.device_id },
     el("div", {}, el("strong", {}, dv.device), " · ", dv.label),
-    dv.reading ? el("div", { class: "muted small" }, `Reading status: ${dv.reading}`) : null,
+    dv.reading ? el("div", { class: "muted small" }, `Reading status: ${readingLabel(dv.reading)}`) : null,
     dv.hold_reason ? el("p", { class: "small" }, dv.hold_reason) : null,
     dv.metadata_waits ? el("p", { class: "small" }, "The new details wait for the book's next text update, because sending them on their own may make the Kobo download the book again.") : null,
     el("div", { class: "row-actions" },
@@ -1372,90 +1595,147 @@ function renderDetail(d, rebuildForm) {
         const yes = await ask({ title: "Remove from this Kobo?", body: ["The book leaves the Kobo at the next Sync but stays in your library. You can send it again later."], ok: "Remove" });
         if (yes) api("POST", `/api/books/${id}/devices/${dv.device_id}/remove`).then(scheduleRefresh).catch(fail);
       }) : null)));
-  $("#detail-kobo").replaceChildren(...(rows.length ? rows : [el("p", { class: "muted" }, "No Kobo is paired yet. Once one is, this book goes to it at the next Sync.")]));
+  show($("#detail-kobo"), rows.length ? rows : el("p", { class: "muted" }, "No Kobo is paired yet. Once one is, this book goes to it at the next Sync."));
 
-  // Details form
-  if (rebuildForm) {
-    detail.dirty = false;
-    detail.rev = b.rev;
-    const dirty = () => { detail.dirty = true; };
-    const titleIn = el("input", { type: "text", id: "f-title", value: m.title || "", oninput: dirty });
-    const authorsIn = el("input", { type: "text", id: "f-authors", value: (m.authors || []).map((a) => a.name).join(", "), oninput: dirty, placeholder: "Separate names with commas" });
-    const seriesIn = el("input", { type: "text", id: "f-series", value: m.series ? m.series.name : "", oninput: dirty, "aria-label": "Series" });
-    const indexIn = el("input", { type: "text", id: "f-index", value: m.series && m.series.index != null ? String(m.series.index) : "", oninput: dirty, inputmode: "decimal", "aria-label": "Number in the series", placeholder: "#" });
-    const save = async (e) => {
-      e.preventDefault();
-      const patch = { title: titleIn.value.trim(), authors: authorsIn.value.split(",").map((s) => s.trim()).filter(Boolean), series: seriesIn.value.trim() };
-      if (!patch.title) {
-        toast("A book needs a title", "error");
-        titleIn.focus();
-        return;
-      }
-      const idx = parseFloat(indexIn.value);
-      if (!Number.isNaN(idx)) patch.series_index = idx;
-      try {
-        const rec = await act(id, "metadata", patch);
-        detail.dirty = false;
-        toast(rec && rec.rev ? `Saved as version ${rec.rev}` : "Saved", "ok");
-      } catch { /* reported */ }
-    };
-    const coverIn = el("input", { type: "file", accept: "image/jpeg,image/png,image/gif,image/webp", hidden: true, onchange: (e) => {
-      const f = e.target.files[0];
-      if (f) api("POST", `/api/books/${id}/cover`, f).then(() => { toast("Cover changed", "ok"); scheduleRefresh(); }).catch(fail);
-      e.target.value = "";
-    } });
-    $("#detail-form").replaceChildren(el("form", { onsubmit: save },
-      el("div", { class: "edit-grid" },
-        el("label", { for: "f-title" }, "Title"), titleIn,
-        el("label", { for: "f-authors" }, "Authors"), authorsIn,
-        el("label", { for: "f-series" }, "Series"), el("div", { class: "series-row" }, seriesIn, indexIn)),
-      el("div", { class: "row-actions" },
-        el("button", { type: "submit", class: "btn primary" }, "Save details"),
-        button("Change cover…", () => coverIn.click()), coverIn)));
-  }
+  if (!unsaved()) renderForm(id, d.metadata);
 
   // Updates
   $("#detail-updates-section").hidden = !active;
-  const policy = el("select", { id: "f-policy", onchange: (e) => act(id, "policy", { policy: e.target.value }).then(() => toast("Saved", "ok")).catch(() => {}) },
+  // A choice that could not be saved goes back to what it was.
+  const policy = el("select", { id: "f-policy", onchange: (e) => act(id, "policy", { policy: e.target.value }).then(() => toast("Saved", "ok")).catch(scheduleRefresh) },
     [["defer_if_reading", "Hold updates that change the chapter I'm reading"], ["immediate", "Always send updates"],
       ["defer_until_finished", "Send updates when I finish the book"], ["manual", "Only when I choose"]]
       .map(([v, t]) => el("option", { value: v, selected: b.push_policy === v }, t)));
-  const renderer = el("select", { id: "f-renderer", onchange: (e) => act(id, "renderer", { renderer: e.target.value }).then(() => toast("Rebuilt for the chosen renderer", "ok")).catch(() => {}) },
+  const renderer = el("select", { id: "f-renderer", onchange: (e) => act(id, "renderer", { renderer: e.target.value }).then(() => toast("Rebuilt for the chosen renderer", "ok")).catch(scheduleRefresh) },
     el("option", { value: "auto", selected: b.renderer_pref !== "epub" }, "Kobo renderer (KEPUB): page numbers and reading stats"),
     el("option", { value: "epub", selected: b.renderer_pref === "epub" }, "Adobe renderer (EPUB): for books that look wrong otherwise"));
   const hold = b.user_hold
     ? button("Stop holding updates", () => act(id, "decision", { decision: "release" }).catch(() => {}))
     : button("Hold all updates for now", () => act(id, "decision", { decision: "hold" }).catch(() => {}));
-  $("#detail-updates").replaceChildren(
+  show($("#detail-updates"),
     el("div", { class: "edit-grid" }, el("label", { for: "f-policy" }, "New versions"), policy, el("label", { for: "f-renderer" }, "Renderer"), renderer),
     el("div", { class: "row-actions" }, hold));
 
-  // History
-  const revs = d.revisions || [];
-  $("#detail-history").replaceChildren(el("table", {},
-    el("thead", {}, el("tr", {}, el("th", {}, "Version"), el("th", {}, "When"), el("th", {}, "What changed"), el("th", {}))),
-    el("tbody", {}, revs.map((r) => {
-      const what = (r.change_kinds || []).map((k) => kindText[k] || k).join(", ") + (r.rollback_of_rev ? ` (back to version ${r.rollback_of_rev})` : "");
-      const changed = r.diff ? (r.diff.spine_changes || []).filter((c) => c.change !== "unchanged").length : 0;
-      const diff = r.diff ? ` · ${(r.diff.text_change_ratio * 100).toFixed(1)}% of paragraphs, ${plural(changed, "chapter")}` : "";
-      return el("tr", {},
-        el("td", {}, String(r.rev)),
-        el("td", { title: new Date(r.created_at).toLocaleString() }, ago(r.created_at)),
-        el("td", {}, what, el("span", { class: "muted" }, diff), r.source ? el("div", { class: "muted small" }, `from ${r.source}`) : null,
-          r.findings && r.findings.length ? el("details", {}, el("summary", {}, plural(r.findings.length, "note")),
-            el("ul", {}, r.findings.map((f) => el("li", {}, f.message)))) : null),
-        el("td", {}, r.rev === b.rev ? el("span", { class: "current-rev" }, "Current")
-          : active ? button("Restore this version", async () => {
-            const yes = await ask({ title: `Restore version ${r.rev}?`, body: ["It is published again as a new version, and replaces the current one on your Kobo at the next Sync."], ok: "Restore" });
-            if (yes) act(id, "rollback", { rev: r.rev }).then(() => toast(`Version ${r.rev} restored`, "ok")).catch(() => {});
-          }, "small") : null));
-    }))));
+  show($("#detail-history"), el("ol", { class: "history", role: "list" }, (d.revisions || []).map((r) => versionRow(id, r, r.rev === b.rev, active))));
 
-  // Actions
-  $("#detail-actions").replaceChildren(
-    el("a", { class: "btn", href: `/api/books/${id}/file` }, icon("download"), "Download the file"),
+  show($("#detail-actions"),
+    // With download, the browser never leaves this page, not even for an error.
+    el("a", { class: "btn", href: `/api/books/${id}/file`, download: true }, icon("download"), "Download the file"),
     active ? button([icon("trash"), "Delete"], () => deleteBook(b), "danger")
       : button("Restore from the Trash", () => act(id, "restore").then(() => toast("Restored", "ok")).catch(() => {}), "primary"));
+}
+
+// versionRow is one version of a book in its history.
+function versionRow(id, r, current, active) {
+  const what = changes(r.change_kinds || []) + (r.rollback_of_rev ? ` (back to version ${r.rollback_of_rev})` : "");
+  const chapters = r.diff ? (r.diff.spine_changes || []).filter((c) => c.change !== "unchanged").length : 0;
+  const diff = r.diff ? ` · ${(r.diff.text_change_ratio * 100).toFixed(1)}% of paragraphs, ${plural(chapters, "chapter")}` : "";
+  const goBack = async () => {
+    const yes = await ask({ title: `Restore version ${r.rev}?`, body: ["It is published again as a new version, and replaces the current one on your Kobo at the next Sync."], ok: "Restore" });
+    if (yes) act(id, "rollback", { rev: r.rev }).then(() => toast(`Version ${r.rev} restored`, "ok")).catch(() => {});
+  };
+  return el("li", { "data-id": r.rev },
+    el("div", {}, `Version ${r.rev}`, el("time", { datetime: r.created_at, title: new Date(r.created_at).toLocaleString() }, ago(r.created_at))),
+    el("div", { class: "what" }, what, el("span", { class: "muted" }, diff), r.source ? el("div", { class: "muted small" }, `from ${r.source}`) : null,
+      r.findings && r.findings.length ? el("details", {}, el("summary", {}, plural(r.findings.length, "note")),
+        el("ul", {}, r.findings.map((f) => el("li", {}, f.message)))) : null),
+    current ? el("span", { class: "current-rev" }, "Current") : active ? button(["Restore this version", said(` (${r.rev})`)], goBack) : null);
+}
+
+// ---- a book's details ----
+
+// The limits of the hub (pipeline.MaxTitle and MaxName).
+const MAX_TITLE = 512;
+const MAX_NAME = 256;
+
+// authorSep is what separates the names of authors: a comma, unless one of
+// the names has a comma in it, like "Martin Luther King, Jr.".
+function authorSep(names) {
+  return names.some((n) => n.includes(",")) ? ";" : ",";
+}
+
+function splitAuthors(text, sep) {
+  return text.split(text.includes(";") ? ";" : sep).map((s) => s.trim()).filter(Boolean);
+}
+
+function renderForm(id, m) {
+  const names = (m.authors || []).map((a) => a.name);
+  const sep = authorSep(names);
+  detail.form = {
+    title: m.title || "",
+    authors: names.join(`${sep} `),
+    series: m.series ? m.series.name : "",
+    index: m.series && m.series.index != null ? String(m.series.index) : "",
+  };
+  const field = (f, extra) => el("input", { type: "text", id: `f-${f}`, value: detail.form[f], dir: "auto", autocomplete: "off", ...extra });
+  show($("#detail-form"), el("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); saveForm(id, sep); } },
+    el("div", { class: "edit-grid" },
+      el("label", { for: "f-title" }, "Title"), field("title", { maxlength: MAX_TITLE }),
+      el("label", { for: "f-authors" }, "Authors"), field("authors", { placeholder: `Separate names with ${sep === "," ? "commas" : "semicolons"}` }),
+      el("label", { for: "f-series" }, "Series"), el("div", { class: "series-row" },
+        field("series", { maxlength: MAX_NAME }),
+        field("index", { inputmode: "decimal", "aria-label": "Number in the series", placeholder: "#", maxlength: 12 }))),
+    el("p", { id: "f-error", class: "error-text", role: "alert", hidden: true }),
+    el("div", { class: "row-actions" },
+      el("button", { type: "submit", class: "btn primary" }, "Save details"),
+      button("Change cover…", () => $("#f-cover").click()),
+      el("input", { type: "file", id: "f-cover", accept: "image/jpeg,image/png,image/gif,image/webp", hidden: true, onchange: (e) => {
+        const f = e.target.files[0];
+        if (f) api("POST", `/api/books/${id}/cover`, f).then(() => { toast("Cover changed", "ok"); scheduleRefresh(); }).catch(fail);
+        e.target.value = "";
+      } }))));
+}
+
+// formProblem says what is wrong with the form, at the field it is about.
+function formProblem(msg, field) {
+  for (const f of FIELDS) {
+    $(`#f-${f}`).removeAttribute("aria-invalid");
+    $(`#f-${f}`).removeAttribute("aria-describedby");
+  }
+  $("#f-error").textContent = msg || "";
+  $("#f-error").hidden = !msg;
+  if (!field) return;
+  const n = $(`#f-${field}`);
+  n.setAttribute("aria-invalid", "true");
+  n.setAttribute("aria-describedby", "f-error");
+  n.focus();
+}
+
+// saveForm saves the details that were edited, and only those.
+async function saveForm(id, sep) {
+  const now = Object.fromEntries(FIELDS.map((f) => [f, $(`#f-${f}`).value]));
+  const edited = (f) => now[f] !== detail.form[f];
+  const patch = {};
+  if (edited("title")) {
+    patch.title = now.title.trim();
+    if (!patch.title) return formProblem("A book needs a title.", "title");
+  }
+  if (edited("authors")) {
+    patch.authors = splitAuthors(now.authors, sep);
+    if (!patch.authors.length) return formProblem("A book needs at least one author.", "authors");
+  }
+  if (edited("series") || edited("index")) {
+    patch.series = now.series.trim();
+    const number = now.index.trim().replace(/^#/, "").replace(",", ".");
+    if (number) {
+      if (!/^\d+(\.\d+)?$/.test(number)) return formProblem("The number in the series must be a number, such as 2 or 2.5.", "index");
+      if (!patch.series) return formProblem("Type the name of the series too, or leave out the number.", "index");
+      patch.series_index = Number(number);
+    }
+  }
+  formProblem("");
+  if (!Object.keys(patch).length) {
+    toast("Nothing was changed");
+    return;
+  }
+  try {
+    const rec = await api("POST", `/api/books/${id}/metadata`, patch);
+    detail.form = now;
+    toast(rec && rec.rev ? `Saved as version ${rec.rev}` : "Saved", "ok");
+    scheduleRefresh();
+  } catch (e) {
+    if (!e.offline) formProblem(sentence(e.message));
+  }
 }
 
 // ---- adding books ----
@@ -1590,13 +1870,28 @@ function openSettings() {
   $("#set-folder").value = s.kobo_folder;
   $("#set-cap").value = String(s.new_book_cap);
   $("#set-cap").max = String(state.limits.max_new_book_cap);
-  $("#set-error").hidden = true;
+  settingsProblem("");
   $("#settings-info").replaceChildren(...(online() ? onlineInfo() : [
     el("dt", {}, "Version"), el("dd", {}, state.version),
     el("dt", {}, "Data folder"), el("dd", {}, el("code", {}, state.data_dir), " ", button("Open", () => openFolder("data"), "link")),
     el("dt", {}, "Addresses"), el("dd", {}, state.addresses.length ? state.addresses.join(", ") : "none (not connected to a network)"),
     el("dt", {}, "Ports"), el("dd", {}, `${state.ports[0]} for the Kobo, ${state.ports[1]} for this app`)]));
-  $("#settings").showModal();
+  openDialog($("#settings"));
+}
+
+// settingsProblem says what is wrong with the settings, at the field it is
+// about.
+function settingsProblem(msg, field) {
+  for (const f of ["#set-folder", "#set-cap"]) {
+    $(f).removeAttribute("aria-invalid");
+    $(f).removeAttribute("aria-describedby");
+  }
+  $("#set-error").textContent = msg;
+  $("#set-error").hidden = !msg;
+  if (!msg) return;
+  $(field).setAttribute("aria-invalid", "true");
+  $(field).setAttribute("aria-describedby", "set-error");
+  $(field).focus();
 }
 
 function onlineInfo() {
@@ -1616,11 +1911,9 @@ function onlineInfo() {
 
 async function saveSettings(e) {
   e.preventDefault();
-  const err = $("#set-error");
   const cap = Number($("#set-cap").value);
   if (!Number.isInteger(cap) || cap < 1 || cap > state.limits.max_new_book_cap) {
-    err.textContent = `New books per Sync must be a whole number from 1 to ${state.limits.max_new_book_cap}.`;
-    err.hidden = false;
+    settingsProblem(`New books per Sync must be a whole number from 1 to ${state.limits.max_new_book_cap}.`, "#set-cap");
     return;
   }
   try {
@@ -1629,8 +1922,7 @@ async function saveSettings(e) {
     toast("Settings saved", "ok");
     scheduleRefresh();
   } catch (x) {
-    err.textContent = x.message;
-    err.hidden = false;
+    settingsProblem(sentence(x.message), online() ? "#set-cap" : "#set-folder");
   }
 }
 
@@ -1639,7 +1931,8 @@ async function openFolder(what) {
     await api("POST", "/api/open", { what });
   } catch (e) {
     const p = e.data && e.data.path;
-    toast(p ? `Open this folder yourself: ${p}` : e.message, p ? "" : "error");
+    if (p) toast(`This folder could not be opened from here: ${p}`, "error");
+    else fail(e);
   }
 }
 
@@ -1660,11 +1953,12 @@ document.addEventListener("DOMContentLoaded", () => {
     $("#upload-list").replaceChildren();
     $("#uploads").hidden = true;
   });
-  // Tells the CSS how tall the upload tray is, so toasts can sit above it.
+  // Tells the CSS how tall the upload tray is, so that messages sit above it
+  // and it does not hide what has the focus.
   new ResizeObserver(() => {
     const h = $("#uploads").hidden ? 0 : $("#uploads").offsetHeight;
     document.body.classList.toggle("tray-open", h > 0);
-    document.body.style.setProperty("--tray-h", `${h}px`);
+    document.documentElement.style.setProperty("--tray-h", `${h}px`);
   }).observe($("#uploads"));
   $("#filter").addEventListener("input", () => state && renderBooks());
   $("#sort").addEventListener("change", () => state && renderBooks());
@@ -1672,24 +1966,23 @@ document.addEventListener("DOMContentLoaded", () => {
     showAllEvents = !showAllEvents;
     renderEvents();
   });
-  $("#device-chip").addEventListener("click", () => {
-    const target = $("#setup").hidden ? $("#kobos") : $("#setup");
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
-  });
+  $("#device-chip").addEventListener("click", () => goTo($("#setup").hidden ? $("#kobos") : $("#setup")));
   $("#open-settings").addEventListener("click", openSettings);
   $("#settings-form").addEventListener("submit", saveSettings);
   $("#settings-close").addEventListener("click", () => $("#settings").close());
   $("#settings-cancel").addEventListener("click", () => $("#settings").close());
   $("#set-folder-open").addEventListener("click", () => openFolder("kobo_folder"));
-  $("#detail-close").addEventListener("click", () => $("#detail").close());
-  $("#detail").addEventListener("close", () => { detail.id = null; });
-  for (const d of ["#detail", "#settings"]) closeOnBackdrop($(d));
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "/" && !e.target.closest("input, select, textarea, dialog") && !$("#library").hidden) {
-      e.preventDefault();
-      $("#filter").focus();
-    }
+  $("#detail-close").addEventListener("click", closeDetail);
+  $("#detail").addEventListener("cancel", (e) => { // the Escape key
+    // A file chooser that is cancelled in the window sends one, too.
+    if (e.target !== e.currentTarget || !unsaved()) return;
+    e.preventDefault();
+    closeDetail();
   });
+  $("#detail").addEventListener("close", () => { detail.id = detail.form = null; });
+  closeOnBackdrop($("#detail"), closeDetail);
+  closeOnBackdrop($("#settings"), () => $("#settings").close());
+  for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", placeToasts);
   setupDragAndDrop();
 
   const es = new EventSource("/api/events");

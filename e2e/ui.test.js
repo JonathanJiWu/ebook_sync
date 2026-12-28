@@ -8,7 +8,7 @@
 //   node --test e2e/ui.test.js
 // Screenshots go to $E2E_SCREENSHOTS (default: a temporary folder).
 
-const { describe, it, before, after } = require("node:test");
+const { describe, it, before, beforeEach, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFile, execFileSync, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
@@ -19,6 +19,7 @@ const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
 const { chromium } = require("playwright");
+const { accessible, barriers } = require("./accessible.js");
 
 const ROOT = path.resolve(__dirname, "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ebsync-e2e-"));
@@ -164,6 +165,37 @@ async function settings(fields) {
   await page.click("#settings button[type=submit]");
 }
 
+async function state() {
+  return (await page.request.get(`http://127.0.0.1:${ports.app}/api/state`)).json();
+}
+
+// elsewhere changes the number of a book in its series behind the page's
+// back, as another window would, and waits until the page shows it.
+async function elsewhere(title, number) {
+  const b = (await state()).books.find((x) => x.title === title);
+  const r = await page.request.post(`http://127.0.0.1:${ports.app}/api/books/${b.id}/metadata`,
+    { headers: { "X-EBS": "1" }, data: { series: "Seasons", series_index: number } });
+  assert.ok(r.ok(), await r.text());
+  await card(title).locator(".series", { hasText: `#${number}` }).waitFor();
+  if (await page.isVisible("#detail")) await waitText("#detail-head", `#${number}`);
+}
+
+// focused tells what has the focus: its id, or else its text.
+function focused() {
+  return page.evaluate(() => {
+    const n = document.activeElement;
+    return n.id || n.textContent.trim().replace(/\s+/g, " ") || n.tagName;
+  });
+}
+
+// inFront tells whether nothing covers the middle of a node.
+function inFront(locator) {
+  return locator.evaluate((n) => {
+    const r = n.getBoundingClientRect();
+    return n.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  });
+}
+
 before(async () => {
   ports.kobo = await freePort();
   ports.app = await freePort();
@@ -181,6 +213,7 @@ before(async () => {
   await startHub();
   browser = await chromium.launch();
   page = await browser.newPage({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(15000);
   page.on("console", (m) => {
     if (m.type() !== "error" && m.type() !== "warning") return;
     // Failed requests are checked below, with their URLs.
@@ -206,6 +239,16 @@ after(async () => {
   else fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 });
 
+// A test that failed may have left a window open, or words in the search box:
+// the next one starts afresh.
+beforeEach(() => page.evaluate(() => {
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  const f = document.querySelector("#filter");
+  if (!f || !f.value) return;
+  f.value = "";
+  f.dispatchEvent(new Event("input"));
+}));
+
 describe("ebook_sync app", () => {
   it("asks to sign in without the link", async () => {
     const ctx = await browser.newContext();
@@ -213,6 +256,7 @@ describe("ebook_sync app", () => {
     const r = await p.goto(`http://127.0.0.1:${ports.app}/`);
     assert.equal(r.status(), 401);
     assert.match(await p.textContent("body"), /double-click/);
+    await accessible(p, "sign-in");
     const api = await p.request.get(`http://127.0.0.1:${ports.app}/api/state`);
     assert.equal(api.status(), 401);
     await ctx.close();
@@ -222,11 +266,14 @@ describe("ebook_sync app", () => {
     await page.goto(link);
     await page.locator("#setup").waitFor();
     assert.equal(await page.getAttribute("#step-connect", "class"), "step current");
+    assert.equal(await page.getAttribute("#step-connect", "aria-current"), "step");
+    assert.equal(await page.textContent("#step-connect h3"), "Step 1: Connect your Kobo by USB");
     await page.locator("#empty").waitFor();
     assert.match(await page.textContent("#device-chip"), /No Kobo paired yet/);
     assert.match(await page.textContent("#empty-folder"), /Kobo folder/);
     assert.match(await page.textContent("#version"), /e2e/);
     await shot("01-first-run", { fullPage: true });
+    await accessible(page, "first run");
   });
 
   it("pairs a Kobo found by typing its location", async () => {
@@ -241,6 +288,7 @@ describe("ebook_sync app", () => {
     assert.match(await vol.textContent(), /Syncs with the Kobo store/);
     assert.match(await vol.textContent(), new RegExp(`reach this computer at ${LAN.replaceAll(".", "\\.")}`));
     await page.click(".pair > .explain summary");
+    await accessible(page, "a Kobo to pair");
     assert.match(await page.textContent(".pair > .explain"), new RegExp(`One line in one file: api_endpoint in ${escapeRe(confShown)},`));
     stockConf = conf();
     await vol.locator("text=Pair this Kobo").click();
@@ -258,9 +306,12 @@ describe("ebook_sync app", () => {
     assert.match(changed, /on this computer: .*backups.*Kobo eReader\.conf\.ebsync-/);
     assert.equal(await page.isVisible(".pair > .explain"), false, "the general explanation gives way to the card");
     await page.locator("#step-connect.done").waitFor();
+    assert.equal(await page.textContent("#step-connect h3"), "Step 1, done: Connect your Kobo by USB");
+    assert.equal(await page.getAttribute("#step-sync", "aria-current"), "step");
     await waitText("#sync-wait", "Waiting for your Kobo");
     await waitText("#device-chip", "Waiting for its first Sync");
     await shot("02-paired", { fullPage: true });
+    await accessible(page, "paired");
   });
 
   it("explains a first Sync while the Kobo store is unreachable", async () => {
@@ -275,6 +326,7 @@ describe("ebook_sync app", () => {
     await waitText("#events li", "The Kobo store could not be reached from this computer");
     assert.equal(await page.isVisible("#setup"), true, "setup stays open until a Sync gets through");
     await shot("02b-store-unreachable", { fullPage: true });
+    await accessible(page, "store unreachable");
   });
 
   it("finishes setup at the Kobo's first Sync", async () => {
@@ -326,8 +378,17 @@ describe("ebook_sync app", () => {
   });
 
   it("refuses a settings value it cannot use", async () => {
+    const wrong = (sel) => page.$eval(sel, (n) => [n === document.activeElement, n.getAttribute("aria-invalid"), document.getElementById(n.getAttribute("aria-describedby") || "none")?.id]);
     await settings({ folder: "Books/Kobo" });
     await waitText("#set-error", "not a full path");
+    assert.deepEqual(await wrong("#set-folder"), [true, "true", "set-error"]);
+    await accessible(page, "settings with an error");
+    await page.fill("#set-folder", dirs.kobo);
+    await page.fill("#set-cap", "0");
+    await page.click("#settings button[type=submit]");
+    await waitText("#set-error", "a whole number from 1 to");
+    assert.deepEqual(await wrong("#set-cap"), [true, "true", "set-error"]);
+    assert.equal(await page.getAttribute("#set-folder", "aria-invalid"), null);
     await page.click("#settings-cancel");
     await page.locator("#settings").waitFor({ state: "hidden" });
   });
@@ -335,9 +396,11 @@ describe("ebook_sync app", () => {
   it("searches and sorts the library", async () => {
     await page.fill("#filter", "lighthouse");
     await until(async () => (await page.locator("#books .card").count()) === 1, 3000, "one search hit");
+    await waitText("#matches[role=status]", "1 book found");
     await page.fill("#filter", "zzz");
-    await page.locator("#no-match").waitFor();
+    await waitText("#matches", "No book matches your search.");
     await page.fill("#filter", "");
+    assert.equal(await page.textContent("#matches"), "");
     await page.selectOption("#sort", "title");
     assert.match(await page.locator("#books .card .title").first().textContent(), /A Field Guide/);
     await page.selectOption("#sort", "author");
@@ -352,6 +415,7 @@ describe("ebook_sync app", () => {
     await page.fill("#f-index", "2");
     await page.click("text=Save details");
     await waitText(".toast", "Saved as version 2");
+    assert.ok(await inFront(page.locator(".toast", { hasText: "Saved as version 2" })), "the book's window hides the message");
     await page.locator("#detail-title", { hasText: "Winter Orchard: A Novel" }).waitFor();
     // A book already on the Kobo gets new details with its next text
     // update, unless they are sent now (plan section 2.4, [H5]).
@@ -365,6 +429,231 @@ describe("ebook_sync app", () => {
     assert.match(await card("Winter Orchard: A Novel").textContent(), /Seasons #2/);
     await kobo("sync");
     assert.match(await kobo("list"), /Winter Orchard: A Novel/);
+    await waitText("#events li", /Winter Orchard: A Novel: Details changed.* \(version 2\)$/);
+  });
+
+  it("changes only the details that were edited", async () => {
+    const title = "A Field Guide to Small Rivers";
+    const book = async () => (await state()).books.find((b) => b.title.startsWith(title));
+    const names = ["Martin Luther King, Jr.", "Ann Lee"];
+    const { id } = await book();
+    const details = async () => (await (await page.request.get(`http://127.0.0.1:${ports.app}/api/books/${id}`)).json()).metadata;
+    const authors = async () => (await details()).authors.map((a) => a.name);
+    const r = await page.request.post(`http://127.0.0.1:${ports.app}/api/books/${id}/metadata`, { headers: { "X-EBS": "1" }, data: { authors: names } });
+    assert.ok(r.ok(), await r.text());
+    await card(title).locator(".by", { hasText: "Ann Lee" }).waitFor();
+    await openBook(title);
+    await page.fill("#f-title", `${title}, Revised`);
+    await page.click("text=Save details");
+    await waitText("#detail-title", "Revised");
+    assert.deepEqual(await authors(), names, "the authors were not edited");
+    // A name with a comma in it stays one name.
+    await page.fill("#f-authors", "Martin Luther King, Jr.; Ann Lee; Bo Diaz");
+    await page.click("text=Save details");
+    await waitText("#detail-head .by", "Bo Diaz");
+    assert.deepEqual(await authors(), [...names, "Bo Diaz"]);
+    await page.fill("#f-authors", "Ann Lee; Bo Diaz");
+    await page.click("text=Save details");
+    await waitText("#detail-head .by", /^Ann Lee, Bo Diaz$/);
+    // Without such a name, commas are enough.
+    await page.fill("#f-authors", "Ann Lee, Bo Diaz, Cy Young");
+    await page.fill("#f-title", title);
+    await page.click("text=Save details");
+    await waitText("#detail-head .by", "Cy Young");
+    assert.deepEqual(await authors(), ["Ann Lee", "Bo Diaz", "Cy Young"]);
+    await closeBook();
+  });
+
+  it("changes a book's cover, and restores an earlier version", async () => {
+    const title = "A Field Guide to Small Rivers";
+    await openBook(title);
+    const cover = () => page.getAttribute("#detail-head img", "src");
+    const before = await cover();
+    const picture = path.join(tmp, "cover.png");
+    await page.locator("#detail-form").screenshot({ path: picture });
+    // Choosing no picture after all does not close the book's window, and a
+    // new picture leaves words alone that are not saved yet.
+    await page.fill("#f-series", "Rivers");
+    await page.$eval("#f-cover", (n) => n.dispatchEvent(new Event("cancel", { bubbles: true })));
+    assert.equal(await page.isVisible("#confirm"), false, "the book's window is about to close");
+    await page.setInputFiles("#f-cover", picture);
+    await waitText(".toast", "Cover changed");
+    await until(async () => (await cover()) !== before, 5000, "the new cover");
+    assert.equal(await page.inputValue("#f-series"), "Rivers");
+    await page.fill("#f-series", "");
+    const version = Number(/Version (\d+)/.exec(await page.textContent("#detail-head .pills"))[1]);
+    assert.match(await page.locator("#detail-history li").first().textContent(), new RegExp(`^Version ${version}.*Cover changed`));
+    await page.getByRole("button", { name: "Restore this version (1)" }).click();
+    await confirm("Restore");
+    await waitText("#detail-head .pills", `Version ${version + 1}`);
+    assert.equal(await page.textContent("#detail-title"), title);
+    assert.match(await page.textContent("#detail-head .by"), /^(?!.*Cy Young)/, "the authors of version 1");
+    await closeBook();
+    await waitText("#events li", new RegExp(`${title}: Cover changed \\(version ${version}\\)$`));
+    await waitText("#events li", new RegExp(`${title}: Version 1 restored, as version ${version + 1}$`));
+  });
+
+  it("says what is wrong with a detail, and saves nothing", async () => {
+    const { id } = (await state()).books.find((b) => b.title === "Notes from the Harbour");
+    await openBook("Notes from the Harbour");
+    const version = await page.textContent("#detail-head .pills");
+    const refused = async (sel, value, message) => {
+      const old = await page.inputValue(sel);
+      await page.fill(sel, value);
+      await page.click("text=Save details");
+      await waitText("#f-error[role=alert]", message);
+      assert.deepEqual(await page.$eval(sel, (n) => [n === document.activeElement, n.getAttribute("aria-invalid"), n.getAttribute("aria-describedby")]), [true, "true", "f-error"], sel);
+      await page.fill(sel, old);
+    };
+    await refused("#f-title", " ", "A book needs a title.");
+    await refused("#f-index", "2", "Type the name of the series too");
+    await page.fill("#f-series", "Lights");
+    await refused("#f-index", "two", "a number, such as 2 or 2.5");
+    await refused("#f-authors", " ", "A book needs at least one author.");
+    // What only the hub finds is said in the same place.
+    allowedFailures.add(`400 POST /api/books/${id}/metadata`);
+    const authors = await page.inputValue("#f-authors");
+    await page.fill("#f-authors", Array.from({ length: 33 }, (_, i) => `Author ${i}`).join(", "));
+    await page.click("text=Save details");
+    await waitText("#f-error", "A book can have at most 32 authors.");
+    assert.equal(await page.textContent("#detail-head .pills"), version);
+    await page.fill("#f-authors", authors);
+    await page.fill("#f-index", "1,5");
+    await page.click("text=Save details");
+    await waitText("#detail-head", "Lights #1.5");
+    assert.equal(await page.isVisible("#f-error"), false);
+    await closeBook();
+  });
+
+  it("does not lose words that are not saved yet", async () => {
+    await openBook("Winter Orchard: A Novel");
+    await page.fill("#f-title", "Winter Orchard: A Nov");
+    await page.keyboard.press("Escape");
+    await waitText("#confirm[open]", "Close without saving?");
+    await page.click("#confirm-cancel");
+    assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Nov");
+    // The book changes in another window.
+    await elsewhere("Winter Orchard: A Novel", 4);
+    assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Nov");
+    assert.equal(await focused(), "f-title");
+    await page.click("#detail-close");
+    await confirm("Close without saving");
+    await page.locator("#detail").waitFor({ state: "hidden" });
+    await openBook("Winter Orchard: A Novel");
+    assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Novel");
+    await elsewhere("Winter Orchard: A Novel", 2);
+    await closeBook();
+  });
+
+  it("keeps your place when something changes elsewhere", async () => {
+    const title = "Winter Orchard: A Novel";
+    await page.locator("#devices button", { hasText: "Forget this Kobo" }).focus();
+    await page.evaluate(() => { for (const n of document.querySelectorAll("#devices .device, #books .card img")) n.kept = true; });
+    await elsewhere(title, 5);
+    assert.equal(await focused(), "Forget this Kobo");
+    // What did not change is left alone: a screen reader does not read it
+    // again, and pictures do not flicker.
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll("#devices .device, #books .card img")].filter((n) => n.kept).length >= 5));
+    // The order of the books changes with it.
+    await card("Salt and Iron").locator("button").focus();
+    await elsewhere(title, 6);
+    assert.equal(await focused(), "Salt and Iron");
+    await openBook(title);
+    await page.focus("#f-policy");
+    await elsewhere(title, 7);
+    assert.equal(await focused(), "f-policy");
+    await page.focus("#f-series");
+    await elsewhere(title, 2);
+    assert.equal(await focused(), "f-series");
+    await closeBook();
+  });
+
+  it("keeps up when many things change at once", async () => {
+    // Slow answers, as for a large library.
+    let looks = 0, now = 0, most = 0, last = 0;
+    await page.route("**/api/state", async (r) => {
+      looks++;
+      last = Date.now();
+      most = Math.max(most, ++now);
+      await new Promise((f) => setTimeout(f, 300));
+      await r.continue();
+      now--;
+    });
+    await page.evaluate(async () => {
+      for (let i = 0; i < 40; i++) {
+        scheduleRefresh();
+        await new Promise((f) => setTimeout(f, 50));
+      }
+    });
+    const end = Date.now();
+    await until(() => last > end - 100 && !now, 5000, "a look after the last change");
+    await page.unroute("**/api/state");
+    assert.ok(looks >= 3, `${looks} looks in two seconds`);
+    assert.equal(most, 1, "an older answer could replace a newer one");
+  });
+
+  it("goes on showing the library when an answer is cut off", async () => {
+    const books = await page.locator("#books .card").count();
+    await page.route("**/api/state", (r) => r.fulfill({ contentType: "application/json", body: '{"books": [' }), { times: 1 });
+    await page.evaluate(() => scheduleRefresh());
+    await page.locator("#offline").waitFor();
+    assert.equal(await page.locator("#books .card").count(), books);
+    await page.locator("#offline").waitFor({ state: "hidden", timeout: 10000 });
+  });
+
+  it("can be used with the keyboard alone", async () => {
+    await page.reload();
+    await card("Salt and Iron").waitFor();
+    const tab = async (n = 1) => { for (let i = 0; i < n; i++) await page.keyboard.press("Tab"); };
+    await tab();
+    assert.equal(await focused(), "Skip to the content");
+    assert.ok(await inFront(page.locator(".skip")), "the link is seen when it has the focus");
+    await page.keyboard.press("Enter");
+    assert.equal(await focused(), "main");
+    // One letter does nothing by itself (WCAG 2.1.4): speech input types
+    // letters by accident.
+    for (const key of "/abcdefghijklmnopqrstuvwxyz?") await page.keyboard.press(key);
+    assert.equal(await focused(), "main");
+    assert.equal(await page.inputValue("#filter"), "");
+    await tab(3); // over the search box and the order
+    const book = await focused();
+    assert.equal(book, await page.locator("#books .card .title").first().textContent());
+    await page.keyboard.press("Enter");
+    await page.locator("#detail[open] #detail-title", { hasText: book }).waitFor();
+    assert.equal(await focused(), "detail-close");
+    await page.keyboard.press("Escape");
+    await page.locator("#detail").waitFor({ state: "hidden" });
+    assert.equal(await focused(), book, "closing the window goes back to the book");
+    // From the status of the Kobo to the part of the page about it.
+    await page.locator("#device-chip").press("Enter");
+    assert.equal(await focused(), "kobos-title");
+  });
+
+  it("closes a window with a click beside it, but not in the middle of one", async () => {
+    await openBook("Salt and Iron");
+    await page.mouse.move(10, 400);
+    await page.mouse.down();
+    assert.ok(await page.isVisible("#detail"), "pressing the button is not a click yet");
+    await page.mouse.move(600, 400);
+    await page.mouse.up();
+    assert.ok(await page.isVisible("#detail"), "the click was taken back");
+    // Selecting text, the mouse may leave the window.
+    await page.mouse.move(600, 400);
+    await page.mouse.down();
+    await page.mouse.move(10, 400);
+    await page.mouse.up();
+    assert.ok(await page.isVisible("#detail"), "the click began in the window");
+    await page.mouse.click(10, 400);
+    await page.locator("#detail").waitFor({ state: "hidden" });
+  });
+
+  it("gives back a book's file", async () => {
+    await openBook("Salt and Iron");
+    const [d] = await Promise.all([page.waitForEvent("download"), page.click("text=Download the file")]);
+    assert.match(d.suggestedFilename(), /^Salt and Iron.*\.epub$/);
+    assert.equal(fs.readFileSync(await d.path()).subarray(0, 4).toString("latin1"), "PK\x03\x04");
+    assert.notEqual(await page.getAttribute("#detail-actions a", "download"), null, "an error does not replace the page");
+    await closeBook();
   });
 
   it("holds an update to a book being read until asked", async () => {
@@ -374,8 +663,10 @@ describe("ebook_sync app", () => {
     await openBook("The Lighthouse Keeper");
     await waitText("#detail-kobo", "can't tell which chapter you're on");
     await shot("05-update-held");
-    await page.click("text=Send the update now");
+    await accessible(page, "book with a held update");
+    await page.locator("text=Send the update now").press("Enter");
     await waitText("#detail-kobo", "Version 2 arrives at the next Sync");
+    assert.equal(await focused(), "On your Kobo", "the button is gone, and the focus is on the part it was in");
     await closeBook();
     await kobo("sync");
     await card("The Lighthouse Keeper").locator(".pill", { hasText: "On Kobo (version 2)" }).waitFor();
@@ -386,6 +677,15 @@ describe("ebook_sync app", () => {
     await page.locator("#attention").waitFor();
     await waitText("#intake .notice", "Is this an update of");
     await shot("06-decision");
+    await accessible(page, "a question");
+    // A decision that did not work out is not shown as done.
+    const why = "It could not be added: disk full.";
+    await page.route("**/api/intake/*", (r) => r.fulfill({ json: { outcome: "failed", message: why } }), { times: 1 });
+    await page.click("text=Add as a separate book");
+    const failure = page.locator(".toast.error", { hasText: why });
+    await failure.waitFor();
+    await failure.locator("button", { hasText: "Close" }).click();
+    await failure.waitFor({ state: "detached" });
     await page.click("text=Add as a separate book");
     await page.locator("#attention").waitFor({ state: "hidden" });
     await until(async () => (await card("Salt and Iron").count()) === 2, 5000, "two Salt and Iron books");
@@ -414,6 +714,7 @@ describe("ebook_sync app", () => {
     await page.locator("#trash-section").waitFor();
     assert.equal(await page.textContent("#trash-count"), "1");
     await page.click("#trash-section summary");
+    await accessible(page, "Trash");
     await page.locator("#trash button", { hasText: "Restore" }).click();
     await page.locator("#trash-section").waitFor({ state: "hidden" });
     await until(async () => (await card("Salt and Iron").count()) === 2, 5000, "the restored book");
@@ -432,8 +733,9 @@ describe("ebook_sync app", () => {
   it("asks before deleting a book whose file left the Kobo folder", async () => {
     fs.rmSync(path.join(dirs.kobo, "Notes from the Harbour - Ines Calder.txt"));
     await waitText("#missing .notice", "Its file was removed", 15000);
-    await page.click("#missing >> text=Keep it");
+    await page.locator("#missing >> text=Keep it").press("Enter");
     await page.locator("#attention").waitFor({ state: "hidden" });
+    assert.equal(await focused(), "main", "nothing is left to decide, and the focus is not lost");
     await card("Notes from the Harbour").waitFor();
   });
 
@@ -447,6 +749,7 @@ describe("ebook_sync app", () => {
     assert.match(text, /Broken Lantern\.epub/);
     assert.match(text, /Tax form\.pdf: PDF files are not supported/);
     await shot("refused");
+    await accessible(page, "refused files");
     await notice.locator("text=OK, hide this").click();
     await page.locator("#attention").waitFor({ state: "hidden" });
     fs.rmSync(inFolder("Broken Lantern.epub"));
@@ -462,7 +765,10 @@ describe("ebook_sync app", () => {
     await waitText("#missing > .notice > strong", "The files of 4 books were removed", 15000);
     assert.equal(await page.locator("#missing > .notice").count(), 1);
     await page.click("#missing >> text=Decide for each book");
+    await elsewhere("Winter Orchard: A Novel", 3);
+    assert.ok(await page.isVisible("#missing .notice .notice"), "the list closed when something else changed");
     await shot("missing");
+    await accessible(page, "files that are gone");
     await page.click("#missing >> text=Keep them all");
     await page.locator("#attention").waitFor({ state: "hidden" });
     for (const title of notes) await card(title).waitFor();
@@ -480,6 +786,7 @@ describe("ebook_sync app", () => {
   it("looks right in light, dark and narrow windows", async () => {
     await page.evaluate(() => window.scrollTo(0, 0));
     await shot("03-library", { fullPage: true });
+    await accessible(page, "library");
     await openBook("The Lighthouse Keeper");
     await shot("04-book");
     await closeBook();
@@ -513,6 +820,7 @@ describe("ebook_sync app", () => {
     await stopHub();
     await page.locator("#offline").waitFor({ timeout: 15000 });
     await shot("10-offline");
+    await accessible(page, "hub not answering");
     await startHub();
     await page.locator("#offline").waitFor({ state: "hidden", timeout: 15000 });
     expectNetErrors = false;
@@ -544,5 +852,9 @@ describe("ebook_sync app", () => {
 
   it("logged no errors in the page", () => {
     assert.deepEqual(problems, []);
+  });
+
+  it("put no barriers in the way (WCAG 2.2, A and AA)", () => {
+    assert.deepEqual(barriers, []);
   });
 });

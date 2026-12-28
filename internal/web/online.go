@@ -297,9 +297,10 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 // from the app's style sheet: the Content-Security-Policy allows nothing
 // inline.
 func (s *Server) signInPage(w http.ResponseWriter, status int, problem string) {
-	msg := ""
+	msg, wrong := "", ""
 	if problem != "" {
-		msg = `<p class="error-text" role="alert">` + html.EscapeString(problem) + `</p>`
+		msg = `<p id="signin-error" class="error-text" role="alert">` + html.EscapeString(problem) + `</p>`
+		wrong = ` aria-invalid="true" aria-describedby="signin-error"`
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -314,13 +315,13 @@ func (s *Server) signInPage(w http.ResponseWriter, status int, problem string) {
 <h1><img src="/static/icon.svg" alt="" width="28" height="28"> ebook_sync</h1>
 <form method="post" action="/signin">
 <label class="field" for="password"><span>Password</span><small>The password set for this server.</small></label>
-<input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+<input id="password" name="password" type="password" autocomplete="current-password" required autofocus%s>
 %s
 <div class="row-actions end"><button class="btn primary" type="submit">Sign in</button></div>
 </form>
 </main>
-<p class="signin-foot muted small">Not affiliated with Rakuten Kobo.</p>
-</body></html>`, msg)
+<footer class="signin-foot muted small">Not affiliated with Rakuten Kobo.</footer>
+</body></html>`, wrong, msg)
 }
 
 // ---- pairing in the browser ----

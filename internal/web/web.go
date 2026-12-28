@@ -161,14 +161,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // which the Content-Security-Policy would block anyway.
 const signInPage = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ebook_sync</title></head>
-<body>
+<body><main>
 <h1>ebook_sync</h1>
 <p>This page opens from ebook_sync itself, which signs you in.</p>
 <ul>
 <li>On Windows, double-click <b>ebsync.exe</b> again. If ebook_sync is already running, it opens this app in your browser.</li>
 <li>From a terminal, run <code>ebsync</code>, or open the link that <code>ebsync serve</code> printed.</li>
 </ul>
-</body></html>`
+</main></body></html>`
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	b, _ := static.ReadFile("static/index.html")

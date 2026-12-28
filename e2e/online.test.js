@@ -20,6 +20,7 @@ const os = require("node:os");
 const path = require("node:path");
 const net = require("node:net");
 const { chromium, devices } = require("playwright");
+const { accessible, barriers } = require("./accessible.js");
 
 const ROOT = path.resolve(__dirname, "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ebsync-online-"));
@@ -161,6 +162,7 @@ before(async () => {
     window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("KOBOeReader");
   });
   page = await context.newPage();
+  page.setDefaultTimeout(15000);
   page.on("console", (m) => {
     if (m.type() !== "error" && m.type() !== "warning") return;
     if (/Failed to load resource/.test(m.text())) return; // checked below, with their URLs
@@ -194,12 +196,19 @@ describe("ebook_sync online", () => {
     assert.equal(r.status(), 401);
     await page.locator("#password").waitFor();
     await shot("01-sign-in");
+    await accessible(page, "sign-in");
     await page.fill("#password", "not the password");
     await page.click("button[type=submit]");
     assert.equal(await page.textContent(".error-text"), "That is not the password.");
+    // The field has the focus and says what is wrong.
+    assert.deepEqual(await page.$eval("#password", (n) => [n === document.activeElement, n.getAttribute("aria-invalid"), document.getElementById(n.getAttribute("aria-describedby"))?.textContent]),
+      [true, "true", "That is not the password."]);
+    await shot("01-wrong-password");
+    await accessible(page, "wrong password");
     await page.fill("#password", PASSWORD);
     await page.click("button[type=submit]");
     await page.locator("#setup").waitFor();
+    await accessible(page, "first run");
     assert.match(await page.textContent("#device-chip"), /No Kobo paired yet/);
     assert.equal(await page.isVisible("#sign-out"), true);
     assert.equal(await page.isVisible("#empty-open"), false, "no Kobo folder to open online");
@@ -224,6 +233,8 @@ describe("ebook_sync online", () => {
     await chooseKobo("Syncs with the Kobo store");
     const vol = page.locator(".vol");
     assert.match(await vol.textContent(), /Kobo Libra 2/);
+    await shot("02-found", page, { fullPage: true });
+    await accessible(page, "a Kobo to pair");
     await vol.locator("text=Pair this Kobo").click();
     await page.locator(".success", { hasText: "Paired" }).waitFor({ timeout: 15000 });
     await page.locator("#step-connect.done").waitFor();
@@ -240,6 +251,7 @@ describe("ebook_sync online", () => {
     await page.click(".success .explain summary");
     assert.match(await page.textContent(".success .explain"), /on the server, in its data folder/);
     await shot("02-paired", page, { fullPage: true });
+    await accessible(page, "paired");
 
     // The Kobo is ejected with the settings the browser wrote.
     fs.writeFileSync(path.join(dirs.vol, ".kobo", "Kobo", "Kobo eReader.conf"), conf);
@@ -258,6 +270,7 @@ describe("ebook_sync online", () => {
     assert.match(await kobo("sync"), /downloaded 1/);
     await page.locator("#books .card", { hasText: "Winter Orchard" }).locator("text=On Kobo").waitFor({ timeout: 10000 });
     await shot("03-synced", page, { fullPage: true });
+    await accessible(page, "library");
   });
 
   it("can be installed as an app that takes shared books", async () => {
@@ -339,6 +352,7 @@ describe("ebook_sync online", () => {
     assert.match(info, /This address is not https/);
     assert.equal(await page.isVisible("#set-folder"), false, "no Kobo folder online");
     await shot("04-settings");
+    await accessible(page, "settings");
     await page.keyboard.press("Escape");
     await page.locator("#settings").waitFor({ state: "hidden" });
     assert.equal(await page.locator("#banners .banner").count(), 0, "no warning when the check passed");
@@ -370,6 +384,7 @@ describe("ebook_sync online", () => {
     await p.locator("#books .card", { hasText: "Winter Orchard" }).waitFor();
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scrolling");
     await shot("06-phone", p, { fullPage: true });
+    await accessible(p, "phone");
     assert.deepEqual(errors, []);
     await phone.close();
   });
@@ -378,6 +393,10 @@ describe("ebook_sync online", () => {
     assert.deepEqual(problems, []);
     assert.deepEqual(allowedFailures, [], "an expected failure did not happen");
     assert.doesNotMatch(hubOut, /level=ERROR/);
+  });
+
+  it("put no barriers in the way (WCAG 2.2, A and AA)", () => {
+    assert.deepEqual(barriers, []);
   });
 
   it("signs out", async () => {

@@ -26,10 +26,10 @@
   <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5-2.6M14.5 10.6A10 10 0 0 1 19 13M2 9.5a15 15 0 0 1 4.5-2.7M11 6a15 15 0 0 1 11 3.5"/><path d="M12 20h.01"/></symbol>
 </svg>
 
-<a class="skip" href="#library">Skip to the library</a>
+<a class="skip" href="#main">Skip to the content</a>
 
 <header class="topbar">
-  <div class="brand"><svg class="icon"><use href="#i-book"/></svg><span>ebook_sync</span></div>
+  <h1 class="brand"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span>ebook_sync</span></h1>
   <button id="device-chip" class="chip" type="button" hidden></button>
   <div class="spacer"></div>
   <button id="add-books" class="btn primary" type="button"><svg class="icon"><use href="#i-plus"/></svg><span>Add books</span></button>
@@ -41,19 +41,19 @@
   <svg class="icon"><use href="#i-wifi-off"/></svg>
   <div id="offline-text"><strong>ebook_sync is not answering.</strong> It may have been closed. Start it again and this page reconnects by itself.</div>
 </div>
-<div id="banners"></div>
+<div id="banners" role="status" aria-atomic="false"></div>
 
-<main id="main">
+<main id="main" tabindex="-1">
   <div id="loading" class="loading"><span class="spinner"></span> Loading…</div>
 
   <section id="setup" class="panel setup" hidden aria-labelledby="setup-title">
     <h2 id="setup-title">Set up your Kobo</h2>
     <p class="lede">Three steps, once. After that, new books reach your Kobo when you tap Sync.</p>
-    <ol class="steps">
+    <ol class="steps" role="list">
       <li id="step-connect" class="step">
         <div class="step-num" aria-hidden="true"><span>1</span><svg class="icon"><use href="#i-check"/></svg></div>
         <div class="step-body">
-          <h3>Connect your Kobo by USB</h3>
+          <h3><span class="sr-only step-state">Step 1: </span>Connect your Kobo by USB</h3>
           <p class="connect-text">Plug it into this computer and tap <b>Connect</b> on its screen. ebook_sync then changes one line in the Kobo's settings, so that it syncs through this computer, and keeps a copy of the original.</p>
           <div class="pair-slot"></div>
         </div>
@@ -61,15 +61,15 @@
       <li id="step-sync" class="step">
         <div class="step-num" aria-hidden="true"><span>2</span><svg class="icon"><use href="#i-check"/></svg></div>
         <div class="step-body">
-          <h3>Eject it and tap Sync</h3>
+          <h3><span class="sr-only step-state">Step 2: </span>Eject it and tap Sync</h3>
           <p class="eject-text"></p>
-          <div id="sync-wait" class="note" hidden></div>
+          <div id="sync-wait" class="note" role="status" hidden></div>
         </div>
       </li>
       <li id="step-books" class="step">
         <div class="step-num" aria-hidden="true"><span>3</span><svg class="icon"><use href="#i-check"/></svg></div>
         <div class="step-body">
-          <h3>Add books</h3>
+          <h3><span class="sr-only step-state">Step 3: </span>Add books</h3>
           <p class="books-text">Drop .epub, .txt or .mobi files on this page, click <b>Add books</b>, or put them in your Kobo folder. They arrive at the next Sync.</p>
         </div>
       </li>
@@ -95,8 +95,8 @@
         </select>
       </div>
     </div>
-    <div id="books" class="books"></div>
-    <p id="no-match" class="muted" hidden>No book matches your search.</p>
+    <p id="matches" class="muted" role="status"></p>
+    <ul id="books" class="books" role="list"></ul>
     <div id="empty" class="empty" hidden>
       <svg class="icon"><use href="#i-book"/></svg>
       <h3>Your library is empty</h3>
@@ -128,7 +128,7 @@
 
   <section id="activity" class="activity" aria-labelledby="activity-title" hidden>
     <h2 id="activity-title">Activity</h2>
-    <ol id="events" class="events"></ol>
+    <ol id="events" class="events" role="list"></ol>
     <button id="more-events" class="btn link" type="button" hidden>Show more</button>
   </section>
 </main>
@@ -154,7 +154,10 @@
   <ul id="upload-list" aria-live="polite"></ul>
 </aside>
 
-<div id="toasts" class="toasts" aria-live="polite"></div>
+<div id="toasts" class="toasts">
+  <div id="toasts-said" role="status" aria-atomic="false"></div>
+  <div id="toasts-wrong" role="alert" aria-atomic="false"></div>
+</div>
 
 <dialog id="detail" class="sheet" aria-labelledby="detail-title">
   <div class="sheet-bar">
