@@ -159,6 +159,40 @@ func TestSavedForGood(t *testing.T) {
 	}
 }
 
+// TestOpenedTogether: programs that start at the same moment, the first time
+// ever, make one library together.
+func TestOpenedTogether(t *testing.T) {
+	for range 20 {
+		dir := t.TempDir()
+		const programs = 5
+		ids, errs := make(chan string, programs), make(chan error, programs)
+		begin := make(chan struct{})
+		for range programs {
+			go func() {
+				<-begin
+				s, err := Open(dir)
+				if err == nil {
+					ids <- s.LibraryID()
+					err = s.Close()
+				}
+				errs <- err
+			}()
+		}
+		close(begin)
+		for range programs {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+		first := <-ids
+		for range programs - 1 {
+			if id := <-ids; id != first || id == "" {
+				t.Fatalf("libraries %q and %q", first, id)
+			}
+		}
+	}
+}
+
 // TestInUse: that another program does not let go of the library is told in
 // plain words.
 func TestInUse(t *testing.T) {

@@ -66,8 +66,13 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{DB: db, Notes: notes, Blobs: blobs, Dir: dir}
-	// Nothing is written before the check.
+	// Nothing is written before the check. SQLite does not wait while another
+	// program makes the same new library.
 	_, err = check(db)
+	for end := time.Now().Add(5 * time.Second); Busy(err) && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+		_, err = check(db)
+	}
 	if err == nil {
 		err = s.create()
 	}

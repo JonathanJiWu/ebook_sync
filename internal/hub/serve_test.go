@@ -290,3 +290,65 @@ func TestRequestLog(t *testing.T) {
 		t.Errorf("requests are in the log without -v: %s", log)
 	}
 }
+
+// TestOneAtATime: a second ebook_sync with the same library, on other ports,
+// waits for the first to end, and gives up if that does not happen.
+func TestOneAtATime(t *testing.T) {
+	old := *hub.LockTime
+	t.Cleanup(func() { *hub.LockTime = old })
+	modes(t, func(t *testing.T, online bool) {
+		first := start(t, online, slog.LevelInfo)
+		second := func(patience time.Duration) (string, chan error, func()) {
+			*hub.LockTime = patience
+			h, err := hub.Open(first.Dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Cfg.Watch = false
+			h.Cfg.GatewayPort, h.Cfg.UIPort = hub.FreePort(t), hub.FreePort(t)
+			addr := fmt.Sprintf("127.0.0.1:%d", h.Cfg.UIPort)
+			ctx, cancel := context.WithCancel(context.Background())
+			ended := make(chan error, 1)
+			listening := make(chan error, 1)
+			h.OnListening = func() { listening <- nil }
+			app := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "the second") })
+			go func() {
+				if online {
+					h.Online = first.Online
+					ended <- h.ServeOnline(ctx, addr, app)
+				} else {
+					ended <- h.Serve(ctx, app)
+				}
+			}()
+			go func() { listening <- <-ended }()
+			return addr, listening, func() { cancel(); h.Close() }
+		}
+		_, started, stop := second(50 * time.Millisecond)
+		if err := <-started; err == nil || !strings.Contains(err.Error(), first.Dir) || !strings.Contains(err.Error(), "in use by another ebook_sync") {
+			t.Errorf("a second one with the library: %v", err)
+		}
+		stop()
+		first.get(t, "/api/state") // the first goes on
+
+		addr, started, stop := second(10 * time.Second)
+		defer stop()
+		select {
+		case err := <-started:
+			t.Fatalf("started next to the first: %v", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		first.stop(t)
+		if err := <-started; err != nil {
+			t.Fatalf("after the first has ended: %v", err)
+		}
+		resp, err := http.Get("http://" + addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(b) != "the second" {
+			t.Errorf("answered %q", b)
+		}
+	})
+}

@@ -85,9 +85,9 @@ func (o *output) String() string {
 }
 
 // startServe starts "ebsync serve" and waits until a Kobo can reach it.
-func startServe(t *testing.T, data string, cfg hub.Config) *program {
+func startServe(t *testing.T, data string, cfg hub.Config, args ...string) *program {
 	t.Helper()
-	p := &program{cmd: command(nil, "--data", data, "serve"), ended: make(chan struct{})}
+	p := &program{cmd: command(nil, append([]string{"--data", data, "serve"}, args...)...), ended: make(chan struct{})}
 	p.cmd.Stdout, p.cmd.Stderr = &p.output, &p.output
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -566,6 +566,14 @@ func TestRecoverCommand(t *testing.T) {
 	want(t, "adding the other book again", out, code, 0, "added as")
 	out, code = ebsync(t, nil, "--data", data, "recover")
 	want(t, "recover again", out, code, 1, "nothing was changed")
+
+	cfg.GatewayPort = freePort(t)
+	app := startServe(t, data, cfg, "--port", fmt.Sprint(cfg.GatewayPort), "--ui-port", fmt.Sprint(freePort(t)))
+	out, code = ebsync(t, nil, "--data", data, "recover")
+	want(t, "recover while the app runs on ports of its own", out, code, 1, "in use by another ebook_sync")
+	app.kill()
+	out, code = ebsync(t, nil, "--data", data, "recover")
+	want(t, "recover after the app was killed", out, code, 1, "nothing was changed")
 }
 
 // TestRecoverWhenDoubleClicked: started without a command line, ebsync asks,
@@ -597,6 +605,47 @@ func TestRecoverWhenDoubleClicked(t *testing.T) {
 	out := follow(pr)
 	out.waitFor(t, regexp.MustCompile(`as it was on 5 December 2026`))
 	out.waitFor(t, regexp.MustCompile(`App:\s+http://127\.0\.0\.1:`))
+}
+
+// TestDoubleClickedTwice: whoever double-clicks the program once more, as
+// nothing has happened yet, gets one app and no error.
+func TestDoubleClickedTwice(t *testing.T) {
+	for range 5 {
+		data, cfg := dataDir(t)
+		var programs [2]*exec.Cmd
+		var said [2]output
+		ended := make(chan int, 2)
+		for i := range programs {
+			programs[i] = command(nil, "--data", data)
+			programs[i].Stdout, programs[i].Stderr = &said[i], &said[i]
+			if err := programs[i].Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = programs[i].Process.Kill() })
+			go func() { _ = programs[i].Wait(); ended <- i }()
+		}
+		select {
+		case i := <-ended:
+			out := said[i].String()
+			want(t, "the one that ended", out, programs[i].ProcessState.ExitCode(), 0, "ebook_sync is already running.", "Open this link in your browser: http")
+			_, link, _ := strings.Cut(strings.TrimSpace(out), "browser: ")
+			c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			if resp, err := c.Get(link); err != nil {
+				t.Error(err)
+			} else if resp.Body.Close(); resp.StatusCode != http.StatusSeeOther {
+				t.Errorf("its link does not sign in: %s", resp.Status)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("both run:\n%s\n%s", said[0].String(), said[1].String())
+		}
+		if !hubAnswers(cfg.UIPort) {
+			t.Error("the app does not answer")
+		}
+		for _, p := range programs {
+			_ = p.Process.Kill()
+		}
+		<-ended
+	}
 }
 
 // TestPortInUse starts ebsync while another program holds the app's port.

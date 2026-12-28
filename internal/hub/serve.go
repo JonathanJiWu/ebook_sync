@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
 // arrivalTime is how long a request may take to arrive from someone who has
@@ -16,6 +18,30 @@ var arrivalTime = 30 * time.Second
 
 // endTime is how long requests in progress may take to end when the hub stops.
 var endTime = 5 * time.Second
+
+// lockTime is how long a hub waits for another one with the same library to
+// end. One that was just stopped still finishes the book it is adding.
+var lockTime = 30 * time.Second
+
+// claim marks the library as in use by this hub, until release is called. It
+// waits for another one to end, for up to lockTime.
+func (h *Hub) claim(ctx context.Context) (release func(), err error) {
+	from := time.Now()
+	for waits := false; ; waits = true {
+		release, err = store.Lock(h.Dir)
+		if err == nil || time.Since(from) >= lockTime {
+			return release, err
+		}
+		if !waits {
+			h.Log.Warn("another ebook_sync is using the library: waiting for it to end", "library", h.Dir)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
 
 // server returns a web server for the app, the gateway or both.
 func (h *Hub) server(handler http.Handler) *http.Server {

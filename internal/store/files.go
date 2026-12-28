@@ -62,18 +62,22 @@ func Full(err error) bool {
 	return errors.As(err, &sys) && slices.Contains(full, sys)
 }
 
+// Busy tells whether the database could not be used because of another program.
+func Busy(err error) bool {
+	var db *sqlite.Error
+	return errors.As(err, &db) && db.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
 // Why says what went wrong with a file, for use in a sentence: without the
 // name of the file, which is often that of a temporary one and tells the user
 // nothing, and without the full stop that ends the messages of Windows.
 func Why(err error) string {
-	if Full(err) {
-		return "the disk is full"
-	}
-	var db *sqlite.Error
 	var path *fs.PathError
 	var link *os.LinkError
 	switch {
-	case errors.As(err, &db) && db.Code()&0xff == sqlite3.SQLITE_BUSY:
+	case Full(err):
+		return "the disk is full"
+	case Busy(err):
 		return "another program is using the library"
 	case errors.As(err, &path):
 		err = path.Err

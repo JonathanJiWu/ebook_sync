@@ -4,6 +4,7 @@ package hub
 // this package.
 var (
 	ArrivalTime = &arrivalTime
+	LockTime    = &lockTime
 	TestHub     = testHub
 	FreePort    = freePort
 )

@@ -247,17 +247,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func fail(w http.ResponseWriter, err error) {
-	status := http.StatusBadRequest
+	status, text := http.StatusBadRequest, err.Error()
 	switch {
 	case errors.Is(err, library.ErrNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, library.ErrNeedsConfirm):
 		status = http.StatusConflict
 	case store.Full(err):
-		status = http.StatusInsufficientStorage
-		err = errors.New("The disk with your library is full. Make some room on it, then try again.")
+		status, text = http.StatusInsufficientStorage, "The disk with your library is full. Make some room on it, then try again."
+	case store.Busy(err):
+		status, text = http.StatusServiceUnavailable, "Another program is using the library. Try again when it is done."
 	}
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+	writeJSON(w, status, map[string]string{"error": text})
 }
 
 // ---- views ----

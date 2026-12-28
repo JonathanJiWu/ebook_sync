@@ -206,7 +206,7 @@ func TestRecoverRefuses(t *testing.T) {
 	tree := func(dir string) string {
 		out := ""
 		_ = filepath.Walk(dir, func(p string, fi os.FileInfo, err error) error {
-			if err == nil && !fi.IsDir() {
+			if err == nil && !fi.IsDir() && fi.Name() != "library.lock" {
 				b, _ := os.ReadFile(p)
 				out += p + " " + SHA256Hex(b) + "\n"
 			}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -578,6 +579,41 @@ func TestFullDisk(t *testing.T) {
 	littleRoom = math.MaxInt64
 	if mb := stateOf(t, s).DiskLeftMB; mb == nil || *mb < 1 {
 		t.Errorf("no warning when there is little room: %v", mb)
+	}
+}
+
+// TestInUse: the app says in plain words that another program does not let go
+// of the library.
+func TestInUse(t *testing.T) {
+	s := newServer(t)
+	data := testbooks.EPUB(testbooks.Spec{Title: "Plain", Author: "Ada", Language: "en", UniqueID: "urn:plain", Chapters: testbooks.Prose(1, 1, nil)})
+	var added library.IngestResult
+	if w := call(s, "POST", "/api/books", data, with(posting, "X-Filename", "plain.epub")); json.Unmarshal(w.Body.Bytes(), &added) != nil || added.BookID == "" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	s.H.S.DB.SetMaxOpenConns(1)
+	if _, err := s.H.S.DB.Exec(`PRAGMA busy_timeout = 1`); err != nil { // instead of a minute
+		t.Fatal(err)
+	}
+	other, err := store.Open(s.H.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	remove := func() *httptest.ResponseRecorder {
+		return postJSON(s, "/api/books/"+added.BookID+"/trash", map[string]bool{"confirm": true})
+	}
+	err = other.Tx(context.Background(), func(*sql.Tx) error {
+		if w := remove(); w.Code != http.StatusServiceUnavailable || errorOf(t, w) != "Another program is using the library. Try again when it is done." {
+			t.Errorf("deleting a book: %d %s", w.Code, w.Body)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := remove(); w.Code != 200 {
+		t.Errorf("once it is done: %d %s", w.Code, w.Body)
 	}
 }
 

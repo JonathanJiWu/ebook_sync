@@ -164,6 +164,34 @@ func TestPairSyncUnpair(t *testing.T) {
 	}
 }
 
+// TestOneSecret: programs that start at the same moment, the first time ever,
+// use the same secret, so that the link of each opens the app.
+func TestOneSecret(t *testing.T) {
+	for range 20 {
+		dir := t.TempDir()
+		secrets, begin := make(chan string, 2), make(chan struct{})
+		for range 2 {
+			h, err := Open(dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			go func() {
+				<-begin
+				s, err := h.UISecret()
+				if err != nil {
+					t.Error(err)
+				}
+				secrets <- s
+			}()
+		}
+		close(begin)
+		if a, b := <-secrets, <-secrets; a != b || len(a) < 32 {
+			t.Fatalf("secrets %q and %q", a, b)
+		}
+	}
+}
+
 // TestStopCutsOff: nothing goes on after the hub has stopped, when its
 // library is closed.
 func TestStopCutsOff(t *testing.T) {

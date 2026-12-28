@@ -102,13 +102,18 @@ type Recovery struct {
 
 // Recover puts the newest daily copy that is whole in the place of a database
 // that is damaged or missing. It changes nothing else, and nothing at all if
-// the library can be used, or no copy can. The library must not be in use.
+// the library can be used or is in use, or no copy can.
 func Recover(dir string, now time.Time) (*Recovery, error) {
 	path := filepath.Join(dir, "library.db")
 	list := copies(dir)
 	if _, err := os.Stat(path); err != nil && len(list) == 0 {
 		return nil, fmt.Errorf("there is no library in %s", dir)
 	}
+	unlock, err := Lock(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	s, err := Open(dir)
 	if err == nil {
 		s.Close()

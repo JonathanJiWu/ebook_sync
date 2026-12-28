@@ -115,6 +115,7 @@ It holds:
 | Path | Contents |
 |---|---|
 | `library.db` | SQLite (WAL): books, revisions, devices, sync ledger, reading states, events |
+| `library.lock` | Empty, and locked while a hub serves the library (`store.Lock`). A second hub waits half a minute for it, then gives up; `ebsync recover` does not wait. The other commands work beside a running hub |
 | `blobs/sha256/` | Content-addressed sources, artifacts and covers; never modified in place |
 | `library-copies/` | A copy of `library.db` from each of the last seven days ebook_sync ran ([below](#backups-and-a-damaged-library)) |
 | `library-damaged-<time>/` | A damaged `library.db` that a copy replaced; it can be deleted |
@@ -149,7 +150,7 @@ the Kobo folder are added again by themselves; the others have to be added again
 the same file the same book ID (`library.newBookID`), so a Kobo that has such a book keeps it. Only
 one that had been updated from a newer file since may then be on the Kobo twice. A Kobo that was
 paired later has to be paired again. The damaged database is kept in `library-damaged-<time>/`.
-`ebsync recover` changes nothing while the library is whole.
+`ebsync recover` changes nothing while the library is whole, or in use by a hub.
 
 The hub also checks a book's file each time a Kobo or a browser downloads it. A file that is
 damaged or missing is made again from the book's original, and the download goes on. If this

@@ -197,17 +197,27 @@ func ReadUISecret(dir string) (string, error) {
 
 // UISecret returns the web UI's login secret, creating it on first use.
 func (h *Hub) UISecret() (string, error) {
-	p := filepath.Join(h.Dir, "ui-secret")
-	if s, err := ReadUISecret(h.Dir); err == nil {
+	s, err := ReadUISecret(h.Dir)
+	if err == nil {
 		return s, nil
 	}
-	var r [32]byte
-	if _, err := rand.Read(r[:]); err != nil {
-		return "", err
-	}
-	s := base64.RawURLEncoding.EncodeToString(r[:])
-	return s, store.WriteFile(p, []byte(s+"\n"), 0o600)
+	// In a transaction, so that programs which start together make one.
+	err = h.S.Tx(context.Background(), func(*sql.Tx) error {
+		if s, err = ReadUISecret(h.Dir); err == nil {
+			return nil
+		}
+		var r [32]byte
+		if _, err := rand.Read(r[:]); err != nil {
+			return err
+		}
+		s = base64.RawURLEncoding.EncodeToString(r[:])
+		return store.WriteFile(filepath.Join(h.Dir, "ui-secret"), []byte(s+"\n"), 0o600)
+	})
+	return s, err
 }
+
+// ErrPortInUse is why a hub cannot serve while something else has its port.
+var ErrPortInUse = errors.New("is in use: is ebook_sync already running?")
 
 // Serve runs the gateway, the UI (handler ui) and the watcher until ctx ends.
 func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
@@ -215,13 +225,23 @@ func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
 	conf := filepath.Join(h.Dir, "config.json")
 	gl, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GatewayPort))
 	if err != nil {
-		return fmt.Errorf("port %d, which the Kobo connects to, is in use: is ebook_sync already running? If another program uses it, set gateway_port in %s and pair the Kobo again (%w)", cfg.GatewayPort, conf, err)
+		return fmt.Errorf("port %d, which the Kobo connects to, %w If another program uses it, set gateway_port in %s and pair the Kobo again (%w)", cfg.GatewayPort, ErrPortInUse, conf, err)
 	}
 	ul, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.UIPort))
 	if err != nil {
 		gl.Close()
-		return fmt.Errorf("port %d, which the app uses, is in use: is ebook_sync already running? If another program uses it, set ui_port in %s (%w)", cfg.UIPort, conf, err)
+		return fmt.Errorf("port %d, which the app uses, %w If another program uses it, set ui_port in %s (%w)", cfg.UIPort, ErrPortInUse, conf, err)
 	}
+	release, err := h.claim(ctx)
+	if err != nil {
+		gl.Close()
+		ul.Close()
+		if ctx.Err() != nil {
+			return nil // stopped while it waited
+		}
+		return err
+	}
+	defer release()
 	gs, us := h.server(h.G), h.server(ui)
 	errc := make(chan error, 3)
 	go func() { errc <- gs.Serve(gl) }()

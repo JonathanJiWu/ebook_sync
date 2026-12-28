@@ -145,18 +145,18 @@ func launch(data string) error {
 		return err
 	}
 	if hubAnswers(cfg.UIPort) {
-		secret, err := hub.ReadUISecret(data)
-		if err != nil {
-			return fmt.Errorf("ebook_sync is already running, but not with the library in %s: %w", data, err)
-		}
-		fmt.Println("ebook_sync is already running. Opening the app in your browser.")
-		showApp(fmt.Sprintf("http://127.0.0.1:%d/?k=%s", cfg.UIPort, secret))
-		if ownConsole() {
-			time.Sleep(4 * time.Second) // time to read the message before the window closes
-		}
-		return nil
+		return openRunning(data, cfg.UIPort)
 	}
 	err = serve(data, []string{"--open"})
+	if errors.Is(err, hub.ErrPortInUse) {
+		// The program was double-clicked again before it had started.
+		for range 20 {
+			if hubAnswers(cfg.UIPort) {
+				return openRunning(data, cfg.UIPort)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	var broken *store.Broken
 	if errors.As(err, &broken) && broken.Copies && ownConsole() {
 		// Whoever double-clicked the program has no command line.
@@ -176,9 +176,24 @@ func launch(data string) error {
 	return err
 }
 
+// openRunning opens the app of the hub that already runs.
+func openRunning(data string, port int) error {
+	secret, err := hub.ReadUISecret(data)
+	if err != nil {
+		return fmt.Errorf("ebook_sync is already running, but not with the library in %s: %w", data, err)
+	}
+	fmt.Println("ebook_sync is already running. Opening the app in your browser.")
+	showApp(fmt.Sprintf("http://127.0.0.1:%d/?k=%s", port, secret))
+	if ownConsole() {
+		time.Sleep(4 * time.Second) // time to read the message before the window closes
+	}
+	return nil
+}
+
 // recoverLibrary puts the newest daily copy of the library's database in the
 // place of a damaged one.
 func recoverLibrary(data string) error {
+	// A version up to 1.1.0 does not mark the library as in use.
 	cfg, _ := hub.LoadConfig(data)
 	if hubAnswers(cfg.UIPort) || (os.Getenv("EBSYNC_PUBLIC_URL") != "" && answers(hostPort(), "/healthz", "ok\n")) {
 		return errors.New("ebook_sync is running: stop it first")

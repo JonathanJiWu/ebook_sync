@@ -86,6 +86,15 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s: %w", addr, err)
 	}
+	release, err := h.claim(ctx)
+	if err != nil {
+		l.Close()
+		if ctx.Err() != nil {
+			return nil // stopped while it waited
+		}
+		return err
+	}
+	defer release()
 	srv := h.server(handler)
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(l) }()
