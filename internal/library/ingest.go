@@ -253,74 +253,66 @@ type match struct {
 	message string
 }
 
-// resolveIdentity applies plan section 5.1 rules 2-6.
+// resolveIdentity applies plan section 5.1 rules 2-6. It runs for every new
+// book, so it must not read the record of every other one.
 func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match, error) {
-	books, err := l.Books(nil, "active")
-	if err != nil {
-		return match{}, err
+	// find returns active books that a condition is true of.
+	find := func(condition string, args ...any) ([]*Book, error) {
+		return l.booksWhere(nil, `b.status = 'active' AND `+condition, args...)
 	}
 	// Rule 2: same text as a live book's current revision.
 	if r.Text.Chars >= MinFingerprintText {
-		for _, b := range books {
-			if b.Rec.ContentFingerprint.OverallSHA256 == r.Text.Fingerprint.OverallSHA256 {
-				return match{kind: matchDuplicate, bookID: b.BookID, rev: b.CurrentRev, title: b.Rec.Metadata.Title}, nil
-			}
+		same, err := find(`r.text_sha256 = ?`, r.Text.Fingerprint.OverallSHA256)
+		if err != nil {
+			return match{}, err
+		}
+		if len(same) > 0 {
+			b := same[0]
+			return match{kind: matchDuplicate, bookID: b.BookID, rev: b.CurrentRev, title: b.Rec.Metadata.Title}, nil
 		}
 	}
-	byID := map[string]*Book{}
-	for _, b := range books {
-		byID[b.BookID] = b
-	}
-	candidate := ""
+	var candidates []*Book
+	var err error
 	// Rule 3: same path in the Kobo folder.
 	if req.OriginPath != "" {
-		for _, b := range books {
-			if b.OriginPath == req.OriginPath {
-				candidate = b.BookID
-				break
-			}
-		}
+		candidates, err = find(`b.origin_path = ?`, req.OriginPath)
 	}
 	// Rule 4: an embedded identifier (our own first).
-	if candidate == "" {
-		ids := identityKeys(r)
-		sort.SliceStable(ids, func(i, j int) bool { return ids[i][0] == "ebsync_book_id" && ids[j][0] != "ebsync_book_id" })
-		for _, id := range ids {
-			var bookID string
-			err := l.S.DB.QueryRow(`SELECT i.book_id FROM identifiers i JOIN books b ON b.book_id = i.book_id
-				WHERE i.scheme = ? AND i.value = ? AND b.status = 'active' LIMIT 1`, id[0], id[1]).Scan(&bookID)
-			if err == nil {
-				candidate = bookID
-				break
-			}
-			if id[0] == "ebsync_book_id" && byID[id[1]] != nil {
-				candidate = id[1]
-				break
-			}
+	ids := identityKeys(r)
+	sort.SliceStable(ids, func(i, j int) bool { return ids[i][0] == "ebsync_book_id" && ids[j][0] != "ebsync_book_id" })
+	for _, id := range ids {
+		if len(candidates) == 0 && err == nil {
+			candidates, err = find(`b.book_id IN (SELECT book_id FROM identifiers WHERE scheme = ? AND value = ?)`, id[0], id[1])
 		}
 	}
-	if candidate != "" {
-		b := byID[candidate]
-		if b == nil {
-			return match{kind: matchNew}, nil
+	if err != nil {
+		return match{}, err
+	}
+	if len(candidates) > 0 {
+		// Books the user keeps apart can have the same identifier. A new
+		// version is one of the book whose text is most like its own.
+		b, sim := candidates[0], -1.0
+		for _, c := range candidates {
+			if s := l.similarity(c, r); s > sim {
+				b, sim = c, s
+			}
 		}
-		sim := l.similarity(b, r)
 		if sim >= UpdateSimilarity {
-			return match{kind: matchUpdate, bookID: candidate}, nil
+			return match{kind: matchUpdate, bookID: b.BookID}, nil
 		}
-		return match{kind: matchAsk, bookID: candidate, reason: ReasonLowSimilarity,
+		return match{kind: matchAsk, bookID: b.BookID, reason: ReasonLowSimilarity,
 			message: fmt.Sprintf("This file looks like a new version of %q, but its text is very different (%.0f%% similar). Update that book, or add this as a separate book?", b.Rec.Metadata.Title, sim*100)}, nil
 	}
 	// Rule 5: same title and primary author.
-	for _, b := range books {
-		both := hasIndex(r.Metadata) && hasIndex(b.Rec.Metadata)
-		key, other := titleKey(r.Metadata, both), titleKey(b.Rec.Metadata, both)
-		if !slices.Equal(numbers(key), numbers(other)) {
-			continue // "Volume 1" and "Volume 2" are different books
-		}
-		if s := stringSimilarity(key, other); s >= FuzzyTitleMatch {
-			return match{kind: matchAsk, bookID: b.BookID, reason: ReasonPossibleDup,
-				message: fmt.Sprintf("Is this an update of %q, or a separate book?", b.Rec.Metadata.Title)}, nil
+	titles, err := l.activeTitles()
+	if err != nil {
+		return match{}, err
+	}
+	mine := titleOf(r.Metadata)
+	for _, t := range titles {
+		if mine.like(t) {
+			return match{kind: matchAsk, bookID: t.bookID, reason: ReasonPossibleDup,
+				message: fmt.Sprintf("Is this an update of %q, or a separate book?", t.title)}, nil
 		}
 	}
 	return match{kind: matchNew}, nil
@@ -371,11 +363,21 @@ func weakIdentifier(v string) bool {
 	return strings.Trim(lv, "urn:id-0") == "" || len(lv) < 6
 }
 
-// titleKey normalizes title and first author for fuzzy matching. With
-// withIndex, the series number is part of the key; match uses it only when
-// both books have one, since a copy whose metadata lacks the number is
-// more likely the same book than another volume.
-func titleKey(m model.Metadata, withIndex bool) string {
+// bookTitle is what rule 5 compares: the title and first author of a book.
+type bookTitle struct {
+	bookID string
+	rev    int
+	title  string
+	plain  titleKey
+	series *titleKey // with the book's number in its series; nil if it has none
+}
+
+type titleKey struct {
+	text    string
+	numbers []string
+}
+
+func titleOf(m model.Metadata) bookTitle {
 	author := ""
 	if len(m.Authors) > 0 {
 		f := strings.Fields(m.Authors[0].Name)
@@ -384,11 +386,17 @@ func titleKey(m model.Metadata, withIndex bool) string {
 		}
 	}
 	key := m.Title + " " + author
-	if withIndex && hasIndex(m) {
-		key += fmt.Sprintf(" %g", *m.Series.Index)
+	t := bookTitle{title: m.Title, plain: newTitleKey(key)}
+	if m.Series != nil && m.Series.Index != nil {
+		k := newTitleKey(fmt.Sprintf("%s %g", key, *m.Series.Index))
+		t.series = &k
 	}
+	return t
+}
+
+func newTitleKey(s string) titleKey {
 	var b strings.Builder
-	for _, r := range norm.NFKD.String(strings.ToLower(key)) {
+	for _, r := range norm.NFKD.String(strings.ToLower(s)) {
 		switch {
 		case unicode.Is(unicode.Mn, r):
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
@@ -397,10 +405,58 @@ func titleKey(m model.Metadata, withIndex bool) string {
 			b.WriteByte(' ')
 		}
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	text := strings.Join(strings.Fields(b.String()), " ")
+	return titleKey{text, numbers(text)}
 }
 
-func hasIndex(m model.Metadata) bool { return m.Series != nil && m.Series.Index != nil }
+// like reports whether two books may be the same one. The number in the
+// series counts only when both have one: a copy whose details lack it is more
+// likely the same book than another volume.
+func (t bookTitle) like(other bookTitle) bool {
+	a, b := t.plain, other.plain
+	if t.series != nil && other.series != nil {
+		a, b = *t.series, *other.series
+	}
+	// "Volume 1" and "Volume 2" are different books.
+	return slices.Equal(a.numbers, b.numbers) && stringSimilarity(a.text, b.text) >= FuzzyTitleMatch
+}
+
+// activeTitles returns the titles of the active books, the one that changed
+// last first. It keeps them, and reads the record of a book only when the
+// book is new or has a new version.
+func (l *Library) activeTitles() ([]bookTitle, error) {
+	rows, err := l.S.DB.Query(`SELECT book_id, current_rev FROM books WHERE status = 'active' ORDER BY updated_at DESC, book_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []bookTitle
+	for rows.Next() {
+		var t bookTitle
+		if err := rows.Scan(&t.bookID, &t.rev); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	known := make(map[string]bookTitle, len(out))
+	for i, t := range out {
+		k, ok := l.titles[t.bookID]
+		if !ok || k.rev != t.rev {
+			rec, err := l.Revision(nil, t.bookID, t.rev)
+			if err != nil {
+				return nil, err
+			}
+			k = titleOf(rec.Metadata)
+			k.bookID, k.rev = t.bookID, t.rev
+		}
+		known[t.bookID], out[i] = k, k
+	}
+	l.titles = known
+	return out, nil
+}
 
 // numbers lists the numbers in a title key, without leading zeros.
 func numbers(key string) []string {

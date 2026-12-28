@@ -47,7 +47,8 @@ type Library struct {
 	subs []chan struct{}
 	smu  sync.Mutex
 
-	unrepaired map[string]failure // damaged files, by their sums; guarded by mu
+	unrepaired map[string]failure   // damaged files, by their sums; guarded by mu
+	titles     map[string]bookTitle // see activeTitles; guarded by mu
 }
 
 // New returns a library on a store.
@@ -168,11 +169,16 @@ func (l *Library) Book(q store.Queryer, bookID string) (*Book, error) {
 
 // Books lists books with the given status ("" for all), most recent first.
 func (l *Library) Books(q store.Queryer, status string) ([]*Book, error) {
+	return l.booksWhere(q, `(? = '' OR b.status = ?)`, status, status)
+}
+
+// booksWhere lists the books that a condition is true of, most recent first.
+func (l *Library) booksWhere(q store.Queryer, condition string, args ...any) ([]*Book, error) {
 	if q == nil {
 		q = l.S.DB
 	}
 	rows, err := q.Query(`SELECT `+bookCols+` FROM books b JOIN revisions r ON r.book_id = b.book_id AND r.rev = b.current_rev
-		WHERE (? = '' OR b.status = ?) ORDER BY b.updated_at DESC, b.book_id`, status, status)
+		WHERE `+condition+` ORDER BY b.updated_at DESC, b.book_id`, args...)
 	if err != nil {
 		return nil, err
 	}

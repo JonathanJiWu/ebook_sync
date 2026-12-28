@@ -175,6 +175,13 @@ func TestSeriesNumberInDuplicateCheck(t *testing.T) {
 	if res.Reason != ReasonPossibleDup {
 		t.Fatalf("reason %s", res.Reason)
 	}
+	// The other way around: only the new copy has a number.
+	l, _ = newTestLib(t)
+	ingest(t, l, epubBook("Harbour Lights", uidA, prose(21, 3, nil)), "plain.epub", OutcomePublished)
+	res = ingest(t, l, series(uidB, "1", 22), "one.epub", OutcomeNeedsInput)
+	if res.Reason != ReasonPossibleDup {
+		t.Fatalf("reason %s", res.Reason)
+	}
 }
 
 func TestOwnArtifactRoundTrip(t *testing.T) {
