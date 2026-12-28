@@ -126,7 +126,8 @@ address; if it does not, use [Tailscale Funnel](#on-a-home-nas).
 Another proxy works too if it:
 
 - passes on the `Host` header it was asked for;
-- does not compress replies, and passes them on with their `Content-Length` (not chunked);
+- does not compress replies, and passes them on with their `Content-Length` (not chunked); the
+  server compresses the app's own pages itself, never what it sends to the Kobo;
 - accepts request and reply headers of 8 KB or more (the Kobo's sync headers are long);
 - does not redirect the Kobo's requests (a Kobo does not follow redirects);
 - accepts uploads as large as the books you add (up to 300 MB).

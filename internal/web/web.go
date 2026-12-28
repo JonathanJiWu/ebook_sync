@@ -60,11 +60,11 @@ type Server struct {
 func New(h *hub.Hub, secret string, port int) *Server {
 	s := &Server{H: h, Secret: secret, Port: port, Version: "dev", OpenFolder: desktop.OpenFolder, mux: http.NewServeMux()}
 	m := s.mux
-	m.HandleFunc("GET /{$}", s.index)
-	m.Handle("GET /static/", http.FileServerFS(static))
-	m.HandleFunc("GET /api/state", s.state)
+	m.HandleFunc("GET /{$}", s.packed(s.index))
+	m.HandleFunc("GET /static/", s.packed(http.FileServerFS(static).ServeHTTP))
+	m.HandleFunc("GET /api/state", s.packed(s.state))
 	m.HandleFunc("GET /api/events", s.events)
-	m.HandleFunc("GET /api/books/{id}", s.book)
+	m.HandleFunc("GET /api/books/{id}", s.packed(s.book))
 	m.HandleFunc("GET /api/books/{id}/file", s.bookFile)
 	m.HandleFunc("GET /api/covers/{sha}", s.coverThumb)
 	m.HandleFunc("POST /api/books", s.upload)

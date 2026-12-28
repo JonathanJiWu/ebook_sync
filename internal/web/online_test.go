@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,6 +25,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
+	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
@@ -81,6 +83,73 @@ func session(t *testing.T, s *Server) (get, post map[string]string) {
 	}
 	get = map[string]string{"Cookie": sessionCookie + "=" + c.Value}
 	return get, with(get, "X-EBS", "1", "Origin", pubOrigin)
+}
+
+// TestPacked: over the internet, the app's text is sent compressed to a browser
+// that can read that. Pictures and books are already compressed, and on this
+// computer it would only cost time.
+func TestPacked(t *testing.T) {
+	s := newOnlineServer(t)
+	get, _ := session(t, s)
+	res, err := s.H.L.Ingest(library.IngestRequest{Filename: "harbor.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "The Quiet Harbor", Author: "Ada Writer",
+		Language: "en", UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000104", Chapters: testbooks.Prose(104, 3, nil), Cover: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testbooks.Copies(s.H.S.DB, res.BookID, 100); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.H.L.Book(nil, res.BookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, packed := range map[string]bool{"/api/state": true, "/": true, "/static/app.js": true, "/static/app.css": true, "/static/icon-192.png": false,
+		"/api/books/" + res.BookID: true, "/api/books/" + res.BookID + "/file": false, "/api/covers/" + b.Rec.Cover.SHA256: false} {
+		plain := at(s, "GET", path, nil, get)
+		if plain.Code != http.StatusOK || plain.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s for a browser that asks for nothing: %d, %q", path, plain.Code, plain.Header().Get("Content-Encoding"))
+		}
+		w := at(s, "GET", path, nil, with(get, "Accept-Encoding", "gzip, deflate, br"))
+		body := w.Body.Bytes()
+		if packed {
+			if w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Vary") != "Accept-Encoding" || w.Header().Get("Content-Length") != "" || w.Header().Get("Accept-Ranges") != "" {
+				t.Errorf("%s: %v", path, w.Header())
+				continue
+			}
+			if len(body) > plain.Body.Len()*3/4 {
+				t.Errorf("%s: %d bytes instead of %d", path, len(body), plain.Body.Len())
+			}
+			zr, err := gzip.NewReader(w.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body, err = io.ReadAll(zr); err != nil {
+				t.Errorf("%s: %v", path, err)
+			}
+		} else if w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s was packed", path)
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != plain.Header().Get("Content-Type") || !bytes.Equal(body, plain.Body.Bytes()) {
+			t.Errorf("%s: %d %s, %d bytes, want %d", path, w.Code, w.Header().Get("Content-Type"), len(body), plain.Body.Len())
+		}
+	}
+	for name, c := range map[string]struct {
+		method, path, accept string
+		more                 map[string]string
+		code                 int
+	}{
+		"refused by the browser": {"GET", "/static/app.js", "gzip;q=0, br", nil, http.StatusOK},
+		"only its head":          {"HEAD", "/static/app.js", "gzip", nil, http.StatusOK},
+		"a part":                 {"GET", "/static/app.js", "gzip", map[string]string{"Range": "bytes=0-99"}, http.StatusPartialContent},
+		"not there":              {"GET", "/api/books/none", "gzip", nil, http.StatusNotFound},
+	} {
+		if w := at(s, c.method, c.path, nil, with(with(get, "Accept-Encoding", c.accept), flatten(c.more)...)); w.Code != c.code || w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s: %d %v", name, w.Code, w.Header())
+		}
+	}
+	if w := call(newServer(t), "GET", "/static/app.js", nil, with(signedIn, "Accept-Encoding", "gzip")); w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "" {
+		t.Errorf("on this computer: %d %v", w.Code, w.Header())
+	}
 }
 
 func TestOnlineSignIn(t *testing.T) {
