@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 // opfOf builds a package document around a manifest and a spine.
@@ -44,7 +45,7 @@ func repeat(n int, f func(i int) string) string {
 // good as whoever made it: a few megabytes of it must not keep the program
 // busy for minutes or take gigabytes of memory.
 func TestHostilePackages(t *testing.T) {
-	if raceDetector {
+	if testbooks.RaceDetector {
 		t.Skip("it measures time, and the race detector slows it down ten times or more")
 	}
 	const page = `<html><body><p>x</p></body></html>`
@@ -147,7 +148,7 @@ func TestHostilePackages(t *testing.T) {
 			data := bookOf(t, c.opf, c.files)
 			var rej *model.Reject
 			code := ""
-			within(t, 20*time.Second, func() {
+			testbooks.Within(t, 20*time.Second, func() {
 				b, err := Open(data, DefaultLimits)
 				if err == nil {
 					err = b.Normalize()
@@ -159,7 +160,7 @@ func TestHostilePackages(t *testing.T) {
 					out, err = b.Package(PackageOptions{BookID: "x", KEPUB: true})
 				}
 				if err == nil {
-					for _, f := range Lint(out) {
+					for _, f := range Lint(out, b.Pkg.Path) {
 						t.Errorf("the finished book: %s %s", f.Code, f.Message)
 					}
 				}

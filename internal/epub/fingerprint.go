@@ -7,9 +7,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"hash/fnv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -114,7 +114,7 @@ func Fingerprint(spine []SpineText) TextFingerprint {
 	fp.Fingerprint.Algorithm = model.FingerprintAlgorithm
 	overall := sha256.New()
 	first := true
-	var all strings.Builder
+	mh := newMinHasher()
 	for _, st := range spine {
 		h := sha256.New()
 		pb := ParagraphBlob{}
@@ -132,9 +132,8 @@ func Fingerprint(spine []SpineText) TextFingerprint {
 			first = false
 			overall.Write([]byte(p))
 			pb.Hashes = append(pb.Hashes, ParagraphHash(p))
-			chars += len([]rune(p))
-			all.WriteString(p)
-			all.WriteByte('\n')
+			chars += utf8.RuneCountInString(p)
+			mh.add(p)
 		}
 		blob := pb.Encode()
 		bs := sha256.Sum256(blob)
@@ -150,67 +149,82 @@ func Fingerprint(spine []SpineText) TextFingerprint {
 		})
 	}
 	fp.Fingerprint.OverallSHA256 = hex.EncodeToString(overall.Sum(nil))
-	fp.MinHash = MinHash(all.String())
+	fp.MinHash = mh.signature()
 	return fp
 }
 
-// tokens splits text for MinHash: lower-cased words of letters and digits;
-// each ideographic/kana/hangul/thai character is its own token.
-func tokens(s string) []string {
-	var out []string
-	var cur strings.Builder
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-		}
-	}
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai):
-			flush()
-			out = append(out, string(r))
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			cur.WriteRune(r)
-		default:
-			flush()
-		}
-	}
-	flush()
-	return out
+// shingle is how many words in a row MinHash looks at together.
+const shingle = 5
+
+// minHasher computes a MinHash signature over every five words in a row. A
+// word is made of letters and digits, in lower case; each ideographic, kana,
+// hangul or Thai character is a word of its own. It reads the text piece by
+// piece: a long book has millions of words.
+type minHasher struct {
+	sig  [MinHashSize]uint64
+	last [shingle][]byte // the latest words, in turn
+	n    int             // words so far
+	word []byte          // the word being read
 }
 
-// MinHash computes a MinHash signature over 5-token shingles.
-func MinHash(text string) []uint64 {
-	toks := tokens(text)
-	sig := make([]uint64, MinHashSize)
-	for i := range sig {
-		sig[i] = ^uint64(0)
+func newMinHasher() *minHasher {
+	m := &minHasher{}
+	for i := range m.sig {
+		m.sig[i] = ^uint64(0)
 	}
-	if len(toks) == 0 {
-		return sig
-	}
-	const k = 5
-	n := len(toks) - k + 1
-	if n < 1 {
-		n = 1
-	}
-	for i := 0; i < n; i++ {
-		end := min(i+k, len(toks))
-		h := fnv.New64a()
-		for j := i; j < end; j++ {
-			h.Write([]byte(toks[j]))
-			h.Write([]byte{0})
-		}
-		x := h.Sum64()
-		for p := range sig {
-			v := splitmix(x ^ seeds[p])
-			if v < sig[p] {
-				sig[p] = v
-			}
+	return m
+}
+
+// add reads the next piece of text. A word ends where the piece ends.
+func (m *minHasher) add(text string) {
+	for _, r := range text {
+		r = unicode.ToLower(r)
+		// Thai, at U+0E01, is the first of the scripts without spaces.
+		if r > 0x0E00 && unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai) {
+			m.endWord()
+			m.word = utf8.AppendRune(m.word, r)
+			m.endWord()
+		} else if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			m.word = utf8.AppendRune(m.word, r)
+		} else {
+			m.endWord()
 		}
 	}
-	return sig
+	m.endWord()
+}
+
+func (m *minHasher) endWord() {
+	if len(m.word) == 0 {
+		return
+	}
+	m.last[m.n%shingle] = append(m.last[m.n%shingle][:0], m.word...)
+	m.word = m.word[:0]
+	if m.n++; m.n >= shingle {
+		m.hash(shingle)
+	}
+}
+
+// hash adds the latest n words to the signature.
+func (m *minHasher) hash(n int) {
+	h := uint64(14695981039346656037) // 64-bit FNV-1a
+	for i := m.n - n; i < m.n; i++ {
+		for _, c := range m.last[i%shingle] {
+			h = (h ^ uint64(c)) * 1099511628211
+		}
+		h *= 1099511628211 // a zero byte after each word
+	}
+	for i := range m.sig {
+		m.sig[i] = min(m.sig[i], splitmix(h^seeds[i]))
+	}
+}
+
+// signature returns the result. A text of fewer than five words counts as one
+// group.
+func (m *minHasher) signature() []uint64 {
+	if m.n > 0 && m.n < shingle {
+		m.hash(m.n)
+	}
+	return m.sig[:]
 }
 
 var seeds = func() [MinHashSize]uint64 {

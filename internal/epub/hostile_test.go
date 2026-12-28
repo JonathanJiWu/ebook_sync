@@ -8,22 +8,8 @@ import (
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
-
-// within runs f and fails the test if it does not finish in the given time.
-func within(t *testing.T, limit time.Duration, f func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		f()
-	}()
-	select {
-	case <-done:
-	case <-time.After(limit):
-		t.Fatalf("still working after %v", limit)
-	}
-}
 
 // chapterOf fills a chapter up to the size limit with s.
 func chapterOf(s string) string {
@@ -61,7 +47,7 @@ func TestHostileChapters(t *testing.T) {
 		{"a long attribute checked again and again", `<math><annotation-xml encoding="` + strings.Repeat("a", 4_000_000) + `">` + strings.Repeat("<mi/>", 200_000), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			within(t, 20*time.Second, func() {
+			testbooks.Within(t, 20*time.Second, func() {
 				start := time.Now()
 				_, _, err := SanitizeDoc("ch1.xhtml", []byte(c.chapter), nil)
 				t.Logf("%.1f MB in %v: %v", float64(len(c.chapter))/(1<<20), time.Since(start).Round(time.Millisecond), err)

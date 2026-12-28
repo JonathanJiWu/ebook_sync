@@ -33,7 +33,7 @@ func finish(t *testing.T, data []byte, kepub bool) (*Book, *Package) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range Lint(out) {
+	for _, f := range Lint(out, b.Pkg.Path) {
 		t.Errorf("the finished book: %s %s", f.Code, f.Message)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(out), int64(len(out)))

@@ -322,30 +322,27 @@ func (r *Result) build(bookID string, preferEPUB bool) (*Artifact, error) {
 		return nil, model.Rejectf("PKG-001", model.RejectTooLarge, "The converted book is larger than 200 MB.")
 	}
 	_ = st.run("lint", func() (string, error) {
-		lf := epub.Lint(data)
+		lf := epub.Lint(data, r.Book.Pkg.Path)
 		findings = append(findings, lf...)
 		if len(lf) > 0 {
 			return "failed", nil
 		}
 		return "", nil
 	})
+	for _, f := range findings {
+		if f.Severity == model.SevError {
+			return nil, model.Rejectf("PKG-002", model.RejectDamaged, "The converted book failed its final check, so it was not added. %s (%s)", f.Message, f.Code)
+		}
+	}
 	a.Data = data
 	all := append(append([]model.Finding{}, r.Findings...), findings...)
 	a.Validation = model.Validation{Status: "pass", Findings: capFindings(all), Measured: r.Book.Measured}
 	for _, f := range all {
-		switch f.Severity {
-		case model.SevError:
-			a.Validation.Status = "fail"
-		case model.SevWarn:
-			if a.Validation.Status == "pass" {
-				a.Validation.Status = "pass_with_warnings"
-			}
+		if f.Severity == model.SevWarn {
+			a.Validation.Status = "pass_with_warnings"
 		}
 	}
 	a.Steps = append(append([]model.Step{}, r.Steps...), st.steps...)
-	if a.Validation.Status == "fail" {
-		return a, errors.New("the converted book failed its final check")
-	}
 	return a, nil
 }
 

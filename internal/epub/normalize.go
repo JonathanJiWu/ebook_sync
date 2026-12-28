@@ -40,16 +40,11 @@ type Book struct {
 // Open applies the safety gate to an EPUB file, parses its package and checks
 // for DRM.
 func Open(data []byte, lim Limits) (*Book, error) {
-	files, findings, err := ReadZip(data, lim)
+	files, err := ReadZip(data, lim)
 	if err != nil {
 		return nil, err
 	}
-	b, err := OpenFiles(files)
-	if err != nil {
-		return nil, err
-	}
-	b.Findings = append(findings, b.Findings...)
-	return b, nil
+	return OpenFiles(files)
 }
 
 // OpenFiles is Open for an archive already in memory (used by the converters).
@@ -507,14 +502,19 @@ func (b *Book) processDocs() error {
 			listed[it.Path] = true
 		}
 	}
-	for _, name := range append([]string(nil), b.Files.Order...) {
+	var names []string
+	total := 0
+	for _, name := range b.Files.Order {
 		ext := strings.ToLower(path.Ext(name))
-		if !listed[name] && ext != ".xhtml" && ext != ".html" && ext != ".htm" {
-			continue
+		if (listed[name] || ext == ".xhtml" || ext == ".html" || ext == ".htm") && !strings.HasPrefix(name, "META-INF/") {
+			names = append(names, name)
+			total += len(b.Files.Get(name))
 		}
-		if strings.HasPrefix(name, "META-INF/") {
-			continue
-		}
+	}
+	if total > MaxChaptersBytes {
+		return model.Rejectf("EPUB-027", model.RejectTooLarge, "This book has %d MB of text in its chapters; the limit is %d MB.", total>>20, MaxChaptersBytes>>20)
+	}
+	for _, name := range names {
 		d, findings, err := SanitizeDoc(name, b.Files.Get(name), b.renames)
 		if err != nil {
 			return err

@@ -3,6 +3,7 @@ package epub
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"sort"
@@ -27,6 +28,15 @@ const SpanAlgo = "kepubify/4.0.4"
 // DefaultModified is written to dcterms:modified when an EPUB 3 book lacks it,
 // so that identical inputs always produce identical artifacts.
 const DefaultModified = "2000-01-01T00:00:00Z"
+
+// What a book may become as a KEPUB. kepubify wraps every sentence in a
+// <span class="koboSpan" id="kobo.1.1">, which makes a chapter of very short
+// sentences twenty times as large and takes even more memory.
+const (
+	spanBytes     = 50
+	maxSpans      = DOMRejectNodes // in one chapter
+	maxKEPUBBytes = 192 << 20      // all chapters together
+)
 
 // PackageOptions controls the final artifact.
 type PackageOptions struct {
@@ -62,20 +72,24 @@ func (b *Book) Package(o PackageOptions) ([]byte, error) {
 		// the cover, which findCover has done, and drops Calibre's notes; it
 		// panics if the ID of the cover has a quote or bracket in it.
 		p.dropCalibreNotes()
-		c := kepub.NewConverter()
+		var chapters []string
+		size := 0
 		for _, it := range p.Items() {
-			if !isContentType(it) {
-				continue
+			if src, ok := out[it.Path]; ok && isContentType(it) {
+				n := sentences(src)
+				if size += len(src) + n*spanBytes; n > maxSpans || size > maxKEPUBBytes {
+					return nil, errors.New("it has too many sentences")
+				}
+				chapters = append(chapters, it.Path)
 			}
-			src, ok := out[it.Path]
-			if !ok {
-				continue
-			}
+		}
+		c := kepub.NewConverter()
+		for _, name := range chapters {
 			var w bytes.Buffer
-			if err := c.TransformContent(&w, bytes.NewReader(src)); err != nil {
-				return nil, fmt.Errorf("kepubify: %s: %w", it.Path, err)
+			if err := c.TransformContent(&w, bytes.NewReader(out[name])); err != nil {
+				return nil, fmt.Errorf("kepubify: %s: %w", name, err)
 			}
-			out[it.Path] = w.Bytes()
+			out[name] = w.Bytes()
 		}
 	}
 	out[p.Path] = p.Doc.Bytes()
@@ -96,6 +110,38 @@ func (b *Book) Package(o PackageOptions) ([]byte, error) {
 	return data, nil
 }
 
+// sentences returns how many spans kepubify puts into a chapter, roughly: one
+// for every piece of text between two tags, and one more after each ".", "!"
+// or "?" that a space follows.
+func sentences(chapter []byte) int {
+	n := 0
+	tag, text, stop := false, false, false
+	for _, c := range chapter {
+		switch {
+		case c == '<':
+			tag, text, stop = true, false, false
+		case c == '>':
+			tag = false
+		case tag:
+		case c == ' ' || c == '\n' || c == '\t' || c == '\r':
+			if stop {
+				text, stop = false, false
+			}
+		default:
+			if !text {
+				n++
+				text = true
+			}
+			if c == '.' || c == '!' || c == '?' {
+				stop = true
+			} else if c != '"' && c != '\'' && c < 0x80 {
+				stop = false
+			}
+		}
+	}
+	return n
+}
+
 // dosEpoch is 1980-01-01 00:00 in MS-DOS date format.
 const dosEpoch = (0 << 9) | (1 << 5) | 1
 
@@ -104,6 +150,11 @@ const dosEpoch = (0 << 9) | (1 << 5) | 1
 // byte order with a fixed timestamp.
 func WriteZip(files map[string][]byte) ([]byte, error) {
 	var buf bytes.Buffer
+	size := 0
+	for name, content := range files {
+		size += len(content) + 2*len(name) + 200
+	}
+	buf.Grow(size) // pictures hardly pack; growing step by step takes twice the memory
 	zw := zip.NewWriter(&buf)
 	mt := []byte("application/epub+zip")
 	hdr := &zip.FileHeader{
@@ -144,7 +195,8 @@ func WriteZip(files map[string][]byte) ([]byte, error) {
 }
 
 // Lint re-opens a finished artifact and checks it the way a reader would.
-func Lint(data []byte) []model.Finding {
+// opf is the path of its package document.
+func Lint(data []byte, opf string) []model.Finding {
 	var out []model.Finding
 	fail := func(code, format string, args ...any) {
 		out = append(out, model.NewFinding(code, model.SevError, "", format, args...))
@@ -157,7 +209,7 @@ func Lint(data []byte) []model.Finding {
 	if len(zr.File) == 0 || zr.File[0].Name != "mimetype" || zr.File[0].Method != zip.Store || len(zr.File[0].Extra) != 0 {
 		fail("LINT-002", "The finished book does not start with an uncompressed mimetype entry.")
 	}
-	files, _, err := ReadZip(data, DefaultLimits)
+	files, err := readZip(data, DefaultLimits, func(name string) bool { return name == opf || name == "META-INF/container.xml" })
 	if err != nil {
 		fail("LINT-003", "The finished book fails the safety gate (%v).", err)
 		return out

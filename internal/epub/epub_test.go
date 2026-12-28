@@ -26,7 +26,7 @@ func build(t *testing.T, data []byte, kepubOut bool) (*Book, []byte) {
 	if err != nil {
 		t.Fatalf("package: %v", err)
 	}
-	if f := Lint(out); len(f) > 0 {
+	if f := Lint(out, b.Pkg.Path); len(f) > 0 {
 		t.Fatalf("lint: %+v", f)
 	}
 	return b, out

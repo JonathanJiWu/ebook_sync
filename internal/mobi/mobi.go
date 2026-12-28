@@ -673,6 +673,5 @@ func convertKF8(data []byte, mobitool string) (*epub.Files, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := epub.ReadZip(out, epub.DefaultLimits)
-	return files, err
+	return epub.ReadZip(out, epub.DefaultLimits)
 }

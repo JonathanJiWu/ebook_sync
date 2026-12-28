@@ -23,6 +23,7 @@ const (
 	XHTMLWarnBytes   = 512 << 10
 	XHTMLLargeBytes  = 2 << 20
 	XHTMLRejectBytes = 8 << 20
+	MaxChaptersBytes = 128 << 20 // all chapters together
 	DOMWarnNodes     = 50000
 	DOMRejectNodes   = 250000
 	DOMMaxDepth      = 256

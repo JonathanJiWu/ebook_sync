@@ -17,8 +17,10 @@ import (
 type Limits struct {
 	MaxEntries           int
 	MaxTotalUncompressed int64
-	MaxRatio             float64
+	MaxRatio             float64 // of one file of at least RatioMinSize
 	RatioMinSize         int64
+	MaxTotalRatio        float64 // of the whole archive, if it expands to TotalRatioMinSize
+	TotalRatioMinSize    int64
 	MaxNameBytes         int
 }
 
@@ -28,6 +30,8 @@ var DefaultLimits = Limits{
 	MaxTotalUncompressed: 1 << 30,
 	MaxRatio:             100,
 	RatioMinSize:         1 << 20,
+	MaxTotalRatio:        20,
+	TotalRatioMinSize:    64 << 20,
 	MaxNameBytes:         255,
 }
 
@@ -103,15 +107,20 @@ func (f *Files) TotalSize() int64 {
 // ReadZip applies the safety gate to a ZIP archive and reads every entry into
 // memory. Declared sizes are checked before decompression; archive/zip enforces
 // that entries do not inflate beyond their declared size.
-func ReadZip(data []byte, lim Limits) (*Files, []model.Finding, error) {
+func ReadZip(data []byte, lim Limits) (*Files, error) {
+	return readZip(data, lim, func(string) bool { return true })
+}
+
+// readZip is ReadZip, but it only keeps the content of the files that want
+// asks for. The others are read as well, to see that they are whole.
+func readZip(data []byte, lim Limits, want func(name string) bool) (*Files, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, nil, model.Rejectf("ZIP-001", model.RejectDamaged, "This file is damaged: it is not a readable ZIP/EPUB archive (%v).", err)
+		return nil, model.Rejectf("ZIP-001", model.RejectDamaged, "This file is damaged: it is not a readable ZIP/EPUB archive (%v).", err)
 	}
 	if len(zr.File) > lim.MaxEntries {
-		return nil, nil, model.Rejectf("ZIP-002", model.RejectUnsafe, "This book has %d files inside; the limit is %d.", len(zr.File), lim.MaxEntries)
+		return nil, model.Rejectf("ZIP-002", model.RejectUnsafe, "This book has %d files inside; the limit is %d.", len(zr.File), lim.MaxEntries)
 	}
-	var findings []model.Finding
 	var total uint64
 	seen := map[string]string{}
 	for _, f := range zr.File {
@@ -120,25 +129,25 @@ func ReadZip(data []byte, lim Limits) (*Files, []model.Finding, error) {
 			continue
 		}
 		if err := checkName(name, lim); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		lower := strings.ToLower(name)
 		if prev, ok := seen[lower]; ok {
-			return nil, nil, model.Rejectf("ZIP-004", model.RejectUnsafe, "This book contains two files whose names differ only by letter case (%q and %q).", prev, name)
+			return nil, model.Rejectf("ZIP-004", model.RejectUnsafe, "This book contains two files whose names differ only by letter case (%q and %q).", prev, name)
 		}
 		seen[lower] = name
 		if f.Flags&0x1 != 0 {
-			return nil, nil, model.Rejectf("ZIP-005", model.RejectUnsafe, "This book contains an encrypted ZIP entry (%s).", name)
+			return nil, model.Rejectf("ZIP-005", model.RejectUnsafe, "This book contains an encrypted ZIP entry (%s).", name)
 		}
 		if f.Mode()&0o170000 == 0o120000 { // symlink
-			return nil, nil, model.Rejectf("ZIP-006", model.RejectUnsafe, "This book contains a symbolic link (%s).", name)
+			return nil, model.Rejectf("ZIP-006", model.RejectUnsafe, "This book contains a symbolic link (%s).", name)
 		}
 		if f.Method != zip.Store && f.Method != zip.Deflate {
-			return nil, nil, model.Rejectf("ZIP-007", model.RejectDamaged, "This book uses an unsupported ZIP compression method for %s.", name)
+			return nil, model.Rejectf("ZIP-007", model.RejectDamaged, "This book uses an unsupported ZIP compression method for %s.", name)
 		}
 		total += f.UncompressedSize64
 		if total > uint64(lim.MaxTotalUncompressed) {
-			return nil, nil, model.Rejectf("ZIP-003", model.RejectUnsafe, "This book expands to more than %d MB; the limit protects your laptop and Kobo.", lim.MaxTotalUncompressed>>20)
+			return nil, model.Rejectf("ZIP-003", model.RejectUnsafe, "This book expands to more than %d MB; the limit protects your laptop and Kobo.", lim.MaxTotalUncompressed>>20)
 		}
 		if int64(f.UncompressedSize64) > lim.RatioMinSize {
 			comp := f.CompressedSize64
@@ -146,9 +155,12 @@ func ReadZip(data []byte, lim Limits) (*Files, []model.Finding, error) {
 				comp = 1
 			}
 			if float64(f.UncompressedSize64)/float64(comp) > lim.MaxRatio {
-				return nil, nil, model.Rejectf("ZIP-008", model.RejectUnsafe, "This file looks like a zip bomb (%s compresses more than %.0f:1).", name, lim.MaxRatio)
+				return nil, model.Rejectf("ZIP-008", model.RejectUnsafe, "This file looks like a zip bomb (%s compresses more than %.0f:1).", name, lim.MaxRatio)
 			}
 		}
+	}
+	if total > uint64(lim.TotalRatioMinSize) && float64(total) > lim.MaxTotalRatio*float64(len(data)) {
+		return nil, model.Rejectf("ZIP-008", model.RejectUnsafe, "This file looks like a zip bomb (it expands to more than %.0f times its size).", lim.MaxTotalRatio)
 	}
 	files := &Files{Data: map[string][]byte{}}
 	for _, f := range zr.File {
@@ -157,21 +169,24 @@ func ReadZip(data []byte, lim Limits) (*Files, []model.Finding, error) {
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, nil, model.Rejectf("ZIP-009", model.RejectDamaged, "This book is damaged: %s cannot be read (%v).", f.Name, err)
+			return nil, model.Rejectf("ZIP-009", model.RejectDamaged, "This book is damaged: %s cannot be read (%v).", f.Name, err)
 		}
-		buf := make([]byte, 0, int(min(f.UncompressedSize64, 64<<20)))
-		b := bytes.NewBuffer(buf)
-		_, err = io.Copy(b, io.LimitReader(rc, int64(f.UncompressedSize64)+1))
+		var content []byte
+		if want(f.Name) {
+			content = make([]byte, f.UncompressedSize64)
+			_, err = io.ReadFull(rc, content)
+		}
+		if err == nil {
+			// The checksum and the size are checked at the end of a file.
+			_, err = io.Copy(io.Discard, rc)
+		}
 		rc.Close()
 		if err != nil {
-			return nil, nil, model.Rejectf("ZIP-009", model.RejectDamaged, "This book is damaged: %s cannot be read (%v).", f.Name, err)
+			return nil, model.Rejectf("ZIP-009", model.RejectDamaged, "This book is damaged: %s cannot be read (%v).", f.Name, err)
 		}
-		if uint64(b.Len()) != f.UncompressedSize64 {
-			return nil, nil, model.Rejectf("ZIP-009", model.RejectDamaged, "This book is damaged: %s is not the size its archive says.", f.Name)
-		}
-		files.Put(f.Name, b.Bytes())
+		files.Put(f.Name, content)
 	}
-	return files, findings, nil
+	return files, nil
 }
 
 func checkName(name string, lim Limits) error {
