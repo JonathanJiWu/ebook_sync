@@ -14,6 +14,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **Damaged pictures and fonts stay behind.** Of a damaged picture, the part that is left is shown. A book that begins with a picture instead of a page is no longer taken for a protected one.
 - **A long table of contents no longer strains the Kobo.** One with more than 2,000 entries is shortened evenly: a Kobo Libra 2 has restarted over a book with more than 5,000.
 - **Chapters arrive whole.** EPUB files may write an empty element in a short form, which ebook_sync misread: in some books, the rest of the chapter was missing. Labels in drawings are shown again. Old Kindle books got two line breaks for each one, so poems were stretched.
+- **Old Kindle books (MOBI) keep the names of their chapters.** Before, the Kobo listed them as "Section 1", "Section 2" and so on. A file that is made of several pages is no longer cut off after the first one.
 - **Convert again.** Books already in your library keep the files they have. To give one the better conversion, click it, then *Convert again*: your Kobo gets it as an update.
 - **What you corrected stays corrected.** The title, author, series and cover that you set are kept when you add a new version of the book.
 

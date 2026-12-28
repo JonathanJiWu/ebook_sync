@@ -62,7 +62,9 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
   hard-wrapped lines, verse, English and Chinese chapter headings) and Kindle books are converted
   to KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
   Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
-  holds both, the KF8 half is used. KFX, Topaz and PalmDOC files are named and refused.
+  holds both, the KF8 half is used. Their own list of contents is used; one that is missing or
+  damaged is made of the headings. KFX, Topaz, PalmDOC and Print Replica files (a PDF inside)
+  are named and refused.
 - **Safety.** DRM-protected files are rejected with a message (Adobe, encrypted content, DRM
   MOBI and KFX); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
   traversal), XML parsing without external entities, and a sanitizer that removes scripts, event
@@ -402,7 +404,7 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | AT-03 First EPUB | `gateway.TestFirstSync`, `pipeline.TestEPUBPipeline` | Simulated; timings and the kepub renderer need hardware |
 | AT-04 TXT in Windows-1252 | `txt.TestWesternBook`, `pipeline.TestTXT` | Covered, except on a Kobo |
 | AT-05 TXT in GB18030 | `txt.TestChineseBook` | Covered, except on a Kobo |
-| AT-06 MOBI | `pipeline.TestMOBI`, `pipeline.TestKF8`, `mobi.TestHybrid`, `mobi.TestLinks`, `mobi.TestKF8Links` | Covered, except on a Kobo. Ten KF8 books from Project Gutenberg, compared by hand with their EPUB editions, have the same text, contents and links |
+| AT-06 MOBI | `pipeline.TestMOBI`, `pipeline.TestKF8`, `mobi.TestHybrid`, `mobi.TestLinks`, `mobi.TestContents`, `mobi.TestKF8Links` | Covered, except on a Kobo. Ten KF8 books from Project Gutenberg, compared by hand with their EPUB editions, have the same text, contents and links |
 | AT-07 DRM | `epub.TestRejections`, `pipeline.TestMOBI` | Synthetic DRM files; no real protected files |
 | AT-08 Batch | `gateway.TestNewBookCap` | Simulated |
 | AT-09 Update unopened (U2) | `gateway.TestUpdateUnopenedBook` | Simulated |

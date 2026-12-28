@@ -271,7 +271,7 @@ func TestKF8(t *testing.T) {
 			Fragments: []string{`<div aid="1"><img alt="Cover" src="` + testbooks.KindleFlow(2, "image/svg+xml") + `"/></div>`}}}}
 	for i := 1; i <= chapters; i++ {
 		first := 2*i - 1 // the number of the chapter's first fragment
-		spec.TOC = append(spec.TOC, testbooks.KF8Entry{Label: fmt.Sprintf("Chapter %d", i), Fragment: first})
+		spec.TOC = append(spec.TOC, testbooks.KindleEntry{Label: fmt.Sprintf("Chapter %d", i), Fragment: first})
 		next := `<p aid="N">The end.</p>`
 		if i < chapters {
 			next = `<p aid="N"><a href="` + testbooks.KindlePos(first+2, 0) + `">Go on</a></p>`

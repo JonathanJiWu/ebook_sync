@@ -20,7 +20,7 @@ func put16(b []byte, off, v int)        { binary.BigEndian.PutUint16(b[off:], ui
 func put32(b []byte, off int, v uint32) { binary.BigEndian.PutUint32(b[off:], v) }
 
 // header returns the first record of a MOBI 6 file: UTF-8, no compression, no
-// title and no pictures. change sets what a test is about.
+// title, no list of contents and no pictures. change sets what a test is about.
 func header(textRecs int, change func(h []byte)) []byte {
 	h := make([]byte, 16+0xE8)
 	put16(h, 0, 1)
@@ -32,6 +32,7 @@ func header(textRecs int, change func(h []byte)) []byte {
 	put32(h, 28, 65001)
 	put32(h, 36, 6)
 	put32(h, 108, 0xFFFFFFFF)
+	put32(h, 244, 0xFFFFFFFF)
 	if change != nil {
 		change(h)
 	}
@@ -202,6 +203,23 @@ func TestHostileFiles(t *testing.T) {
 		{"half a million headings that never end", func() []byte {
 			return textFile(strings.Repeat("<h1>a", 500000), nil)
 		}, ""},
+		{"half a million heads that never end", func() []byte {
+			return textFile(strings.Repeat("<head><html>a", 500000), nil)
+		}, ""},
+		{"half a million bodies that never end", func() []byte {
+			return textFile(strings.Repeat("a<body</body", 500000), nil)
+		}, ""},
+		{"a list of 100,000 contents, all at the end of a long page", func() []byte {
+			markup := "<p>" + strings.Repeat("long ", 1<<20) + "</p>" + strings.Repeat("<br/>", 100000)
+			toc := make([]testbooks.KindleEntry, 100000)
+			for i := range toc {
+				toc[i] = testbooks.KindleEntry{Label: "x", Offset: len(markup) - 5*(len(toc)-i), Parent: min(i, 1)}
+			}
+			return testbooks.MOBI(testbooks.MOBISpec{HTML: markup, TOC: toc})
+		}, ""},
+		{"a book made of pictures of pages", func() []byte {
+			return textFile("%MOP\x00\x00\x00\x02%PDF-1.4", func(h []byte) { put32(h, 4, 1<<30) })
+		}, "MOBI-013"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			data := c.data()
@@ -236,7 +254,8 @@ func TestHostileFiles(t *testing.T) {
 // on 32-bit computers either, where a large number turns negative.
 func TestWrongNumbers(t *testing.T) {
 	img := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
-	good := testbooks.MOBI(testbooks.MOBISpec{Title: "Title", Author: "Ada", HTML: `<html><body><p>One <img recindex="1"/> <a filepos=0000000012>two</a></p></body></html>`, Images: [][]byte{img}, CoverIdx: 1})
+	good := testbooks.MOBI(testbooks.MOBISpec{Title: "Title", Author: "Ada", HTML: `<html><body><p>One <img recindex="1"/> <a filepos=0000000012>two</a></p></body></html>`, Images: [][]byte{img}, CoverIdx: 1,
+		TOC: []testbooks.KindleEntry{{Label: "One", Offset: 15}, {Label: "Two", Offset: 40, Parent: 1}}})
 	huff := huffFile("\xff\xfe", huffTable(), phrases("=<p>one ", "=two</p>"))
 	for name, data := range map[string][]byte{"PalmDOC": good, "HUFF": huff} {
 		if _, _, _, err := Convert(data); err != nil {
@@ -338,6 +357,155 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+var navLink = regexp.MustCompile(`<a href="text/([^"#]*)#?([^"]*)">([^<]*)</a>`)
+
+// contents shows the list of contents of a book. Each entry is in parentheses,
+// with those below it: its label, its page, and the first word at its place.
+func contents(t *testing.T, files *epub.Files) string {
+	t.Helper()
+	nav := string(files.Get("OEBPS/nav.xhtml"))
+	nav = nav[strings.Index(nav, "<ol>"):strings.LastIndex(nav, "</nav>")]
+	nav = navLink.ReplaceAllStringFunc(nav, func(link string) string {
+		m := navLink.FindStringSubmatch(link)
+		page := body(t, files, "OEBPS/text/"+m[1])
+		if m[2] != "" {
+			_, rest, found := strings.Cut(page, `id="`+m[2]+`"`)
+			if !found {
+				t.Errorf("%s leads nowhere in %s", link, page)
+			}
+			_, page, _ = strings.Cut(rest, ">")
+		}
+		word, _, _ := strings.Cut(strings.TrimSpace(tagRE.ReplaceAllString(page, " "))+" ", " ")
+		return m[3] + "=" + strings.TrimSuffix(m[1], ".xhtml") + ":" + word
+	})
+	return strings.NewReplacer("\n", "", "<li>", "(", "</li>", ")", "<ol>", "", "</ol>", "").Replace(nav)
+}
+
+// TestContents: beside the text, a MOBI 6 file has a list of contents. Often
+// its chapters have no headings that could tell their names.
+func TestContents(t *testing.T) {
+	const plain = `<html><head><title>Top</title><guide><reference type="toc" filepos=0000000012 /></guide></head><body><p><b>Preface</b></p><p>Café!</p>` +
+		`<mbp:pagebreak/><a></a><p align="center"><b>ONE</b></p><p>First.</p><p><b>Halfway</b></p><p>Second.</p><p>&nbsp;</p>` +
+		`<mbp:pagebreak/><p><b>TWO</b></p><p>Third.</p></body></html>`
+	const headed = `<html><head></head><body><h1>Un</h1><p>First.</p><mbp:pagebreak/><h2>Deux</h2><p>Second.</p></body></html>`
+	const bare = `<html><head></head><body><p>First.</p><mbp:pagebreak/><p>Second.</p></body></html>`
+	at := func(s string) int {
+		i := strings.Index(plain, s)
+		if i < 0 {
+			t.Fatalf("no %s", s)
+		}
+		return i
+	}
+	type entries = []testbooks.KindleEntry
+	for _, c := range []struct {
+		name   string
+		markup string
+		toc    entries
+		want   string
+	}{
+		{"names and levels", plain, entries{{Label: "Preface", Offset: at("<p><b>Pre")}, {Label: "Chapter 1", Offset: at("<a></a>")}, {Label: "Chapter 2", Offset: at("<p><b>TWO")}, {Label: "A break", Offset: at("<p><b>Half"), Parent: 2}},
+			"(Preface=ch001:Preface)(Chapter 1=ch002:ONE(A break=ch002:Halfway))(Chapter 2=ch003:TWO)"},
+		{"places before the page breaks", plain, entries{{Label: "1", Offset: at("<mbp:")}, {Label: "2", Offset: at("<p>&nbsp;")}, {Label: "2", Offset: at("&nbsp;</p><mbp:")}},
+			"(1=ch002:ONE)(2=ch003:TWO)(2=ch003:TWO)"},
+		{"the last word of a page, and of the book", plain, entries{{Label: "1", Offset: at("Second.")}, {Label: "2", Offset: at("Third.")}, {Label: "3", Offset: at("</html>")}},
+			"(1=ch002:Second.)(2=ch003:Third.)(3=ch003:)"},
+		{"places before the text", plain, entries{{Label: "1", Offset: 0}, {Label: "2", Offset: at("Top")}, {Label: "3", Offset: at("body>")}},
+			"(1=ch001:Preface)(2=ch001:Preface)(3=ch001:Preface)"},
+		{"places that are not there", plain, entries{{Label: "1", Offset: at("<p><b>TWO")}, {Label: "2", Offset: 1 << 20}, {Offset: at("<p><b>Half")}, {Label: " ", Offset: at("<p><b>Half")}, {Label: "5", Offset: at("<p><b>Half")}},
+			"(1=ch003:TWO)(5=ch002:Halfway)"},
+		{"marks in a name", plain, entries{{Label: "Q&amp;A <i>&#233;</i>", Offset: at("<p><b>TWO")}},
+			"(Q&amp;A &lt;i&gt;é&lt;/i&gt;=ch003:TWO)"},
+		{"no list, but headings", headed, nil, "(Un=ch001:Un)(Deux=ch002:Deux)"},
+		{"one name for all, but headings", headed, entries{{Label: "Start", Offset: strings.Index(headed, "<h1>")}}, "(Un=ch001:Un)(Deux=ch002:Deux)"},
+		{"neither a list nor headings", bare, nil, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
+	} {
+		files, _, findings, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "T", HTML: c.markup, TOC: c.toc}))
+		if err != nil || len(findings) > 0 {
+			t.Errorf("%s: %v, %v", c.name, err, findings)
+			continue
+		}
+		if got := contents(t, files); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+
+	// A place counts bytes, and a file can have other letters than UTF-8.
+	latin := func(s string) string { return strings.ReplaceAll(s, "é", "\xe9") }
+	spec := testbooks.MOBISpec{Title: "T", HTML: latin(plain), TOC: entries{{Label: latin("Préface"), Offset: at("<p><b>Pre")}, {Label: latin("Entrée"), Offset: at("<p><b>TWO") - 1}}}
+	data := testbooks.MOBI(spec)
+	first := int(binary.BigEndian.Uint32(data[78:]))
+	put32(data, first+28, 1252)
+	if files, _, _, err := Convert(data); err != nil {
+		t.Error(err)
+	} else if got, want := contents(t, files), "(Préface=ch001:Preface)(Entrée=ch003:TWO)"; got != want {
+		t.Errorf("windows-1252: %s, want %s", got, want)
+	}
+
+	// A damaged list is worth a word, but the book is there. Zero is no place
+	// for a list, but some programs may well write it.
+	spec = testbooks.MOBISpec{Title: "T", HTML: headed, TOC: entries{{Label: "A", Offset: strings.Index(headed, "<h1>")}, {Label: "B", Offset: strings.Index(headed, "<h2>")}}}
+	for name, c := range map[string]struct {
+		change func(data []byte)
+		want   string
+		code   string
+	}{
+		"an undamaged list": {func(data []byte) {}, "(A=ch001:Un)(B=ch002:Deux)", ""},
+		"a damaged list":    {func(data []byte) { copy(data[bytes.Index(data, []byte("TAGX")):], "XXXX") }, "(Un=ch001:Un)(Deux=ch002:Deux)", "MOBI-012"},
+		"no such record":    {func(data []byte) { put32(data, int(binary.BigEndian.Uint32(data[78:]))+244, 1<<20) }, "(Un=ch001:Un)(Deux=ch002:Deux)", "MOBI-012"},
+		"record 0":          {func(data []byte) { put32(data, int(binary.BigEndian.Uint32(data[78:]))+244, 0) }, "(Un=ch001:Un)(Deux=ch002:Deux)", ""},
+		"a header that is too short for it": {func(data []byte) { put32(data, int(binary.BigEndian.Uint32(data[78:]))+20, 0xE4) },
+			"(Un=ch001:Un)(Deux=ch002:Deux)", ""},
+	} {
+		data := testbooks.MOBI(spec)
+		c.change(data)
+		files, _, findings, err := Convert(data)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		code := ""
+		for _, f := range findings {
+			code += f.Code
+		}
+		if got := contents(t, files); got != c.want || code != c.code {
+			t.Errorf("%s: %s and %q, want %s and %q", name, got, code, c.want, c.code)
+		}
+	}
+}
+
+// TestSeveralPages: some files hold several pages one after the other, each
+// with a head and a body of its own.
+func TestSeveralPages(t *testing.T) {
+	const two = `<html><head><title>Hidden</title></head><body bgcolor="white"><h1>Two</h1><p>Second.</p></body></html>`
+	markup := func(place int) string {
+		return `<?xml version="1.0"?><!DOCTYPE html><html><head><title>Hidden</title></head><body><h1>One</h1><p><a filepos=` + fmt.Sprintf("%010d", place) + `>First.</a></p></body></html>` + two + `<p>After.</p>`
+	}
+	for name, place := range map[string]int{"the page": strings.Index(markup(0), two), "its head": strings.Index(markup(0), two) + 20, "its heading": strings.Index(markup(0), "<h1>Two")} {
+		files, _, _, err := Convert(textFile(markup(place), nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := body(t, files, "OEBPS/text/ch001.xhtml")
+		if got, want := strings.Join(strings.Fields(tagRE.ReplaceAllString(text, " ")), " "), "One First. Two Second. After."; got != want {
+			t.Errorf("a link to %s: the page says %q, want %q", name, got, want)
+		}
+		if mark := fmt.Sprintf(`<a id="filepos%d"></a>`, place); !strings.Contains(text, mark+"<h1>Two") {
+			t.Errorf("a link to %s: no %s before the heading in %s", name, mark, text)
+		}
+		if regexp.MustCompile(`(?i)<(/?(html|body|head)\b|[?!])`).MatchString(text) {
+			t.Errorf("a page in a page: %s", text)
+		}
+	}
+	// A head that has no end ends where the body begins.
+	files, _, _, err := Convert(textFile(`<html><head><title>Hidden</title><body><p>One.</p></body></html>`+two, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := body(t, files, "OEBPS/text/ch001.xhtml"); strings.Contains(text, "Hidden") || !strings.Contains(text, "One.") || !strings.Contains(text, "Second.") {
+		t.Errorf("a head without an end: %s", text)
+	}
+}
+
 // A chapter's title is plain text in the list of contents.
 func TestChapterTitles(t *testing.T) {
 	files, _, _, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "Small &amp; Large", Author: "Mara &amp; Tom",
@@ -359,12 +527,13 @@ func TestChapterTitles(t *testing.T) {
 func FuzzConvert(f *testing.F) {
 	img := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
 	f.Add(testbooks.MOBI(testbooks.MOBISpec{Title: "Title", Author: "Ada", ASIN: "B000000001", CoverIdx: 1, Images: [][]byte{img},
-		HTML: `<html><head><guide><reference type="toc" filepos=0000000100 /></guide></head><body><h1>One</h1><p>Text <img recindex="1"/></p><mbp:pagebreak/><p><a filepos=0000000012>two</a></p></body></html>`}))
+		HTML: `<html><head><guide><reference type="toc" filepos=0000000100 /></guide></head><body><h1>One</h1><p>Text <img recindex="1"/></p><mbp:pagebreak/><p><a filepos=0000000012>two</a></p></body></html>`,
+		TOC:  []testbooks.KindleEntry{{Label: "One", Offset: 80}, {Label: "Two", Offset: 150, Parent: 1}}}))
 	f.Add(huffFile("\xfe\xff\xfd", huffTable(), phrases("=ab", "\xff\xff", "=<p>c</p>")))
 	f.Add(textFile("<p>x</p><mbp:pagebreak/><p filepos=1>y</p>", nil))
 	f.Add(testbooks.KF8(testbooks.KF8Spec{Title: "Title", Author: "Ada", CoverIdx: 1, Resources: [][]byte{img, testbooks.KindleFont([]byte("OTTO font"))},
 		Flows: []string{"p { src: url(" + testbooks.KindleEmbed(2) + ") }", `<svg><image href="` + testbooks.KindleEmbed(1) + `"/></svg>`},
-		TOC:   []testbooks.KF8Entry{{Label: "One"}, {Label: "Two", Fragment: 1, Offset: 3, Parent: 1}},
+		TOC:   []testbooks.KindleEntry{{Label: "One"}, {Label: "Two", Fragment: 1, Offset: 3, Parent: 1}},
 		Pages: []testbooks.KF8Page{page8(`<h1 aid="1">One</h1><a href="` + testbooks.KindlePos(1, 4) + `">two</a>`), page8("<p>Two</p>", `<img src="`+testbooks.KindleFlow(2, "image/svg+xml")+`"/>`)}}))
 	f.Add(testbooks.Hybrid(testbooks.MOBISpec{Title: "Title", HTML: "<p>Older</p>"}, testbooks.KF8Spec{Title: "Title", Resources: [][]byte{img}, Pages: []testbooks.KF8Page{page8(`<p>Newer</p><img src="` + testbooks.KindleEmbed(1) + `"/>`)}}))
 	f.Fuzz(func(t *testing.T, data []byte) {

@@ -18,7 +18,7 @@ type KF8Spec struct {
 	Flows       []string // stylesheets and drawings; kindle:flow:0001 is the first
 	Resources   [][]byte // pictures and fonts; kindle:embed:0001 is the first
 	CoverIdx    int      // 1-based number of the cover in Resources, 0 for none
-	TOC         []KF8Entry
+	TOC         []KindleEntry
 	ASIN        string
 	RightToLeft bool
 	FixedLayout bool
@@ -33,9 +33,10 @@ type KF8Page struct {
 	Fragments []string
 }
 
-// KF8Entry is an entry of the list of contents. It points to a place in one
-// of the fragments, which are counted through the whole book.
-type KF8Entry struct {
+// KindleEntry is an entry of the list of contents. It points to a place in one
+// of the fragments, which are counted through the whole book. A MOBI 6 file has
+// no fragments: there it points to a place in the markup.
+type KindleEntry struct {
 	Label            string
 	Fragment, Offset int
 	Parent           int // 1-based number of the entry it belongs to, 0 for none
@@ -153,6 +154,35 @@ func index(tags []indexTag, entries []indexEntry, texts []byte) [][]byte {
 	return out
 }
 
+// contentsIndex builds the index that is the list of contents.
+func contentsIndex(list []KindleEntry, fragments bool) [][]byte {
+	tags := []indexTag{{1, 1, 1}, {2, 1, 2}, {3, 1, 4}, {4, 1, 8}, {21, 1, 16}, {22, 1, 32}, {23, 1, 64}}
+	if fragments {
+		tags = append(tags, indexTag{6, 2, 128})
+	}
+	var entries []indexEntry
+	var labels []byte
+	for i, e := range list {
+		control, depth := byte(1|2|4|8), 0
+		for p := e.Parent; p > 0; p = list[p-1].Parent {
+			depth++
+		}
+		numbers := []int{e.Offset, 0, len(labels), depth}
+		if e.Parent > 0 {
+			control |= 16
+			numbers = append(numbers, e.Parent-1)
+		}
+		if fragments {
+			control |= 128
+			numbers[0] = 0
+			numbers = append(numbers, e.Fragment, e.Offset)
+		}
+		labels = append(varint(labels, len(e.Label)), e.Label...)
+		entries = append(entries, indexEntry{fmt.Sprintf("%03X", i), control, numbers})
+	}
+	return index(tags, entries, labels)
+}
+
 // KF8 builds a KF8 file with PalmDOC compression.
 func KF8(s KF8Spec) []byte { return palmDatabase(s.Title, kf8Records(s)) }
 
@@ -180,23 +210,6 @@ func kf8Records(s KF8Spec) [][]byte {
 		flows = append(flows, [2]int{len(text), len(text) + len(f)})
 		text = append(text, f...)
 	}
-	var toc []indexEntry
-	var labels []byte
-	for i, e := range s.TOC {
-		control, depth := byte(1|2|4|8|128), 0
-		numbers := []int{0, 0, len(labels), 0}
-		for p := e.Parent; p > 0; p = s.TOC[p-1].Parent {
-			depth++
-		}
-		numbers[3] = depth
-		if e.Parent > 0 {
-			control |= 16
-			numbers = append(numbers, e.Parent-1)
-		}
-		numbers = append(numbers, e.Fragment, e.Offset)
-		labels = append(varint(labels, len(e.Label)), e.Label...)
-		toc = append(toc, indexEntry{fmt.Sprintf("%03X", i), control, numbers})
-	}
 
 	records := [][]byte{nil} // the header comes last
 	for off := 0; off < len(text); off += 4096 {
@@ -212,8 +225,8 @@ func kf8Records(s KF8Spec) [][]byte {
 	fragIndex := add(index([]indexTag{{2, 1, 1}, {3, 1, 2}, {4, 1, 4}, {6, 2, 8}}, fragments, places)...)
 	frameIndex := add(index([]indexTag{{1, 1, 3}, {6, 2, 12}}, frames, nil)...)
 	tocIndex := none
-	if len(toc) > 0 {
-		tocIndex = add(index([]indexTag{{1, 1, 1}, {2, 1, 2}, {3, 1, 4}, {4, 1, 8}, {21, 1, 16}, {22, 1, 32}, {23, 1, 64}, {6, 2, 128}}, toc, labels)...)
+	if len(s.TOC) > 0 {
+		tocIndex = add(contentsIndex(s.TOC, true)...)
 	}
 	firstResource := none
 	if len(s.Resources) > 0 {

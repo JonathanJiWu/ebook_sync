@@ -10,6 +10,7 @@ type MOBISpec struct {
 	Title    string
 	Author   string
 	HTML     string // book markup (use <mbp:pagebreak/> and filepos/recindex as needed)
+	TOC      []KindleEntry
 	Images   [][]byte
 	CoverIdx int // 1-based image index of the cover, 0 for none
 	Encrypt  bool
@@ -84,7 +85,12 @@ func mobiRecords(s MOBISpec, hybrid bool) [][]byte {
 		end := min(off+4096, len(text))
 		textRecs = append(textRecs, PalmDOCCompress(text[off:end]))
 	}
-	firstImage := 1 + len(textRecs)
+	var contents [][]byte
+	contentsAt := uint32(0xFFFFFFFF)
+	if len(s.TOC) > 0 {
+		contents, contentsAt = contentsIndex(s.TOC, false), uint32(1+len(textRecs))
+	}
+	firstImage := 1 + len(textRecs) + len(contents)
 	details := detailBlock(func(add func(number uint32, value []byte)) {
 		if s.Author != "" {
 			add(100, []byte(s.Author))
@@ -122,11 +128,13 @@ func mobiRecords(s MOBISpec, hybrid bool) [][]byte {
 	binary.BigEndian.PutUint32(rec0[108:], uint32(firstImage))
 	binary.BigEndian.PutUint32(rec0[128:], 0x40)
 	binary.BigEndian.PutUint16(rec0[242:], 0) // no trailing entries
+	binary.BigEndian.PutUint32(rec0[244:], contentsAt)
 	rec0 = append(rec0, details...)
 	rec0 = append(rec0, []byte(s.Title)...)
 	rec0 = append(rec0, 0, 0)
 	records := [][]byte{rec0}
 	records = append(records, textRecs...)
+	records = append(records, contents...)
 	records = append(records, s.Images...)
 	return append(records, []byte("FLIS\x00\x00\x00\x08"), []byte{0xE9, 0x8E, 0x0D, 0x0A})
 }

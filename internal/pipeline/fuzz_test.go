@@ -98,7 +98,7 @@ func FuzzAnalyze(f *testing.F) {
 	f.Add([]byte("caf\xe9 \x93quoted\x94 \x97 dash"), "cp1252.txt")
 	f.Add(testbooks.MOBI(testbooks.MOBISpec{Title: "Mobi Seed", Author: "Mo", HTML: "<p>Hello</p><mbp:pagebreak/><p>World</p>"}), "seed.mobi")
 	f.Add(testbooks.MOBI(testbooks.MOBISpec{Title: "Locked", HTML: "<p>x</p>", Encrypt: true}), "locked.azw")
-	f.Add(testbooks.KF8(testbooks.KF8Spec{Title: "Kindle Seed", Author: "Kay", TOC: []testbooks.KF8Entry{{Label: "One"}}, Flows: []string{"p { margin: 0 }"}, Pages: []testbooks.KF8Page{
+	f.Add(testbooks.KF8(testbooks.KF8Spec{Title: "Kindle Seed", Author: "Kay", TOC: []testbooks.KindleEntry{{Label: "One"}}, Flows: []string{"p { margin: 0 }"}, Pages: []testbooks.KF8Page{
 		{Frame: testbooks.KF8Frame("One", `<link rel="stylesheet" href="`+testbooks.KindleFlow(1, "text/css")+`"/>`), Fragments: []string{`<h1 aid="1">One</h1><p>Hello</p>`, `<p><a href="` + testbooks.KindlePos(0, 0) + `">up</a></p>`}}}}), "seed.azw3")
 	f.Add([]byte("PK\x03\x04garbage"), "broken.epub")
 	f.Add([]byte{}, "empty.txt")

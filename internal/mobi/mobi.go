@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,9 +55,11 @@ type Book struct {
 	RightToLeft bool // the pages are turned from left to right
 	FixedLayout bool // each page is laid out like a sheet of paper
 
-	head  []byte   // the record that tells where the parts of the book are
-	newer int      // the first record of the same book in KF8, or 0
-	kf8   *kf8Book // for a KF8 book
+	head  []byte     // the record that tells where the parts of the book are
+	newer int        // the first record of the same book in KF8, or 0
+	kf8   *kf8Book   // for a KF8 book
+	toc   []tocEntry // the list of contents
+	noTOC bool       // the file has a list of contents that cannot be read
 }
 
 type pdb struct {
@@ -266,9 +269,13 @@ func (p *pdb) header() (*Book, error) {
 	return b, nil
 }
 
-// readText unpacks the text of a book, and reads the tables of a KF8 book.
+// readText unpacks the text of a book, and reads its list of contents and the
+// tables of a KF8 book.
 func (p *pdb) readText(b *Book) error {
 	compression, textLen, textRecs := be16(b.head, 0), number(b.head, 4), be16(b.head, 8)
+	if bytes.HasPrefix(p.record(1), []byte("%MOP")) {
+		return model.Rejectf("MOBI-013", model.RejectUnsupported, "This Kindle book (Print Replica) is a PDF inside, which cannot be converted. Look for it as an EPUB or AZW3 file.")
+	}
 	version, extraFlags := be32(b.head, 36), 0
 	if number(b.head, 20) >= 0xE4 && version >= 5 && version != 0xFFFFFFFF {
 		extraFlags = be16(b.head, 242)
@@ -323,10 +330,18 @@ func (p *pdb) readText(b *Book) error {
 	if textLen > 0 && textLen < len(b.Text) {
 		b.Text = b.Text[:textLen]
 	}
+	var pieces []int
 	if b.Variant == VariantKF8 {
 		var err error
-		b.kf8, err = p.kf8(b.head, b.Text)
-		return err
+		if b.kf8, err = p.kf8(b.head, b.Text); err != nil {
+			return err
+		}
+		pieces = b.kf8.pieces
+	}
+	if list := be32(b.head, 244); number(b.head, 20) >= 0xE8 && list != none && list != 0 {
+		var err error
+		b.toc, err = p.contents(number(b.head, 244), pieces, b.UTF8)
+		b.noTOC = err != nil
 	}
 	return nil
 }
@@ -571,23 +586,29 @@ var (
 	recindexRE  = regexp.MustCompile(`(?i)recindex\s*=\s*['"]?0*([0-9]+)['"]?`)
 	pagebreakRE = regexp.MustCompile(`(?i)<mbp:pagebreak\s*/?>`)
 	mbpTagRE    = regexp.MustCompile(`(?i)</?mbp:[^>]*>`)
-	bodyOpenRE  = regexp.MustCompile(`(?is)^.*?<body[^>]*>`)
-	bodyCloseRE = regexp.MustCompile(`(?is)</body>.*$`)
+	headRE      = regexp.MustCompile(`(?is)<head\b.*?(?:</head\s*>|<body\b[^>]*>)`)
+	pageTagRE   = regexp.MustCompile(`(?i)<\?xml[^>]*>|<!doctype[^>]*>|</?(?:html|body)\b[^>]*>`)
 	headingRE   = regexp.MustCompile(`(?is)<h[1-3][^>]*>(.*?)</h[1-3]>`)
 	tagRE       = regexp.MustCompile(`<[^>]*>`)
 	breakRE     = regexp.MustCompile(`(?i)</?(?:br|p|div|h[1-6]|hr|img|td|li)\b[^>]*>`)
 	hrefAnchor  = regexp.MustCompile(`href="#(filepos[0-9]+)"`)
-	anchorID    = regexp.MustCompile(`id="(filepos[0-9]+)"`)
+	anchorRE    = regexp.MustCompile(`<a id="(filepos[0-9]+)"></a>`)
 )
 
-// anchors marks every place that a link of the book points to with
-// <a id="fileposN">. N is a position in the text; one inside a tag or inside
-// a letter means where that starts.
-func anchors(raw []byte, utf8 bool) []byte {
+// anchors marks every place that a link of the book or its list of contents
+// points to with <a id="fileposN">. N is a position in the text; one inside a
+// tag or inside a letter means where that starts.
+func (b *Book) anchors() []byte {
+	raw := b.Text
 	var places []int
 	for _, m := range fileposRE.FindAllSubmatch(raw, -1) {
 		if v, err := strconv.Atoi(string(m[1])); err == nil && v <= len(raw) {
 			places = append(places, v)
+		}
+	}
+	for _, e := range b.toc {
+		if e.place >= 0 && e.place <= len(raw) {
+			places = append(places, e.place)
 		}
 	}
 	slices.Sort(places)
@@ -607,7 +628,7 @@ func anchors(raw []byte, utf8 bool) []byte {
 		pos := place
 		if lt > gt {
 			pos = lt
-		} else if utf8 {
+		} else if b.UTF8 {
 			for i := 0; i < 3 && pos > done && pos < len(raw) && raw[pos]&0xC0 == 0x80; i++ {
 				pos--
 			}
@@ -688,19 +709,52 @@ func (p *pdb) convert(b *Book, resources [][]byte) (*epub.Files, []model.Finding
 	var err error
 	if b.kf8 != nil {
 		b.kf8.readFonts(resources)
-		findings, err = b.addPages(&g, names)
+		err = b.addPages(&g, names)
 	} else {
 		err = b.addChapters(&g, names)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
+	b.addContents(&g)
+	if b.noTOC {
+		findings = append(findings, model.NewFinding("MOBI-012", model.SevInfo, "", "The list of contents of this file is damaged; ebook_sync made one from its headings."))
+	}
 	return epub.Generate(g), findings, nil
+}
+
+// addContents gives the book the list of contents that the file has. One that
+// is made of the headings is better than none, and than one with a single
+// entry.
+func (b *Book) addContents(g *epub.GenBook) {
+	entries, headings := 0, 0
+	for _, e := range b.toc {
+		if e.label != "" && e.target != "" {
+			entries++
+		}
+	}
+	for i := range g.Chapters {
+		c := &g.Chapters[i]
+		if c.Page != nil && entries < 2 {
+			c.Title = heading(string(c.Page))
+		}
+		if c.Title != "" {
+			headings++
+		}
+	}
+	switch {
+	case entries > 1 || entries == 1 && headings < 2:
+		g.TOC = nest(b.toc)
+	case headings == 0:
+		for i := range g.Chapters {
+			g.Chapters[i].Title = fmt.Sprintf("Section %d", i+1)
+		}
+	}
 }
 
 // addChapters adds the text of a MOBI 6 file to the book.
 func (b *Book) addChapters(g *epub.GenBook, names map[int]string) error {
-	text := decodeString(anchors(b.Text, b.UTF8), b.UTF8)
+	text := decodeString(b.anchors(), b.UTF8)
 	text = fileposRE.ReplaceAllString(text, `href="#filepos$1"`)
 	text = recindexRE.ReplaceAllStringFunc(text, func(m string) string {
 		sm := recindexRE.FindStringSubmatch(m)
@@ -710,12 +764,11 @@ func (b *Book) addChapters(g *epub.GenBook, names map[int]string) error {
 		}
 		return ""
 	})
-	if loc := bodyOpenRE.FindStringIndex(text); loc != nil {
-		text = text[loc[1]:]
-	}
-	text = bodyCloseRE.ReplaceAllString(text, "")
+	// Some files hold several pages, each with a head and a body of its own.
+	// Nothing in a head shows, but a link can lead there.
+	text = headRE.ReplaceAllStringFunc(text, func(head string) string { return strings.Join(anchorRE.FindAllString(head, -1), "") })
+	text = pageTagRE.ReplaceAllString(text, "")
 	var chapters []epub.GenChapter
-	anchorFile := map[string]string{}
 	// Pieces that show nothing can hold places that links point to. They go
 	// with the next chapter, or with the last one.
 	var carry strings.Builder
@@ -741,13 +794,29 @@ func (b *Book) addChapters(g *epub.GenBook, names map[int]string) error {
 		return model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
 	}
 	chapters[len(chapters)-1].Body += carry.String()
+	anchorFile := map[string]string{}
+	named := map[int]string{} // the places that the list of contents can name
 	for i := range chapters {
 		chapters[i].ID = fmt.Sprintf("ch%03d", i+1)
-		for _, m := range anchorID.FindAllStringSubmatch(chapters[i].Body, -1) {
-			anchorFile[m[1]] = chapters[i].ID + ".xhtml"
+		file := chapters[i].ID + ".xhtml"
+		end := math.MaxInt // of what there is to see
+		if len(b.toc) > 0 && i+1 < len(chapters) {
+			end = shown([]byte(chapters[i].Body))
+		}
+		for _, m := range anchorRE.FindAllStringSubmatchIndex(chapters[i].Body, -1) {
+			id := chapters[i].Body[m[2]:m[3]]
+			anchorFile[id] = file
+			place, _ := strconv.Atoi(strings.TrimPrefix(id, "filepos"))
+			if named[place] = file + "#" + id; m[0] >= end {
+				named[place] = fmt.Sprintf("ch%03d.xhtml", i+2)
+			}
 		}
 	}
-	nameChapters(chapters)
+	for i, e := range b.toc {
+		if a := named[e.place]; a != "" {
+			b.toc[i].target = "OEBPS/text/" + a
+		}
+	}
 	for i := range chapters {
 		self := chapters[i].ID + ".xhtml"
 		chapters[i].Body = hrefAnchor.ReplaceAllStringFunc(chapters[i].Body, func(m string) string {
@@ -772,16 +841,4 @@ func heading(piece string) string {
 	}
 	title := tagRE.ReplaceAllString(breakRE.ReplaceAllString(m[1], " "), "")
 	return strings.Join(strings.Fields(html.UnescapeString(title)), " ")
-}
-
-// nameChapters numbers the chapters of a book that has no headings.
-func nameChapters(chapters []epub.GenChapter) {
-	for _, c := range chapters {
-		if c.Title != "" {
-			return
-		}
-	}
-	for i := range chapters {
-		chapters[i].Title = fmt.Sprintf("Section %d", i+1)
-	}
 }

@@ -248,12 +248,12 @@ func TestKF8LinksToTheEnd(t *testing.T) {
 		{"a page with nothing that is known to show", 2, `<div class="art"></div>`, "<div", "part0003.xhtml#ebsync-"},
 		{"the end of the book", 4, three, `<a id="end"`, "part0004.xhtml#end"},
 	}
-	var toc []testbooks.KF8Entry
+	var toc []testbooks.KindleEntry
 	from := ""
 	for i, l := range links {
 		at := strings.Index(l.text, l.tag)
 		from += fmt.Sprintf(`<p><a class="l%d" href="%s">x</a></p>`, i, testbooks.KindlePos(l.fragment, at))
-		toc = append(toc, testbooks.KF8Entry{Label: l.name, Fragment: l.fragment, Offset: at})
+		toc = append(toc, testbooks.KindleEntry{Label: l.name, Fragment: l.fragment, Offset: at})
 	}
 	files := kf8(t, testbooks.KF8Spec{Title: "T", TOC: toc, Resources: [][]byte{[]byte("\xff\xd8\xff\xe0 a picture")},
 		Pages: []testbooks.KF8Page{page8(one), page8(two), page8(`<div class="art"></div>`), page8(from, three)}})
@@ -272,7 +272,7 @@ func TestKF8LinksToTheEnd(t *testing.T) {
 // TestKF8Contents: the list of contents keeps its levels, whatever a damaged
 // file says about them.
 func TestKF8Contents(t *testing.T) {
-	list := func(entries ...testbooks.KF8Entry) string {
+	list := func(entries ...testbooks.KindleEntry) string {
 		files := kf8(t, testbooks.KF8Spec{Title: "T", TOC: entries, Pages: []testbooks.KF8Page{page8(`<h1 id="a">A</h1>`), page8(`<h1 id="b">B</h1><h2 id="c">C</h2>`)}})
 		nav := string(files.Get("OEBPS/nav.xhtml"))
 		nav = nav[strings.Index(nav, "<ol>"):strings.LastIndex(nav, "</nav>")]
@@ -281,15 +281,16 @@ func TestKF8Contents(t *testing.T) {
 	const h2 = len(`<h1 id="b">B</h1>`)
 	for _, c := range []struct {
 		name    string
-		entries []testbooks.KF8Entry
+		entries []testbooks.KindleEntry
 		want    string
 	}{
-		{"flat", []testbooks.KF8Entry{{Label: "A & A"}, {Label: "B", Fragment: 1}}, "(part0001.xhtml#a A &amp; A)(part0002.xhtml#b B)"},
-		{"two levels", []testbooks.KF8Entry{{Label: "A"}, {Label: "B", Fragment: 1}, {Label: "C", Fragment: 1, Offset: h2, Parent: 2}},
+		{"flat", []testbooks.KindleEntry{{Label: "A & A"}, {Label: "B", Fragment: 1}}, "(part0001.xhtml#a A &amp; A)(part0002.xhtml#b B)"},
+		{"two levels", []testbooks.KindleEntry{{Label: "A"}, {Label: "B", Fragment: 1}, {Label: "C", Fragment: 1, Offset: h2, Parent: 2}},
 			"(part0001.xhtml#a A)(part0002.xhtml#b B(part0002.xhtml#c C))"},
-		{"an entity", []testbooks.KF8Entry{{Label: "Q&amp;A &#233;"}}, "(part0001.xhtml#a Q&amp;A é)"},
+		{"an entity", []testbooks.KindleEntry{{Label: "Q&amp;A &#233;"}, {Label: "B", Fragment: 1}}, "(part0001.xhtml#a Q&amp;A é)(part0002.xhtml#b B)"},
 		{"nothing", nil, "(part0001.xhtml A)(part0002.xhtml B)"},
-		{"a place that is not there", []testbooks.KF8Entry{{Label: "A"}, {Label: "Z", Fragment: 9}}, "(part0001.xhtml#a A)"},
+		{"one name for all", []testbooks.KindleEntry{{Label: "Start"}}, "(part0001.xhtml A)(part0002.xhtml B)"},
+		{"a place that is not there", []testbooks.KindleEntry{{Label: "A"}, {Label: "Z", Fragment: 9}, {Label: "C", Fragment: 1, Offset: h2}}, "(part0001.xhtml#a A)(part0002.xhtml#c C)"},
 	} {
 		if got := list(c.entries...); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
@@ -297,9 +298,9 @@ func TestKF8Contents(t *testing.T) {
 	}
 	// Entries that belong to each other, or to themselves, or to one that is
 	// left out, or are nested far too deep, end up somewhere in the list.
-	var entries []kf8Entry
+	var entries []tocEntry
 	for i, parent := range []int{1, 0, 2, 9, -1, 4, 2} {
-		entries = append(entries, kf8Entry{label: fmt.Sprint(i), target: "x", parent: parent})
+		entries = append(entries, tocEntry{label: fmt.Sprint(i), target: "x", parent: parent})
 	}
 	entries[2].target = "" // this one leads nowhere
 	var show func(list []epub.TOCEntry) string
@@ -315,7 +316,7 @@ func TestKF8Contents(t *testing.T) {
 	}
 	entries = nil
 	for i := range 40 {
-		entries = append(entries, kf8Entry{label: "x", target: "x", parent: i - 1})
+		entries = append(entries, tocEntry{label: "x", target: "x", parent: i - 1})
 	}
 	got := show(nest(entries))
 	if n := strings.Count(got, "x"); n != 40 || strings.Contains(got, strings.Repeat("(x", maxLevels+1)) {
@@ -384,7 +385,7 @@ func TestHybrid(t *testing.T) {
 	font := []byte("OTTO a font")
 	old := testbooks.MOBISpec{Title: "Older", Author: "Ada", CoverIdx: 1, HTML: `<h1>Older</h1><p>The older one.</p><p><img recindex="00001"/></p>`}
 	newer := testbooks.KF8Spec{Title: "Newer", Author: "Ada", CoverIdx: 1, RightToLeft: true, Resources: [][]byte{jpg, testbooks.KindleFont(font)},
-		Flows: []string{"@font-face { src: url(" + testbooks.KindleEmbed(2) + ") }"}, TOC: []testbooks.KF8Entry{{Label: "One"}, {Label: "Two", Fragment: 1}},
+		Flows: []string{"@font-face { src: url(" + testbooks.KindleEmbed(2) + ") }"}, TOC: []testbooks.KindleEntry{{Label: "One"}, {Label: "Two", Fragment: 1}},
 		Pages: []testbooks.KF8Page{page8(`<h1 id="one">One</h1><p>The newer one.</p>`), page8(`<h1 id="two">Two</h1><img src="` + testbooks.KindleEmbed(1) + `?mime=image/jpeg"/>`)}}
 	files, variant, findings, err := Convert(testbooks.Hybrid(old, newer))
 	if err != nil || variant != VariantHybrid || len(findings) > 0 {
@@ -496,7 +497,7 @@ func TestHostileKF8(t *testing.T) {
 		t.Fatalf("no %s record", magic)
 		return nil
 	}
-	base := testbooks.KF8Spec{Title: "T", Pages: pages(3, "<p>one</p>", "<p>two</p>"), TOC: []testbooks.KF8Entry{{Label: "A"}, {Label: "B", Fragment: 2}},
+	base := testbooks.KF8Spec{Title: "T", Pages: pages(3, "<p>one</p>", "<p>two</p>"), TOC: []testbooks.KindleEntry{{Label: "A"}, {Label: "B", Fragment: 2}},
 		Flows: []string{"p { color: red }"}, Resources: [][]byte{[]byte("\xff\xd8\xff"), testbooks.KindleFont([]byte("OTTO"))}}
 	with := func(change func(records [][]byte) [][]byte) testbooks.KF8Spec {
 		s := base

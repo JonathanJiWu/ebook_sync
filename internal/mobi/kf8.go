@@ -48,8 +48,6 @@ type kf8Book struct {
 	pieces []int          // where each piece begins, in the text of all pages
 	files  map[int][]byte // stylesheets and drawings
 	fonts  map[int][]byte // numbered like the pictures
-	toc    []kf8Entry
-	noTOC  bool           // the file has a list of contents that cannot be read
 	paths  map[int]string // of pictures and fonts, from a page
 	drawn  map[int][]byte // drawings that are ready for a page
 	size   int            // of the finished pages
@@ -64,8 +62,8 @@ type kf8Page struct {
 	shown      int      // where the last thing to see on it ends, if something links to it
 }
 
-// kf8Entry is an entry of the list of contents.
-type kf8Entry struct {
+// tocEntry is an entry of the list of contents.
+type tocEntry struct {
 	label  string
 	place  int // in the text of all pages, or -1
 	target string
@@ -81,10 +79,6 @@ func (p *pdb) kf8(rec0, text []byte) (*kf8Book, error) {
 	}
 	if err := k.readPages(p, text, rec0); err != nil {
 		return nil, err
-	}
-	if be32(rec0, 244) != none {
-		k.toc, err = p.contents(number(rec0, 244), k.pieces)
-		k.noTOC = err != nil
 	}
 	return k, nil
 }
@@ -216,20 +210,20 @@ func (k *kf8Book) page(text []byte, start, frame int, pieces []kf8Piece, budget 
 	return append(out, rest...), nil
 }
 
-// contents reads the list of contents.
-func (p *pdb) contents(rec int, pieces []int) ([]kf8Entry, error) {
+// contents reads the list of contents. That of a KF8 book names pieces.
+func (p *pdb) contents(rec int, pieces []int, utf8 bool) ([]tocEntry, error) {
 	t, err := p.table(rec)
 	if err != nil {
 		return nil, err
 	}
-	var list []kf8Entry
+	var list []tocEntry
 	size := 0
 	err = t.each(func(_ []byte, v map[int][]int) error {
-		e := kf8Entry{place: -1, parent: -1}
+		e := tocEntry{place: -1, parent: -1}
 		if l := v[3]; len(l) > 0 {
 			text := t.text(l[0])
 			text = text[:min(len(text), 2000)] // no list shows a longer one
-			e.label = strings.Join(strings.Fields(html.UnescapeString(decodeString(text, true))), " ")
+			e.label = strings.Join(strings.Fields(html.UnescapeString(decodeString(text, utf8))), " ")
 		}
 		if l := v[6]; len(l) > 1 {
 			if l[0] < len(pieces) {
@@ -253,7 +247,7 @@ func (p *pdb) contents(rec int, pieces []int) ([]kf8Entry, error) {
 // nest puts the entries of the list of contents into each other. An entry
 // comes after the one that it belongs to. Those of an entry that has nothing
 // to show go where it would have gone.
-func nest(list []kf8Entry) []epub.TOCEntry {
+func nest(list []tocEntry) []epub.TOCEntry {
 	// Entry i has the number i+1 here; number 0 is the whole list.
 	inside := make([][]int, len(list)+1)
 	owner := make([]int, len(list)+1) // the entry that it is shown in
@@ -287,7 +281,7 @@ func nest(list []kf8Entry) []epub.TOCEntry {
 
 // ---- tables ----
 
-// table is a table of a KF8 file. Each entry has a name, and lists of
+// table is a table of a Kindle file. Each entry has a name, and lists of
 // numbers.
 type table struct {
 	tags    []tableTag
@@ -461,7 +455,7 @@ func (k *kf8Book) find(place int) (*kf8Page, int) {
 }
 
 // markPlaces names every place that a link or the list of contents leads to.
-func (k *kf8Book) markPlaces() {
+func (k *kf8Book) markPlaces(toc []tocEntry) {
 	add := func(place int) {
 		if p, _ := k.find(place); p != nil {
 			p.places = append(p.places, place-p.start)
@@ -479,7 +473,7 @@ func (k *kf8Book) markPlaces() {
 			text = text[m[1]:]
 		}
 	}
-	for _, e := range k.toc {
+	for _, e := range toc {
 		add(e.place)
 	}
 	for i := range k.pages {
@@ -666,10 +660,10 @@ func font(rec []byte) []byte {
 // ---- the book ----
 
 // addPages adds what is in a KF8 file to the book.
-func (b *Book) addPages(g *epub.GenBook, pictures map[int]string) ([]model.Finding, error) {
+func (b *Book) addPages(g *epub.GenBook, pictures map[int]string) error {
 	k := b.kf8
 	if !slices.ContainsFunc(k.pages, func(p kf8Page) bool { return !noText(string(p.text)) }) {
-		return nil, model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
+		return model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
 	}
 	g.Fonts, g.Styles = map[string][]byte{}, map[string][]byte{}
 	for n, name := range pictures {
@@ -680,37 +674,28 @@ func (b *Book) addPages(g *epub.GenBook, pictures map[int]string) ([]model.Findi
 		k.paths[n] = "../fonts/" + name
 		g.Fonts[name] = f
 	}
-	k.markPlaces()
+	k.markPlaces(b.toc)
 	for n, f := range k.files {
 		if !isDrawing(f) {
 			g.Styles[styleName(n)] = []byte(decodeString(k.css(f), b.UTF8))
 		}
 	}
 	if len(k.pages)+len(g.Images)+len(g.Fonts)+len(g.Styles) > maxParts {
-		return nil, tooMany()
+		return tooMany()
 	}
 	for i := range k.pages {
 		page, err := k.finish(k.pages[i].text, false)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		k.size += len(page)
 		g.Chapters = append(g.Chapters, epub.GenChapter{ID: pageID(i), Page: []byte(decodeString(page, b.UTF8))})
 	}
-	for i, e := range k.toc {
+	for i, e := range b.toc {
 		if a := k.link(e.place); a != "" {
-			k.toc[i].target = "OEBPS/text/" + a
+			b.toc[i].target = "OEBPS/text/" + a
 		}
-	}
-	if g.TOC = nest(k.toc); len(g.TOC) == 0 {
-		for i, c := range g.Chapters {
-			g.Chapters[i].Title = heading(string(c.Page))
-		}
-		nameChapters(g.Chapters)
 	}
 	g.RightToLeft, g.FixedLayout = b.RightToLeft, b.FixedLayout
-	if k.noTOC {
-		return []model.Finding{model.NewFinding("MOBI-012", model.SevInfo, "", "The list of contents of this file is damaged; ebook_sync made one from its headings.")}, nil
-	}
-	return nil, nil
+	return nil
 }
