@@ -874,6 +874,13 @@ describe("ebook_sync app", () => {
     await waitText("#events li", "Kobo folder set to");
   });
 
+  it("leads to the guide", async () => {
+    const help = page.locator("#footer").getByRole("link", { name: "Help" });
+    assert.equal(await help.getAttribute("href"), "https://github.com/JonathanJiWu/ebook_sync#readme");
+    // In a tab of its own: books that are being added go on here.
+    assert.equal(await help.getAttribute("target"), "_blank");
+  });
+
   it("looks right in light, dark and narrow windows", async () => {
     await page.evaluate(() => window.scrollTo(0, 0));
     await shot("03-library", { fullPage: true });
