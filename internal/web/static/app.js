@@ -1769,7 +1769,7 @@ async function upload(files) {
       el("div", {}, el("strong", {}, f.name), el("span", { class: "up-msg" }, "Adding…")));
     $("#upload-list").prepend(row);
     try {
-      if (f.size > limit * 1024 * 1024) throw new Error(`Larger than ${limit} MB`);
+      if (f.size > limit * 1024 * 1024) throw new Error(`Larger than ${limit} MB, the most that can be added here`);
       const r = await api("POST", "/api/books", f, { "X-Filename": encodeURIComponent(f.name), "Content-Type": "application/octet-stream" });
       const kind = { published: "ok", resolved: "ok", duplicate: "info", needs_input: "warn" }[r.outcome] || "bad";
       if (r.outcome === "needs_input") row.dataset.intake = String(r.intake_id);

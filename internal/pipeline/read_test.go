@@ -3,8 +3,10 @@ package pipeline
 import (
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 
@@ -78,5 +80,40 @@ func TestRead(t *testing.T) {
 	const size = 60 << 20
 	if mb := testbooks.PeakMB(func() { _, err = Read(io.LimitReader(endless{}, size), size) }); err != nil || mb > 70 {
 		t.Errorf("reading 60 MB took %d MB, %v", mb, err)
+	}
+}
+
+// TestLittleMemory: a server that has to get along with little memory refuses a
+// book that is too large for it. It used to be killed while it converted one.
+func TestLittleMemory(t *testing.T) {
+	before := debug.SetMemoryLimit(400 << 20) // as in fly.toml
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	if got := MaxSource(); got != 100<<20 {
+		t.Errorf("takes books of up to %d bytes", got)
+	}
+	path := filepath.Join(t.TempDir(), "large.epub")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(100<<20 + 1); err != nil {
+		t.Fatal(err)
+	}
+	refused := map[string]error{}
+	_, refused["a file"] = ReadFile(path)
+	_, refused["an upload"] = Read(f, 100<<20+1)
+	_, refused["a book of the library"] = Analyze(make([]byte, 100<<20+1), "large.epub", Options{})
+	for what, err := range refused {
+		var rej *model.Reject
+		if !errors.As(err, &rej) || rej.Code != "FMT-004" || !strings.Contains(rej.Message, "100 MB") || !strings.Contains(rej.Message, "memory") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	for _, much := range []int64{4 << 30, math.MaxInt64} { // no limit is set: the largest number
+		debug.SetMemoryLimit(much)
+		if got := MaxSource(); got != MaxSourceBytes {
+			t.Errorf("with %d bytes of memory: books of up to %d bytes", much, got)
+		}
 	}
 }

@@ -576,7 +576,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		Ports: [2]int{cfg.GatewayPort, cfg.UIPort}, Version: s.Version, Platform: runtime.GOOS, DataDir: s.H.Dir,
 		Settings: hub.Settings{KoboFolder: cfg.KoboFolder, NewBookCap: s.H.G.NewBookCap()},
 		Watching: cfg.Watch, WatchError: s.H.WatchError(), TrashDays: library.TrashDays,
-		Limits: settingLimits{MaxNewBookCap: hub.MaxNewBookCap, MaxUploadMB: pipeline.MaxSourceBytes >> 20}}
+		Limits: settingLimits{MaxNewBookCap: hub.MaxNewBookCap, MaxUploadMB: int(pipeline.MaxSource() >> 20)}}
 	if s.Online != nil {
 		// Online, there is no Kobo folder and no network of this computer's
 		// to show: the Kobo reaches the public address.
@@ -778,6 +778,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := pipeline.Read(r.Body, r.ContentLength)
 	if err != nil {
+		readAway(r)
 		fail(w, err)
 		return
 	}
@@ -787,6 +788,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// readAway takes the rest of a file that is not kept: the browser would
+// otherwise find the connection closed in the middle, and never see the answer.
+func readAway(r *http.Request) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, pipeline.MaxSourceBytes))
 }
 
 type actionBody struct {

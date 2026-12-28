@@ -160,8 +160,8 @@ func analyze(data []byte, filename string, opt Options) (*Result, error) {
 	if len(data) == 0 {
 		return nil, model.Rejectf("FMT-003", model.RejectDamaged, "The file is empty.")
 	}
-	if len(data) > MaxSourceBytes {
-		return nil, errTooLarge
+	if int64(len(data)) > MaxSource() {
+		return nil, tooLarge()
 	}
 	r := &Result{log: opt.Log}
 	st := &stepper{}

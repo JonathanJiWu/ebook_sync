@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,11 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +27,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 	"github.com/JonathanJiWu/ebook_sync/internal/watch"
@@ -433,6 +437,42 @@ func TestUploadMemory(t *testing.T) {
 	}
 }
 
+// TestUploadTooLarge: a file that is too large is not kept in memory, and the
+// one who sends it learns why it is refused.
+func TestUploadTooLarge(t *testing.T) {
+	s := newServer(t)
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	before := debug.SetMemoryLimit(200 << 20) // takes 50 MB
+	t.Cleanup(func() { debug.SetMemoryLimit(before) })
+	c, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	const size = 90 << 20
+	fmt.Fprintf(c, "POST /api/books HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nX-Filename: zeros.epub\r\n", host, size)
+	for k, v := range posting {
+		fmt.Fprintf(c, "%s: %s\r\n", k, v)
+	}
+	fmt.Fprint(c, "\r\n")
+	mb := testbooks.PeakMB(func() { _, err = io.Copy(c, io.LimitReader(zeros{}, size)) })
+	if err != nil {
+		t.Fatalf("the connection was closed while the file was being sent: %v", err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if b, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "larger than 50 MB") {
+		t.Errorf("answer %d %s", res.StatusCode, b)
+	}
+	if mb > 10 {
+		t.Errorf("refusing a file took %d MB", mb)
+	}
+}
+
 // zeros is a file of zero bytes that never ends.
 type zeros struct{}
 
@@ -515,8 +555,14 @@ func TestSettingsEndpoint(t *testing.T) {
 	if err := json.Unmarshal(call(s, "GET", "/api/state", nil, signedIn).Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.Settings != got || st.Folder != folder || st.DataDir != s.H.Dir || st.Limits.MaxNewBookCap != hub.MaxNewBookCap || st.Limits.MaxUploadMB < 1 {
+	if st.Settings != got || st.Folder != folder || st.DataDir != s.H.Dir || st.Limits.MaxNewBookCap != hub.MaxNewBookCap {
 		t.Errorf("state after the change: settings %+v, folder %q, data %q, limits %+v", st.Settings, st.Folder, st.DataDir, st.Limits)
+	}
+	before := debug.SetMemoryLimit(400 << 20) // a server with little memory
+	small := call(s, "GET", "/api/state", nil, signedIn).Body.String()
+	debug.SetMemoryLimit(before)
+	if st.Limits.MaxUploadMB != pipeline.MaxSourceBytes>>20 || !strings.Contains(small, `"max_upload_mb":100`) {
+		t.Errorf("largest upload: %d MB, and with little memory: %s", st.Limits.MaxUploadMB, small)
 	}
 	if st.Version != "dev" || st.TrashDays != library.TrashDays {
 		t.Errorf("state: version %q, trash days %d", st.Version, st.TrashDays)

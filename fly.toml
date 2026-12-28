@@ -14,6 +14,7 @@ kill_timeout = 10
 [env]
   # Has Go free unused memory sooner as the program nears the machine's
   # memory (below). Keep it about 100 MiB under memory if you change that.
+  # Books may be as large as a quarter of it: 100 MB here.
   GOMEMLIMIT = "400MiB"
 
 [mounts]

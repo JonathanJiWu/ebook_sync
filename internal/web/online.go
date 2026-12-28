@@ -19,7 +19,6 @@ import (
 
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
-	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
@@ -272,12 +271,11 @@ const appHead = `<link rel="manifest" href="/manifest.webmanifest">
 // service worker did not take, as when the browser's data for the site was
 // cleared: the app then asks to share it again. The book is not added here.
 // Books are added only by the app's own requests, which show that they come
-// from its page. What was sent is read, when signed in, only so that the
-// browser gets this answer rather than a connection closed in mid-upload.
+// from its page.
 func (s *Server) shareFallback(w http.ResponseWriter, r *http.Request) {
 	if s.signedIn(r) {
 		takeYourTime(w)
-		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, pipeline.MaxSourceBytes))
+		readAway(r)
 	}
 	http.Redirect(w, r, "/?share=failed", http.StatusSeeOther)
 }

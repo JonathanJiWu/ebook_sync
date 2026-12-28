@@ -360,6 +360,24 @@ describe("ebook_sync app", () => {
     assert.match(await card("Salt and Iron").textContent(), /The Harbour Cycle #1/);
   });
 
+  it("says that a file is too large without sending it", async () => {
+    let sent = 0;
+    const count = (r) => { if (r.method() === "POST") sent++; };
+    page.on("request", count);
+    await page.route("**/api/state", async (r) => {
+      const response = await r.fetch(), json = await response.json();
+      json.limits.max_upload_mb = 1;
+      await r.fulfill({ response, json });
+    });
+    await page.evaluate(() => refresh());
+    await page.setInputFiles("#file-input", { name: "Atlas.epub", mimeType: "application/epub+zip", buffer: Buffer.alloc(1.5 * 1024 * 1024) });
+    await page.locator("#upload-list li.bad", { hasText: "Atlas.epub" }).locator(".up-msg", { hasText: "Larger than 1 MB" }).waitFor();
+    page.off("request", count);
+    assert.equal(sent, 0);
+    await page.unroute("**/api/state");
+    await page.evaluate(() => refresh());
+  });
+
   it("imports books put in the Kobo folder", async () => {
     const name = "Notes from the Harbour - Ines Calder.txt";
     fs.copyFileSync(path.join(dirs.books, name), path.join(dirs.kobo, name));
