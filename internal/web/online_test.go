@@ -196,6 +196,11 @@ func TestOnlineSignIn(t *testing.T) {
 	if w := signInForm(s, strings.Repeat("x", 2000), nil); w.Code != http.StatusBadRequest {
 		t.Errorf("a 2000-character password: %d", w.Code)
 	}
+	// A wrong password leaves the browser at /signin: opened from there, it is
+	// the way to the app.
+	if w := at(s, "GET", "/signin", nil, nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+		t.Errorf("GET /signin: %d to %q: %s", w.Code, w.Header().Get("Location"), w.Body)
+	}
 	// A form on a page that hides its referrer sends "null".
 	w = signInForm(s, password, map[string]string{"Origin": "null"})
 	if w.Code != http.StatusSeeOther {
@@ -365,20 +370,8 @@ func TestSignInLimitAllAtOnce(t *testing.T) {
 // keep the owner out, whose browser has signed in before.
 func TestSignInLimitOfStrangers(t *testing.T) {
 	s := newOnlineServer(t)
-	cookies := func(w *httptest.ResponseRecorder) string {
-		var out []string
-		for _, c := range w.Result().Cookies() {
-			if c.MaxAge > 0 && (!c.HttpOnly || !c.Secure || c.Path != "/") {
-				t.Errorf("cookie %+v", c)
-			}
-			if c.Name != sessionCookie {
-				out = append(out, c.Name+"="+c.Value)
-			}
-		}
-		return strings.Join(out, "; ")
-	}
-	known := map[string]string{"Cookie": cookies(signInForm(s, password, nil))}
-	other := map[string]string{"Cookie": cookies(signInForm(s, password, nil))}
+	known := map[string]string{"Cookie": marks(t, signInForm(s, password, nil))}
+	other := map[string]string{"Cookie": marks(t, signInForm(s, password, nil))}
 	_, mark, _ := strings.Cut(known["Cookie"], "=")
 	for _, c := range []string{known["Cookie"], sessionCookie + "=" + mark} {
 		if w := at(s, "GET", "/api/state", nil, map[string]string{"Cookie": c}); w.Code != http.StatusUnauthorized {
@@ -413,8 +406,23 @@ func TestSignInLimitOfStrangers(t *testing.T) {
 	}
 }
 
+// marks returns the cookies that an answer sets, without the session's.
+func marks(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var out []string
+	for _, c := range w.Result().Cookies() {
+		if c.MaxAge > 0 && (!c.HttpOnly || !c.Secure || c.Path != "/") {
+			t.Errorf("cookie %+v", c)
+		}
+		if c.Name != sessionCookie {
+			out = append(out, c.Name+"="+c.Value)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 // TestSessionOfVersion11: who signed in with version 1.1 stays signed in, and
-// can sign out.
+// can sign out. A stranger cannot keep them from signing in again either.
 func TestSessionOfVersion11(t *testing.T) {
 	s := newOnlineServer(t)
 	hash := func(key, text string) string {
@@ -428,11 +436,21 @@ func TestSessionOfVersion11(t *testing.T) {
 	if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusOK {
 		t.Fatalf("signed in with version 1.1: %d", w.Code)
 	}
+	mark := marks(t, at(s, "GET", "/", nil, get))
+	if again := marks(t, at(s, "GET", "/", nil, map[string]string{"Cookie": get["Cookie"] + "; " + mark})); mark == "" || again != "" {
+		t.Errorf("the page marks the browser with %q, and then again with %q", mark, again)
+	}
 	if w := at(s, "POST", "/api/signout", nil, with(get, "X-EBS", "1", "Origin", pubOrigin)); w.Code != http.StatusOK {
 		t.Fatalf("sign out: %d %s", w.Code, w.Body)
 	}
 	if w := at(s, "GET", "/api/state", nil, get); w.Code != http.StatusUnauthorized {
 		t.Errorf("after signing out: %d", w.Code)
+	}
+	for range MaxFailures {
+		signInForm(s, "wrong password!", nil)
+	}
+	if w := signInForm(s, password, map[string]string{"Cookie": mark}); w.Code != http.StatusSeeOther {
+		t.Errorf("signing in again after a stranger's tries: %d %s", w.Code, w.Body)
 	}
 }
 

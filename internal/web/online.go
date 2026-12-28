@@ -161,6 +161,10 @@ func (s *Server) knownBrowser(r *http.Request) string {
 	return id
 }
 
+func (s *Server) markKnown(w http.ResponseWriter, browser string) {
+	s.setCookie(w, knownCookie, seal(s.knownKey(), time.Now().AddDate(0, 0, knownDays), browser), knownDays)
+}
+
 // setCookie sets a cookie for a number of days, or clears it.
 func (s *Server) setCookie(w http.ResponseWriter, name, value string, days int) {
 	c := &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: s.Online.secure(), SameSite: http.SameSiteLaxMode, MaxAge: days * 24 * 3600}
@@ -205,6 +209,10 @@ func (s *Server) serveOnline(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/signin" && r.Method == http.MethodPost:
 		s.signIn(w, r)
 		return
+	case r.URL.Path == "/signin" && get:
+		// A wrong password leaves this address in the browser.
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
 	case strings.HasPrefix(r.URL.Path, "/static/") && get:
 		// The app's own files: the sign-in page uses its style sheet.
 		s.mux.ServeHTTP(w, r)
@@ -224,6 +232,9 @@ func (s *Server) serveOnline(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Sign in again.", "signin": "/"})
 		return
+	}
+	if r.URL.Path == "/" && get && s.knownBrowser(r) == "" {
+		s.markKnown(w, store.NewUUID()) // signed in with a version before 1.2
 	}
 	takeYourTime(w)
 	if !get {
@@ -310,7 +321,7 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 		browser = store.NewUUID()
 	}
 	s.setCookie(w, sessionCookie, s.sessionValue(now.AddDate(0, 0, SessionDays)), SessionDays)
-	s.setCookie(w, knownCookie, seal(s.knownKey(), now.AddDate(0, 0, knownDays), browser), knownDays)
+	s.markKnown(w, browser)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

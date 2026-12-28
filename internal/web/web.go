@@ -880,6 +880,7 @@ func (s *Server) bookAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(data) > maxCover {
+			readAway(r)
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("This picture is larger than %d MB. Choose a smaller one.", maxCover>>20)})
 			return
 		}

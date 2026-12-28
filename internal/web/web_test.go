@@ -499,31 +499,42 @@ func TestUploadTooLarge(t *testing.T) {
 	t.Cleanup(srv.Close)
 	before := debug.SetMemoryLimit(200 << 20) // takes 50 MB
 	t.Cleanup(func() { debug.SetMemoryLimit(before) })
-	c, err := net.Dial("tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	const size = 90 << 20
-	fmt.Fprintf(c, "POST /api/books HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nX-Filename: zeros.epub\r\n", host, size)
-	for k, v := range posting {
-		fmt.Fprintf(c, "%s: %s\r\n", k, v)
-	}
-	fmt.Fprint(c, "\r\n")
-	mb := testbooks.PeakMB(func() { _, err = io.Copy(c, io.LimitReader(zeros{}, size)) })
-	if err != nil {
-		t.Fatalf("the connection was closed while the file was being sent: %v", err)
-	}
-	res, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if b, _ := io.ReadAll(res.Body); res.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "larger than 50 MB") {
-		t.Errorf("answer %d %s", res.StatusCode, b)
-	}
-	if mb > 10 {
-		t.Errorf("refusing a file took %d MB", mb)
+	for name, c := range map[string]struct {
+		target       string
+		size, status int
+		want         string
+		memory       int
+	}{
+		"a book":  {"/api/books", 90 << 20, http.StatusBadRequest, "larger than 50 MB", 10},
+		"a cover": {"/api/books/" + store.NewUUID() + "/cover", 60 << 20, http.StatusRequestEntityTooLarge, "This picture is larger than 20 MB.", 80},
+	} {
+		t.Run(name, func(t *testing.T) {
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\nX-Filename: zeros.epub\r\n", c.target, host, c.size)
+			for k, v := range posting {
+				fmt.Fprintf(conn, "%s: %s\r\n", k, v)
+			}
+			fmt.Fprint(conn, "\r\n")
+			mb := testbooks.PeakMB(func() { _, err = io.Copy(conn, io.LimitReader(zeros{}, int64(c.size))) })
+			if err != nil {
+				t.Fatalf("the connection was closed while the file was being sent: %v", err)
+			}
+			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			if b, _ := io.ReadAll(res.Body); res.StatusCode != c.status || !strings.Contains(string(b), c.want) {
+				t.Errorf("answer %d %s", res.StatusCode, b)
+			}
+			if mb > c.memory {
+				t.Errorf("refusing a file took %d MB", mb)
+			}
+		})
 	}
 }
 
