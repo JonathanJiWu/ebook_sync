@@ -30,7 +30,7 @@ if (Test-Path $sums) {
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ("ebsync-smoke-" + [guid]::NewGuid())
 Expand-Archive -Path $Zip -DestinationPath $work
-foreach ($f in 'ebsync.exe', 'README-Windows.txt', 'LICENSE.txt') {
+foreach ($f in 'ebsync.exe', 'README-Windows.txt', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt') {
     if (-not (Test-Path (Join-Path $work $f))) { throw "the zip has no $f" }
 }
 $readme = [IO.File]::ReadAllText((Join-Path $work 'README-Windows.txt'))

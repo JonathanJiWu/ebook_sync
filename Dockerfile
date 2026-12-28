@@ -32,6 +32,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
 # address.
 FROM alpine:3
 COPY --from=build /out/ebsync /usr/local/bin/ebsync
+COPY LICENSE THIRD-PARTY-NOTICES.txt /usr/share/licenses/ebook_sync/
 # The library: keep /data on a volume. The program runs as root because
 # volumes on most hosts (Fly.io, Railway) are mounted owned by root.
 ENV EBSYNC_DATA=/data PORT=8080

@@ -161,4 +161,5 @@ tests: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Rakuten Kobo.
+[MIT](LICENSE). ebook_sync is made with the work of others, under
+[their own licenses](THIRD-PARTY-NOTICES.txt). Not affiliated with Rakuten Kobo.

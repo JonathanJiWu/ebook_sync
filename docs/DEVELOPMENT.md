@@ -285,9 +285,14 @@ image and starts it as a host would, and builds the Windows release zip and runs
 with `scripts/smoke-windows.ps1`. The tests also pass on 64-bit and 32-bit ARM, run under
 emulation (`GOARCH=arm64 go test ./...` with QEMU), though CI does not run them there.
 
+**Licenses of what is inside.** `THIRD-PARTY-NOTICES.txt` has the licenses of the components that
+are part of the program; it goes into the Windows zip and the container image. `TestNotices` fails
+when it does not match `go.mod` any more. After updating a component, write it anew with
+`go test ./cmd/ebsync -run TestNotices -update`, and look at what changed.
+
 **Releases.** `scripts/release-windows.sh VERSION` builds `dist/ebook_sync-VERSION-windows-x64.zip`
 (the program with the icon, version information and manifest from `build/windows/`, the Windows
-README and the license) and `dist/SHA256SUMS.txt`. VERSION looks like `1.2.3`, or `1.2.3-rc.1`
+README and the licenses) and `dist/SHA256SUMS.txt`. VERSION looks like `1.2.3`, or `1.2.3-rc.1`
 for a pre-release. It needs MinGW's `windres`, and the build is reproducible: the same commit,
 `v` tag, Go version and VERSION give the same zip. The tag counts because Go writes the module
 version into the program from git: `v1.2.3` on a commit tagged `v1.2.3`, and otherwise a

@@ -134,5 +134,7 @@ More
 ----
 
 Run "ebsync help" in a Command Prompt for the command-line tools.
+LICENSE.txt is ebook_sync's license. THIRD-PARTY-NOTICES.txt has those of
+the components it is made with.
 Source code, questions and problem reports:
 https://github.com/JonathanJiWu/ebook_sync

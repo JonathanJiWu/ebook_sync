@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Windows release of ebook_sync:
 #
-#   dist/ebook_sync-VERSION-windows-x64.zip   ebsync.exe, README-Windows.txt, LICENSE.txt
+#   dist/ebook_sync-VERSION-windows-x64.zip   ebsync.exe, README-Windows.txt, LICENSE.txt,
+#                                             THIRD-PARTY-NOTICES.txt
 #   dist/SHA256SUMS.txt
 #
 # Usage: scripts/release-windows.sh VERSION      (like 1.0.0 or 1.1.0-rc.1)
@@ -68,14 +69,16 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
 # Text files get Windows line endings for Notepad.
 sed -e "s/@VERSION@/$version/g" -e 's/$/\r/' build/windows/README-Windows.txt >"$stage/README-Windows.txt"
 sed -e 's/$/\r/' LICENSE >"$stage/LICENSE.txt"
+sed -e 's/$/\r/' THIRD-PARTY-NOTICES.txt >"$stage/THIRD-PARTY-NOTICES.txt"
 
 # Fixed modes and file times (the commit's), so the zip is reproducible.
 chmod 0755 "$stage/ebsync.exe"
-chmod 0644 "$stage/README-Windows.txt" "$stage/LICENSE.txt"
+texts=(README-Windows.txt LICENSE.txt THIRD-PARTY-NOTICES.txt)
+(cd "$stage" && chmod 0644 "${texts[@]}")
 epoch="$(git log -1 --format=%ct)"
 touch -d "@$epoch" "$stage"/*
 rm -f "dist/$name.zip"
-(cd "$stage" && TZ=UTC zip -X -q -9 "$root/dist/$name.zip" ebsync.exe README-Windows.txt LICENSE.txt)
+(cd "$stage" && TZ=UTC zip -X -q -9 "$root/dist/$name.zip" ebsync.exe "${texts[@]}")
 (cd dist && sha256sum "$name.zip" >SHA256SUMS.txt)
 
 go version -m "$stage/ebsync.exe" | sed -n '1p;/vcs\./p'
