@@ -36,16 +36,14 @@ type XNode struct {
 
 // Well-known namespaces.
 const (
-	NSOPF       = "http://www.idpf.org/2007/opf"
-	NSDC        = "http://purl.org/dc/elements/1.1/"
-	NSContainer = "urn:oasis:names:tc:opendocument:xmlns:container"
-	NSNCX       = "http://www.daisy.org/z3986/2005/ncx/"
-	NSXHTML     = "http://www.w3.org/1999/xhtml"
-	NSEPUB      = "http://www.idpf.org/2007/ops"
-	NSSVG       = "http://www.w3.org/2000/svg"
-	NSMathML    = "http://www.w3.org/1998/Math/MathML"
-	NSXLink     = "http://www.w3.org/1999/xlink"
-	NSXML       = "http://www.w3.org/XML/1998/namespace"
+	NSOPF    = "http://www.idpf.org/2007/opf"
+	NSDC     = "http://purl.org/dc/elements/1.1/"
+	NSXHTML  = "http://www.w3.org/1999/xhtml"
+	NSEPUB   = "http://www.idpf.org/2007/ops"
+	NSSVG    = "http://www.w3.org/2000/svg"
+	NSMathML = "http://www.w3.org/1998/Math/MathML"
+	NSXLink  = "http://www.w3.org/1999/xlink"
+	NSXML    = "http://www.w3.org/XML/1998/namespace"
 )
 
 // Limits of an XML document: a package document, a table of contents, a list
@@ -412,17 +410,6 @@ func (n *XNode) Set(local, value string) {
 		}
 	}
 	n.Attr = append(n.Attr, xml.Attr{Name: xml.Name{Local: local}, Value: value})
-}
-
-// Unset removes an unprefixed attribute.
-func (n *XNode) Unset(local string) {
-	out := n.Attr[:0]
-	for _, a := range n.Attr {
-		if !(a.Name.Space == "" && a.Name.Local == local) {
-			out = append(out, a)
-		}
-	}
-	n.Attr = out
 }
 
 // Text returns the concatenated text content.

@@ -209,6 +209,3 @@ func NewUUID() string {
 
 // ErrNotFound is returned when a row does not exist.
 var ErrNotFound = errors.New("not found")
-
-// NullString converts "" to NULL.
-func NullString(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }

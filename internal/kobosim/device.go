@@ -300,25 +300,6 @@ func (d *Device) finish(b *Book, resp *http.Response, body []byte) error {
 	return nil
 }
 
-// DownloadInterrupted starts a download and drops the connection after n
-// bytes (Wi-Fi lost).
-func (d *Device) DownloadInterrupted(id string, n int64) error {
-	b := d.Books[id]
-	if b == nil {
-		return fmt.Errorf("download: no book %s", id)
-	}
-	req, err := d.newRequest(http.MethodGet, b.URL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := d.Client.Do(req)
-	if err != nil {
-		return err
-	}
-	_, _ = io.CopyN(io.Discard, resp.Body, n)
-	return resp.Body.Close()
-}
-
 // DownloadResume fetches a book with a Range request from offset, and
 // completes the file with prefix (the bytes already received).
 func (d *Device) DownloadResume(id string, prefix []byte) error {

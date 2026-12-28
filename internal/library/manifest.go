@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
@@ -266,7 +265,7 @@ func chapterName(src string) string {
 	return src
 }
 
-// ManifestEntry and ManifestTombstone follow library-manifest.schema.json.
+// ManifestEntry is a book in a manifest (library-manifest.schema.json).
 type ManifestEntry struct {
 	Entry        string          `json:"entry"`
 	BookID       string          `json:"book_id"`
@@ -290,18 +289,6 @@ type ManifestDeliver struct {
 	UpdateMode       string  `json:"update_mode"`
 	DeviceContentRev *int    `json:"device_content_rev"`
 	AnchorRisk       string  `json:"anchor_risk"`
-}
-
-// ManifestTombstone is a deleted book in a manifest.
-type ManifestTombstone struct {
-	Entry           string  `json:"entry"`
-	BookID          string  `json:"book_id"`
-	ChangeSeq       int64   `json:"change_seq"`
-	DeletedAt       string  `json:"deleted_at"`
-	Reason          string  `json:"reason"`
-	LastRev         int     `json:"last_rev"`
-	RestorableUntil *string `json:"restorable_until"`
-	MergedInto      *string `json:"merged_into"`
 }
 
 // Manifest is the full desired state of one device.
@@ -388,13 +375,4 @@ func (l *Library) RecordReadingState(q store.Queryer, deviceID, bookID string, r
 		location_value = excluded.location_value, received_seq = excluded.received_seq, received_at = excluded.received_at, raw_json = excluded.raw_json`,
 		deviceID, bookID, rs.Status, rs.Progress, rs.LocationSource, rs.LocationValue, seq, model.FormatTime(l.now()), raw)
 	return err == nil, err
-}
-
-// Since reports how long ago a timestamp was ("" if unknown).
-func Since(now time.Time, ts string) time.Duration {
-	t, err := model.ParseTime(ts)
-	if err != nil {
-		return -1
-	}
-	return now.Sub(t)
 }

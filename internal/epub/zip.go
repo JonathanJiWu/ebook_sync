@@ -95,15 +95,6 @@ func (f *Files) Lookup(name string) (string, bool) {
 // names that differ only by letter case is refused.
 func (f *Files) Taken(name string) bool { _, ok := f.Lookup(name); return ok }
 
-// TotalSize is the sum of all file sizes.
-func (f *Files) TotalSize() int64 {
-	var n int64
-	for _, d := range f.Data {
-		n += int64(len(d))
-	}
-	return n
-}
-
 // ReadZip applies the safety gate to a ZIP archive and reads every entry into
 // memory. Declared sizes are checked before decompression; archive/zip enforces
 // that entries do not inflate beyond their declared size.

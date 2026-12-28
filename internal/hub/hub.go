@@ -22,7 +22,6 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
-	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
@@ -611,6 +610,3 @@ func Convert(data []byte, name string, preferEPUB bool, opt pipeline.Options) (*
 	a, err := r.Build(store.NewUUID(), preferEPUB)
 	return a, r, err
 }
-
-// FormatTime is shared by the CLI and UI.
-func FormatTime(t time.Time) string { return model.FormatTime(t) }
