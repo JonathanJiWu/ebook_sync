@@ -968,6 +968,17 @@ describe("ebook_sync app", () => {
     assert.equal(await page.textContent("#trash-count"), "1");
     await page.click("#trash-section summary");
     await accessible(page, "Trash");
+    // The list of added files leaves room to scroll to the end of the page.
+    await until(async () => !(await page.locator(".toast").count()), 12000, "the messages to go");
+    await page.setInputFiles("#file-input", { name: "report.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7") });
+    await page.locator("#upload-list li.bad", { hasText: "report.pdf" }).waitFor();
+    const size = page.viewportSize();
+    for (const [width, height] of [[390, 844], [1100, 480]]) {
+      await page.setViewportSize({ width, height });
+      await accessible(page, `The list of added files in ${width} × ${height}`);
+    }
+    await page.setViewportSize(size);
+    await page.click("#uploads-close");
     await page.locator("#trash button", { hasText: "Restore" }).click();
     await page.locator("#trash-section").waitFor({ state: "hidden" });
     await until(async () => (await card("Salt and Iron").count()) === 2, 5000, "the restored book");

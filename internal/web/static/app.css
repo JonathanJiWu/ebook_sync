@@ -51,10 +51,12 @@
 
 * { box-sizing: border-box; }
 /* What the bar at the top, the messages and the upload tray at the bottom
-   cover: a control that gets the focus is scrolled clear of them. */
-html { scroll-padding: 5rem 0 calc(5rem + var(--tray-h, 0px)); }
+   cover: a control that gets the focus is scrolled clear of them. For the
+   last ones on the page there must be room below. */
+html { scroll-padding: 5rem 0 min(3rem + var(--covered-h, 0px), 60vh); }
 body {
   margin: 0;
+  padding-bottom: calc(1rem + var(--covered-h, 0px));
   font: .9375rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   background: var(--bg);
   color: var(--ink);
@@ -428,10 +430,11 @@ dialog::backdrop { background: rgba(10, 10, 8, .45); }
   .inline-form input { width: 100%; }
   body > .banner, #banners .banner { margin-left: 1rem; margin-right: 1rem; }
 }
-/* Low windows, such as a large page zoom makes: nothing stays in place over
-   the little that is left. */
+/* Low windows, such as a large page zoom makes: only the messages and the
+   upload tray stay in place over the little that is left. */
 @media (max-height: 30rem) {
-  html, .sheet { scroll-padding: 0; }
+  html { scroll-padding: 0 0 min(3rem + var(--covered-h, 0px), 60vh); }
+  .sheet { scroll-padding: 0; }
   .topbar, .sheet-bar, .sheet-foot { position: static; }
 }
 @media (prefers-reduced-motion: reduce) {

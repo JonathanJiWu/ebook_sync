@@ -2060,13 +2060,16 @@ document.addEventListener("DOMContentLoaded", () => {
     $("#upload-list").replaceChildren();
     $("#uploads").hidden = true;
   }));
-  // Tells the CSS how tall the upload tray is, so that messages sit above it
-  // and it does not hide what has the focus.
-  new ResizeObserver(() => {
-    const h = $("#uploads").hidden ? 0 : $("#uploads").offsetHeight;
-    document.body.classList.toggle("tray-open", h > 0);
-    document.documentElement.style.setProperty("--tray-h", `${h}px`);
-  }).observe($("#uploads"));
+  // Tells the CSS how tall the upload tray is, so that messages sit above it,
+  // and how much both cover, so that they do not hide what has the focus.
+  const measure = new ResizeObserver(() => {
+    const tray = $("#uploads").offsetHeight;
+    document.body.classList.toggle("tray-open", tray > 0);
+    document.documentElement.style.setProperty("--tray-h", `${tray}px`);
+    document.documentElement.style.setProperty("--covered-h", `${tray + $("#toasts").offsetHeight}px`);
+  });
+  measure.observe($("#uploads"));
+  measure.observe($("#toasts"));
   $("#filter").addEventListener("input", () => state && renderBooks());
   $("#sort").addEventListener("change", () => state && renderBooks());
   $("#more-events").addEventListener("click", () => {
