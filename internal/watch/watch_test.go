@@ -3,6 +3,7 @@ package watch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -237,6 +238,68 @@ func TestRefusedFiles(t *testing.T) {
 	f.look(settled)
 	f.wantRefused("when a file is damaged now", all[3])
 	f.wantBooks(1, "then")
+}
+
+// A new version may read what an older one refused: it tries such files once
+// more. It asks nothing again that the user has answered.
+func TestRefusedByAnOlderVersion(t *testing.T) {
+	f := newFolder(t)
+	// refused puts a good book in the folder that ebook_sync has refused.
+	refused := func(name string, i int) {
+		good := numbered(i)
+		p := f.put(name, append([]byte("??"), good[2:]...))
+		written := f.now
+		f.look(settled)
+		if err := errors.Join(os.WriteFile(p, good, 0o644), os.Chtimes(p, written, written)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused("seen.epub", 1)
+	f.put("seen.pdf", []byte("%PDF-1.7"))
+	f.look(settled)
+	if err := Dismiss(f.l, f.wantRefused("at first", "seen.pdf: not supported", "seen.epub: damaged")[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	refused("new.epub", 2)
+	f.put("new.pdf", []byte("%PDF-1.7"))
+	f.put("notes.txt", []byte("caf\xe9 na\xefve"))
+	f.look(settled)
+	list, err := f.l.Intake(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range list {
+		if r.Outcome == library.OutcomeNeedsInput {
+			if _, err := f.l.ResolveIntake(r.ID, "dismiss"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	f.wantRefused("before the update", "new.pdf: not supported", "new.epub: damaged")
+	rows := f.intakeRows()
+
+	restart := func() {
+		f.w = New(f.l, f.root, slog.New(slog.NewTextHandler(&f.log, nil)))
+		f.look(settled)
+		f.look(settled)
+	}
+	restart()
+	f.wantBooks(0, "after a restart of the same version")
+	if err := store.KVSet(f.l.S.DB, triedKey, "0.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	f.wantBooks(2, "after the update")
+	f.wantRefused("after the update", "new.pdf: not supported")
+	tried := strings.Count(f.log.String(), "looked at a file")
+	restart()
+	if n := strings.Count(f.log.String(), "looked at a file"); n != tried {
+		t.Errorf("%d files were tried again at the next start", n-tried)
+	}
+	// The PDF files are refused as before, and the text was not asked about.
+	if n := f.intakeRows(); n != rows+2 {
+		t.Errorf("%d more records for two new books", n-rows)
+	}
 }
 
 // A file that another program still holds is added as soon as it can be read.

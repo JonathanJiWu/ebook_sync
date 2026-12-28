@@ -162,7 +162,8 @@ The hub watches `kobo_folder` and its subfolders (`internal/watch`), and also lo
 every minute. It adds a new or changed file once that has been the same for two seconds.
 
 - **A file that cannot be added** is listed in the app, with the reason, until it is fixed,
-  removed or hidden with *OK*. The Kobo's other formats (PDF, CBZ, CBR) are listed too.
+  removed or hidden with *OK*. The Kobo's other formats (PDF, CBZ, CBR) are listed too. When the
+  converter's version has changed, such files are tried once more: it may read them now.
 - **A file that cannot be read or saved now**, because another program still writes it or the disk
   is full, is tried again: after 5 seconds, then with pauses that double, up to an hour.
 - **If the program dies while it adds a file**, it tries that file once more at the next start. After

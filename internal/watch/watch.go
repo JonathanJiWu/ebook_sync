@@ -137,7 +137,25 @@ func New(l *library.Library, root string, log *slog.Logger) *Watcher {
 			delete(w.adding, p)
 		}
 	}
+	w.tryRefused()
 	return w
+}
+
+// tryRefused has the files that an older version of the converter refused
+// looked at again, once: this version may take them.
+func (w *Watcher) tryRefused() {
+	if store.KVGet(w.L.S.DB, triedKey) == pipeline.Version {
+		return
+	}
+	_, err := w.L.S.DB.Exec(`UPDATE watched_files SET size = ?, mtime_ns = ? WHERE path IN (SELECT i.origin_path FROM intake i
+		WHERE i.outcome = ? AND NOT EXISTS (SELECT 1 FROM intake later WHERE later.origin_path = i.origin_path AND later.id > i.id))`,
+		never.size, never.mtime, library.OutcomeRejected)
+	if err == nil {
+		err = store.KVSet(w.L.S.DB, triedKey, pipeline.Version)
+	}
+	if err != nil {
+		w.Log.Warn("cannot try again the files that an older version refused", "err", err)
+	}
 }
 
 // Run watches until ctx is done. A file that is being added is finished, the
@@ -427,6 +445,10 @@ func (w *Watcher) add(p string, now time.Time) {
 }
 
 const addingKey = "adding_from_folder"
+
+// triedKey holds the version of the converter that the files in the folder
+// were last tried with.
+const triedKey = "folder_tried_with"
 
 // begin writes down that a file is being added. It refuses one on which the
 // program has died too often: with it, no start would ever succeed.
