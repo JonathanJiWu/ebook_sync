@@ -973,4 +973,20 @@ func TestFullKobo(t *testing.T) {
 	labels(again, done)
 	breakOff(0)
 	labels(full, done)
+	// The Kobo is paired again: the address that it has for the other book
+	// does not work any more, and it gets a new one.
+	if _, err := s.H.S.DB.Exec(`UPDATE devices SET serial = 'N418000000042'`); err != nil {
+		t.Fatal(err)
+	}
+	next, _, err := gateway.NewDevice(s.H.S.DB, time.Now(), "Libra 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.H.S.DB.Exec(`UPDATE devices SET serial = 'N418000000042' WHERE device_id = ?`, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := library.TakeOver(s.H.S.DB, next); err != nil {
+		t.Fatal(err)
+	}
+	labels("Arrives at the next Sync", done)
 }

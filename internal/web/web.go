@@ -461,6 +461,8 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 				bd.State, bd.Label = "waiting_cap", fmt.Sprintf("Arrives at a later Sync (%d new books per Sync)", newBookCap)
 			case e.NeedsContent && e.Policy != library.PolicyDeliver:
 				bd.State, bd.Label, bd.Held = "update_held", fmt.Sprintf("Version %d held back", e.Book.CurrentRev), true
+			case e.NeedsContent && e.Book.CurrentRev == 1: // it was paired again before it downloaded the book
+				bd.State, bd.Label = "waiting", "Arrives at the next Sync"
 			case e.NeedsContent:
 				bd.State, bd.Label = "update_waiting", fmt.Sprintf("Version %d arrives at the next Sync", e.Book.CurrentRev)
 				if e.PlaceSafe {

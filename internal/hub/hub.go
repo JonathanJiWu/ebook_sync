@@ -5,6 +5,7 @@ package hub
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -530,10 +531,16 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	return out, nil
 }
 
-// endPairings ends the pairings of a Kobo, except one: their tokens stop
-// working.
-func (h *Hub) endPairings(serial, except string) error {
-	_, err := h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ? AND device_id != ?`, serial, except)
+// endPairings ends the pairings of a Kobo: their tokens stop working. The new
+// pairing, if there is one, goes on where they ended.
+func (h *Hub) endPairings(serial, newDevice string) error {
+	err := h.S.Tx(context.Background(), func(tx *sql.Tx) error {
+		if newDevice != "" {
+			return library.TakeOver(tx, newDevice)
+		}
+		_, err := tx.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ?`, serial)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("the Kobo's settings are changed, but its old pairing could not be ended here; try again: %w", err)
 	}

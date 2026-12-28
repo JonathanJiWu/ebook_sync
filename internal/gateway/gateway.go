@@ -270,8 +270,7 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 			// A pairing made in the browser that the browser could not confirm
 			// is confirmed now; an earlier pairing of the same Kobo is replaced.
 			if err == nil {
-				_, err = tx.Exec(`UPDATE devices SET revoked = 1 WHERE serial != '' AND device_id != ? AND revoked = 0
-					AND serial = (SELECT serial FROM devices WHERE device_id = ?)`, d.ID, d.ID)
+				err = library.TakeOver(tx, d.ID)
 			}
 			if err == nil {
 				_, err = tx.Exec(`DELETE FROM kv WHERE key = ?`, "pending_pair:"+d.ID)

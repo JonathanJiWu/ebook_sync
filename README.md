@@ -151,7 +151,7 @@ book you added: pair again and tap Sync to get them back.
 - Books with copy protection (DRM) can't be added, and PDFs aren't supported.
 - The download is for Windows only. It has no installer or tray icon, and isn't signed.
 - If your PC gets a new address on your Wi-Fi, the Kobo can't reach it until you pair the Kobo
-  again. ebook_sync tells you when that happens.
+  again. ebook_sync tells you when that happens. Your books on the Kobo stay as they are.
 - Sending books from a phone needs the home server and an Android phone (an iPhone can't share
   to web apps), and hasn't been tried on a real phone yet.
 

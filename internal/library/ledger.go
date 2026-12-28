@@ -109,15 +109,47 @@ func RemovedOnKobo(q store.Queryer, deviceID, bookID, at string) error {
 }
 
 // ResetLedger forgets what a reset or signed-out device held, so every book
-// is delivered again. The user's own removals and exclusions are kept.
+// is delivered again. The user's own removals and exclusions are kept, and so
+// are the books that have to leave the device: it may hold them after all.
 func ResetLedger(q store.Queryer, deviceID string) error {
-	if _, err := q.Exec(`DELETE FROM device_books WHERE device_id = ? AND state != 'removed_on_kobo' AND excluded = 0`, deviceID); err != nil {
-		return err
-	}
-	if _, err := q.Exec(`UPDATE device_books SET state = 'removed' WHERE device_id = ? AND excluded = 1 AND state = 'acked'`, deviceID); err != nil {
+	if _, err := q.Exec(`DELETE FROM device_books WHERE device_id = ? AND state != 'removed_on_kobo' AND excluded = 0
+		AND book_id IN (SELECT book_id FROM books WHERE status = 'active')`, deviceID); err != nil {
 		return err
 	}
 	_, err := q.Exec(`UPDATE sync_batches SET discarded = 1 WHERE device_id = ? AND acked_at IS NULL`, deviceID)
+	return err
+}
+
+// TakeOver ends the earlier pairings of a device's Kobo, the one with its
+// serial number, and has the device go on where the last of them ended: what
+// is on the Kobo, what the user removed there and what is being read do not
+// change with its address. Once the device has synced, or has taken over, it
+// only ends the others.
+func TakeOver(q store.Queryer, deviceID string) error {
+	const others = `serial != '' AND serial = (SELECT serial FROM devices WHERE device_id = ?1) AND device_id != ?1`
+	const used = `(last_sync_at IS NOT NULL OR EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = devices.device_id))`
+	var last string
+	err := q.QueryRow(`SELECT device_id FROM devices WHERE `+others+` AND `+used+`
+		AND NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1 AND `+used+`)
+		ORDER BY created_at DESC, rowid DESC LIMIT 1`, deviceID).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if last != "" {
+		for _, table := range []string{"device_books", "reading_states"} {
+			if _, err := q.Exec(`UPDATE `+table+` SET device_id = ? WHERE device_id = ?`, deviceID, last); err != nil {
+				return err
+			}
+		}
+		// A file that the Kobo has not downloaded yet has to be announced
+		// again: the address that it knows for it is one of the old pairing.
+		if _, err := q.Exec(`UPDATE device_books SET delivered_content_rev = COALESCE(downloaded_content_rev, 0),
+			download_state = 'none', download_content_rev = NULL, download_ranges = '[]', interrupted_count = 0
+			WHERE device_id = ? AND state = 'acked' AND downloaded_content_rev IS NOT delivered_content_rev`, deviceID); err != nil {
+			return err
+		}
+	}
+	_, err = q.Exec(`UPDATE devices SET revoked = 1 WHERE revoked = 0 AND `+others, deviceID)
 	return err
 }
 

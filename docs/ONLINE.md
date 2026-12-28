@@ -332,8 +332,8 @@ new IDs, and the Kobo would show them twice.
 On a NAS or another server with a `data` folder: stop the containers (`docker compose down`, or
 stop the project), quit the Windows app, and copy everything in its data folder
 (`%LOCALAPPDATA%\ebook_sync`) into the `data` folder next to docker-compose.yml. Start the
-containers again, and pair the Kobo from the browser. Its books keep their IDs, so they do not
-appear twice; the Kobo downloads them again from the server, five per Sync.
+containers again, and pair the Kobo from the browser. The server goes on where the Windows app
+stopped: the books on the Kobo stay as they are, and only what is new is sent.
 
 ebook_sync cannot yet take a library into a volume on Fly.io or Railway. There, remove
 ebook_sync's books on the Kobo before you pair it with the server, then add them in the browser.

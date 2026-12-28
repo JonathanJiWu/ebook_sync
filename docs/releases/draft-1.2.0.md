@@ -22,6 +22,10 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **The app warns before the disk with your library is full.**
 - **Quick with a large library.** With 5,000 books, adding one takes about a sixth of the time it did, and each step of a Sync about a tenth.
 
+**Your Kobo**
+
+- **Pairing a Kobo again changes only the way to it.** Before, it got every book again, those that you had removed from it too, and the update of a chapter that you were reading was no longer held back.
+
 **The app**
 
 - **It works with a keyboard, a screen reader and large text.** The focus is visible and stays where you are, messages are read out, and nothing sticks out of the page on a small screen.

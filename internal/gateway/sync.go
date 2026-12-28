@@ -83,6 +83,30 @@ func decodeToken(key []byte, deviceID, raw string) (tokenKind, syncToken) {
 	return tokValid, t
 }
 
+// earlierToken reads a token that the Kobo got when it was paired before. With
+// it, the Kobo still holds what it held then, and the ledger says what that
+// is (see library.TakeOver). The batch that it acknowledges is not one of this
+// pairing: what was in it is sent again, with addresses that work.
+func (g *Gateway) earlierToken(dev *Device, raw string) (tokenKind, syncToken) {
+	rows, err := g.S.DB.Query(`SELECT device_id, hmac_key FROM devices WHERE serial != ''
+		AND serial = (SELECT serial FROM devices WHERE device_id = ?1) AND device_id != ?1`, dev.ID)
+	if err != nil {
+		return tokInvalid, syncToken{}
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var key []byte
+		if rows.Scan(&id, &key) != nil {
+			continue
+		}
+		if kind, tok := decodeToken(key, id, raw); kind == tokValid {
+			return kind, tok
+		}
+	}
+	return tokInvalid, syncToken{}
+}
+
 func randomID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
@@ -107,6 +131,9 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 	now := g.nowString()
 	raw := r.Header.Get("X-Kobo-Synctoken")
 	kind, tok := decodeToken(dev.HMACKey, dev.ID, raw)
+	if kind == tokInvalid {
+		kind, tok = g.earlierToken(dev, raw)
+	}
 
 	storeTok := ""
 	sess, newIn, pages, newSession := "", 0, 0, true
