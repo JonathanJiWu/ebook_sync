@@ -20,6 +20,9 @@ func drawing(t *testing.T, svg string) string {
 	if cssLoads.MatchString(cssCode(out)) || strings.Contains(out, "evil.example") {
 		t.Errorf("it goes online: %s", out)
 	}
+	if err := CheckXML(bytes.NewReader(b)); err != nil {
+		t.Errorf("%v: %s", err, out)
+	}
 	d := xml.NewDecoder(bytes.NewReader(b))
 	root := true
 	for {
@@ -35,23 +38,6 @@ func drawing(t *testing.T, svg string) string {
 				t.Errorf("the image is not a drawing but %v: %s", e.Name, out)
 			}
 			root = false
-			seen := map[xml.Name]bool{}
-			for _, a := range e.Attr {
-				if (a.Name.Space == "xmlns" || a.Name.Local == "xmlns") && !namespaceOK("x", a.Value) {
-					t.Errorf("%q is not a namespace: %s", a.Value, out)
-				}
-				if a.Name.Space == "" || strings.Contains(a.Name.Space, ":") || a.Name.Space == "xmlns" {
-				} else {
-					t.Errorf("the prefix %s is not declared: %s", a.Name.Space, out)
-				}
-				if seen[a.Name] {
-					t.Errorf("attribute %s twice: %s", a.Name.Local, out)
-				}
-				seen[a.Name] = true
-			}
-			if !strings.Contains(e.Name.Space, ":") {
-				t.Errorf("the prefix %s is not declared: %s", e.Name.Space, out)
-			}
 		}
 	}
 }

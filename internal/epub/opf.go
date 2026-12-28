@@ -89,13 +89,14 @@ func FindPackage(files *Files) (*Package, []model.Finding, error) {
 	if p.Dir == "." {
 		p.Dir = ""
 	}
-	for _, c := range doc.Elements() {
-		if c.Is("", "package") {
-			p.Root = c
-		}
+	if roots := doc.Elements(); len(roots) > 0 && roots[0].Is("", "package") {
+		p.Root = roots[0]
 	}
 	if p.Root == nil {
 		return nil, nil, model.Rejectf("EPUB-003", model.RejectDamaged, "This book's package document has no <package> element.")
+	}
+	if p.Root.NS() == "" {
+		p.Root.Set("xmlns", NSOPF)
 	}
 	p.Version = strings.TrimSpace(p.Root.Get("version"))
 	if p.Version == "" {
@@ -342,13 +343,7 @@ func (p *Package) dcPrefix() string {
 	if pre, ok := p.Metadata.PrefixFor(NSDC); ok && pre != "" {
 		return pre
 	}
-	p.Metadata.Set("xmlns:dc", NSDC)
-	// Set stores it unprefixed; fix the name to xmlns:dc.
-	for i, a := range p.Metadata.Attr {
-		if a.Name.Space == "" && a.Name.Local == "xmlns:dc" {
-			p.Metadata.Attr[i].Name.Space, p.Metadata.Attr[i].Name.Local = "xmlns", "dc"
-		}
-	}
+	p.Metadata.declare("dc", NSDC)
 	return "dc"
 }
 

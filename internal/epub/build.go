@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"path"
 	"sort"
 	"strings"
 
@@ -238,6 +239,33 @@ func Lint(data []byte, opf string) []model.Finding {
 	}
 	if !found {
 		fail("LINT-007", "The finished book does not carry its ebook_sync identifier.")
+	}
+	chapters := map[string]bool{}
+	for _, it := range pkg.Items() {
+		if isContentType(it) {
+			chapters[it.Path] = true
+		}
+	}
+	for _, f := range zr.File {
+		switch strings.ToLower(path.Ext(f.Name)) {
+		case ".opf", ".ncx", ".xml", ".svg":
+		default:
+			if f.Name != opf && !chapters[f.Name] {
+				continue
+			}
+		}
+		r, err := f.Open()
+		if err == nil {
+			err = CheckXML(r)
+			r.Close()
+		}
+		switch {
+		case err == nil:
+		case chapters[f.Name]:
+			out = append(out, model.NewFinding("LINT-009", model.SevWarn, f.Name, "The Kobo may not show all of %s: it is not valid XML (%v).", f.Name, err))
+		default:
+			fail("LINT-008", "%s in the finished book is not valid XML (%v).", f.Name, err)
+		}
 	}
 	return out
 }

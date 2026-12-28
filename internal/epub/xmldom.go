@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // XKind is the kind of an XML node.
@@ -17,12 +21,11 @@ const (
 	XElement
 	XText
 	XComment
-	XProcInst
 )
 
 // XNode is a minimal XML DOM node that keeps the original namespace prefixes,
 // so documents round-trip without namespace rewriting. DTDs are dropped and
-// never expanded.
+// never expanded, and so are processing instructions.
 type XNode struct {
 	Kind     XKind
 	Prefix   string     // raw prefix of an element name
@@ -30,8 +33,7 @@ type XNode struct {
 	Attr     []xml.Attr // raw attributes: Name.Space is the prefix ("xmlns" for declarations)
 	Children []*XNode
 	Parent   *XNode
-	Data     string // text, comment or processing instruction content
-	Target   string // processing instruction target
+	Data     string // text or comment
 }
 
 // Well-known namespaces.
@@ -46,6 +48,12 @@ const (
 	NSXML    = "http://www.w3.org/XML/1998/namespace"
 )
 
+// wellKnown are prefixes that files use, and sometimes forget to declare.
+var wellKnown = map[string]string{
+	"opf": NSOPF, "dc": NSDC, "dcterms": "http://purl.org/dc/terms/", "xsi": "http://www.w3.org/2001/XMLSchema-instance",
+	"epub": NSEPUB, "xlink": NSXLink, "svg": NSSVG,
+}
+
 // Limits of an XML document: a package document, a table of contents, a list
 // of encrypted files or an SVG image. Real ones stay far below them.
 const (
@@ -54,10 +62,17 @@ const (
 	maxXMLDepth = 256
 )
 
+// xmlDeclaration matches the first line of an XML document. What it says about
+// the encoding is no longer true after ToUTF8, and readers stop at a version
+// other than 1.0.
+var xmlDeclaration = regexp.MustCompile(`^\s*<\?xml\s[^<>]*\?>`)
+
 // ParseXML parses an XML document leniently: HTML entities are allowed, other
-// encodings are converted to UTF-8, and characters that XML does not allow
-// are left out. External entities and DTD-defined entities are never
-// expanded.
+// encodings are converted to UTF-8, and what XML does not allow is left out:
+// some characters, a second attribute of the same name, prefixes that nobody
+// declared, and anything around the outermost element. So what comes out can
+// be read by the strictest reader. External entities and DTD-defined entities
+// are never expanded.
 func ParseXML(data []byte) (*XNode, error) {
 	if len(data) > MaxXMLBytes {
 		return nil, errXMLTooLarge
@@ -66,11 +81,10 @@ func ParseXML(data []byte) (*XNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := xml.NewDecoder(strings.NewReader(tidyComments(xmlText(string(data)))))
+	text := dropCharRefs(tidyComments(xmlText(string(data))))
+	d := xml.NewDecoder(strings.NewReader(text[len(xmlDeclaration.FindString(text)):]))
 	d.Strict = false
 	d.Entity = xml.HTMLEntity
-	// It is UTF-8 by now, whatever the declaration says.
-	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	doc := &XNode{Kind: XDocument}
 	cur := doc
 	depth, nodes := 0, 0
@@ -83,15 +97,15 @@ func ParseXML(data []byte) (*XNode, error) {
 		return nil
 	}
 	// Text can come in pieces (CDATA sections): they are joined once all are there.
-	var text *XNode
+	var words *XNode
 	var pieces []byte
 	endText := func() {
-		if text != nil {
-			text.Data = string(pieces)
-			text, pieces = nil, pieces[:0]
+		if words != nil {
+			words.Data = string(pieces)
+			words, pieces = nil, pieces[:0]
 		}
 	}
-	for {
+	for closed := false; !closed; {
 		tok, err := d.RawToken()
 		if err == io.EOF {
 			break
@@ -100,12 +114,12 @@ func ParseXML(data []byte) (*XNode, error) {
 			return nil, err
 		}
 		if t, ok := tok.(xml.CharData); ok {
-			if cur == doc && strings.TrimSpace(string(t)) == "" {
+			if cur == doc {
 				continue
 			}
-			if text == nil {
-				text = &XNode{Kind: XText}
-				if err := add(text); err != nil {
+			if words == nil {
+				words = &XNode{Kind: XText}
+				if err := add(words); err != nil {
 					return nil, err
 				}
 			}
@@ -119,8 +133,12 @@ func ParseXML(data []byte) (*XNode, error) {
 			if depth > maxXMLDepth {
 				return nil, errTooDeep
 			}
-			attrs := make([]xml.Attr, len(t.Attr))
-			copy(attrs, t.Attr)
+			attrs := make([]xml.Attr, 0, len(t.Attr))
+			for _, a := range t.Attr {
+				if !slices.ContainsFunc(attrs, func(b xml.Attr) bool { return a.Name == b.Name }) {
+					attrs = append(attrs, a)
+				}
+			}
 			n := &XNode{Kind: XElement, Prefix: t.Name.Space, Local: t.Name.Local, Attr: attrs}
 			if err := add(n); err != nil {
 				return nil, err
@@ -131,25 +149,118 @@ func ParseXML(data []byte) (*XNode, error) {
 				if p.Local == t.Name.Local && p.Prefix == t.Name.Space {
 					cur = p.Parent
 					depth--
+					closed = cur == doc
 					break
 				}
 			}
 		case xml.Comment:
 			err = add(&XNode{Kind: XComment, Data: string(t)})
-		case xml.ProcInst:
-			if t.Target == "xml" {
-				continue // we always write our own UTF-8 declaration
-			}
-			err = add(&XNode{Kind: XProcInst, Target: t.Target, Data: string(t.Inst)})
-		case xml.Directive:
-			// DOCTYPE and friends are dropped: nothing is ever loaded from a DTD.
+		case xml.ProcInst, xml.Directive:
+			// Such as a DOCTYPE: nothing is ever loaded from a DTD, nor from a
+			// stylesheet named in an instruction.
 		}
 		if err != nil {
 			return nil, err
 		}
 	}
 	endText()
+	doc.tidyPrefixes()
 	return doc, nil
+}
+
+// tidyPrefixes declares the well-known prefixes that a document forgot to
+// declare. Elements and attributes with others are left out.
+func (n *XNode) tidyPrefixes() {
+	declared := map[string]int{"xml": 1} // around the current element
+	missing := map[string]bool{}
+	known := func(prefix string) bool {
+		if prefix == "" || declared[prefix] > 0 {
+			return true
+		}
+		missing[prefix] = wellKnown[prefix] != ""
+		return missing[prefix]
+	}
+	var walk func(n *XNode)
+	walk = func(n *XNode) {
+		n.RemoveAll(func(c *XNode) bool {
+			if c.Kind != XElement {
+				return false
+			}
+			c.Attr = slices.DeleteFunc(c.Attr, func(a xml.Attr) bool {
+				switch {
+				case a.Name.Space == "xmlns":
+					return !namespaceOK(a.Name.Local, a.Value)
+				case a.Name.Space == "" && a.Name.Local == "xmlns":
+					return a.Value != "" && !namespaceOK("", a.Value)
+				}
+				return false
+			})
+			var here []string
+			for _, a := range c.Attr {
+				if a.Name.Space == "xmlns" {
+					here = append(here, a.Name.Local)
+					declared[a.Name.Local]++
+				}
+			}
+			gone := strings.Contains(c.Local, ":") || !known(c.Prefix)
+			if !gone {
+				var seen []xml.Name // with the namespace in place of the prefix
+				c.Attr = slices.DeleteFunc(c.Attr, func(a xml.Attr) bool {
+					if a.Name.Space == "" || a.Name.Space == "xmlns" {
+						return strings.Contains(a.Name.Local, ":")
+					}
+					if strings.Contains(a.Name.Local, ":") || !known(a.Name.Space) {
+						return true
+					}
+					name := xml.Name{Space: firstNonEmpty(c.LookupNS(a.Name.Space), wellKnown[a.Name.Space]), Local: a.Name.Local}
+					if slices.Contains(seen, name) {
+						return true
+					}
+					seen = append(seen, name)
+					return false
+				})
+				walk(c)
+			}
+			for _, p := range here {
+				declared[p]--
+			}
+			return gone
+		})
+	}
+	walk(n)
+	for _, root := range n.Elements() {
+		for _, p := range slices.Sorted(maps.Keys(missing)) {
+			if missing[p] {
+				root.declare(p, wellKnown[p])
+			}
+		}
+	}
+}
+
+// declare declares a prefix on an element, unless the element does.
+func (n *XNode) declare(prefix, ns string) {
+	name := xml.Name{Space: "xmlns", Local: prefix}
+	if !slices.ContainsFunc(n.Attr, func(a xml.Attr) bool { return a.Name == name }) {
+		n.Attr = append(n.Attr, xml.Attr{Name: name, Value: ns})
+	}
+}
+
+var charRefRE = regexp.MustCompile(`&#(?:[0-9]+|[xX][0-9a-fA-F]+);`)
+
+// dropCharRefs leaves out references to characters that XML does not allow,
+// such as "&#0;". Reading would stop there.
+func dropCharRefs(s string) string {
+	return charRefRE.ReplaceAllStringFunc(s, func(ref string) string {
+		digits, base := ref[2:len(ref)-1], 10
+		if digits[0] == 'x' || digits[0] == 'X' {
+			digits, base = digits[1:], 16
+		}
+		n, err := strconv.ParseUint(digits, base, 32)
+		if err != nil || n > unicode.MaxRune || n >= 0xD800 && n < 0xE000 || xmlText(string(rune(n))) == "" {
+			return ""
+		}
+		return ref
+	})
 }
 
 // xmlText leaves out the characters that XML does not allow. Form feeds and
@@ -237,7 +348,7 @@ func (n *XNode) render(b *bytes.Buffer) {
 	switch n.Kind {
 	case XDocument:
 		for i, c := range n.Children {
-			if i > 0 && c.Kind != XText {
+			if i > 0 {
 				b.WriteByte('\n')
 			}
 			c.render(b)
@@ -271,14 +382,6 @@ func (n *XNode) render(b *bytes.Buffer) {
 		escapeXML(b, n.Data, false)
 	case XComment:
 		b.WriteString("<!--" + xmlComment(n.Data) + "-->")
-	case XProcInst:
-		b.WriteString("<?")
-		b.WriteString(n.Target)
-		if n.Data != "" {
-			b.WriteByte(' ')
-			b.WriteString(strings.ReplaceAll(n.Data, "?>", "? >"))
-		}
-		b.WriteString("?>")
 	}
 }
 
@@ -336,17 +439,6 @@ func (n *XNode) LookupNS(prefix string) string {
 				return a.Value
 			}
 		}
-	}
-	// Lenient fallbacks for common undeclared prefixes.
-	switch prefix {
-	case "opf":
-		return NSOPF
-	case "dc":
-		return NSDC
-	case "epub":
-		return NSEPUB
-	case "xlink":
-		return NSXLink
 	}
 	return ""
 }
@@ -410,6 +502,11 @@ func (n *XNode) Set(local, value string) {
 		}
 	}
 	n.Attr = append(n.Attr, xml.Attr{Name: xml.Name{Local: local}, Value: value})
+}
+
+// Unset removes an unprefixed attribute.
+func (n *XNode) Unset(local string) {
+	n.Attr = slices.DeleteFunc(n.Attr, func(a xml.Attr) bool { return a.Name == xml.Name{Local: local} })
 }
 
 // Text returns the concatenated text content.

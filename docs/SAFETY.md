@@ -55,7 +55,9 @@ file, a bad firmware update and, rarely, a bad book.
 - **Books are checked** before they are sent. DRM-protected files are refused. Archives,
   chapters, images and fonts have size limits, and pages have limits on elements and nesting.
   Scripts and remote content are removed, and so are control characters in titles and other
-  text.
+  text. The table of contents is written anew and has at most 2,000 entries: a Libra 2 restarted
+  over a book with more than 5,000. Files that are none of the book's pages, pictures, fonts or
+  styles are left out.
 
 ## What can still go wrong
 

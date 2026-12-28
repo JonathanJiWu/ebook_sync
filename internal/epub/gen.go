@@ -185,7 +185,7 @@ func Generate(g GenBook) *Files {
 	if uid == "" {
 		uid = "urn:ebook-sync:generated"
 	}
-	files.Put("OEBPS/toc.ncx", buildNCX(uid, bookTitle, "OEBPS", entries))
+	files.Put("OEBPS/toc.ncx", buildNCX(uid, bookTitle, "OEBPS", entries, nil))
 	var meta strings.Builder
 	meta.WriteString("    <dc:identifier id=\"uid\">" + xmlAttrEscape(uid) + "</dc:identifier>\n")
 	meta.WriteString("    <dc:title>" + xmlAttrEscape(g.Title) + "</dc:title>\n")

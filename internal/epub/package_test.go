@@ -170,7 +170,7 @@ func TestUnlistedFiles(t *testing.T) {
 	svg := `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect id="r"/></svg>`
 	bmp := "BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00" + strings.Repeat("\x00", 24) + "\xff\x00\x00\x00"
 	b, pkg := finish(t, bookOf(t, opfOf("", pageItem, pageRef), map[string]string{
-		"c.xhtml": page, "i/pic.dat": pngOf(t, 10, 10), "i/a.svg": svg, "i/b.bmp": bmp, "i/notes.txt": "keep me", "x.js": "alert(1)",
+		"c.xhtml": page, "i/pic.dat": pngOf(t, 10, 10), "i/a.svg": svg, "i/b.bmp": bmp, "i/notes.txt": "nobody shows me", "x.js": "alert(1)",
 	}), true)
 	if s := string(b.Files.Get("i/a.svg")); strings.Contains(s, "alert") || !strings.Contains(s, `id="r"`) {
 		t.Errorf("the drawing is %q", s)
@@ -183,7 +183,7 @@ func TestUnlistedFiles(t *testing.T) {
 			t.Errorf("%s is listed as %+v", name, it)
 		}
 	}
-	if b.Files.Has("x.js") || !b.Files.Has("i/notes.txt") {
+	if b.Files.Has("x.js") || b.Files.Has("i/notes.txt") {
 		t.Errorf("the files are %v", b.Files.Order)
 	}
 
@@ -220,14 +220,14 @@ func TestStylesheetsWithOtherNames(t *testing.T) {
 	b, _ := finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="listed.style" media-type="text/css"/><item id="x" href="page.xpgt" media-type="application/vnd.adobe-page-template+xml"/>`, pageRef), map[string]string{
 		"c.xhtml": `<html><head><link rel="stylesheet" href="listed.style"/><link rel="alternate stylesheet" type="Text/CSS; charset=x" href="linked.dat?v=1"/>` +
 			`<link rel="stylesheet" type="application/vnd.adobe-page-template+xml" href="page.xpgt"/></head><body><p>x</p></body></html>`,
-		"listed.style": css, "linked.dat": css, "page.xpgt": `<ade:template xmlns:ade="x"/>`,
+		"listed.style": css, "linked.dat": css, "page.xpgt": `<ade:template xmlns:ade="http://ns.adobe.com/2006/ade"/>`,
 	}), true)
 	for _, name := range []string{"listed.style", "linked.dat"} {
 		if s := string(b.Files.Get(name)); strings.Contains(s, "evil") || !strings.Contains(s, "color: red") {
 			t.Errorf("%s is %q", name, s)
 		}
 	}
-	if s := string(b.Files.Get("page.xpgt")); s != `<ade:template xmlns:ade="x"/>` {
+	if s := string(b.Files.Get("page.xpgt")); !strings.Contains(s, `<ade:template xmlns:ade="http://ns.adobe.com/2006/ade"/>`) {
 		t.Errorf("Adobe's page template is not CSS: %q", s)
 	}
 }

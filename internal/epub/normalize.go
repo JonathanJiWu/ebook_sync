@@ -1,7 +1,6 @@
 package epub
 
 import (
-	"bytes"
 	"path"
 	"slices"
 	"sort"
@@ -9,7 +8,6 @@ import (
 
 	"github.com/JonathanJiWu/ebook_sync/internal/imaging"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
-	"github.com/pgaskin/kepubify/_/html/golang.org/x/net/html"
 )
 
 // Resource limits (plan section 4.3).
@@ -35,6 +33,8 @@ type Book struct {
 	FixedLayout bool
 	CoverPath   string // zip path of the cover image, "" if none
 	renames     map[string]string
+	pages       map[string]string // zip path of an image in the reading order -> the page made for it
+	checked     map[string]bool   // files that a step has read and found fit, or written: only they stay
 }
 
 // Open applies the safety gate to an EPUB file, parses its package and checks
@@ -57,7 +57,8 @@ func OpenFiles(files *Files) (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Book{Files: files, Pkg: pkg, DRM: drm, Docs: map[string]*Doc{}, Findings: findings, FixedLayout: pkg.FixedLayout(), renames: map[string]string{}}, nil
+	return &Book{Files: files, Pkg: pkg, DRM: drm, Docs: map[string]*Doc{}, Findings: findings, FixedLayout: pkg.FixedLayout(),
+		renames: map[string]string{}, pages: map[string]string{}, checked: map[string]bool{}}, nil
 }
 
 func (b *Book) warn(code, p, format string, args ...any) {
@@ -66,6 +67,12 @@ func (b *Book) warn(code, p, format string, args ...any) {
 
 func (b *Book) info(code, p, format string, args ...any) {
 	b.Findings = append(b.Findings, model.NewFinding(code, model.SevInfo, p, format, args...))
+}
+
+// put adds or replaces a file that may stay as it is now.
+func (b *Book) put(name string, data []byte) {
+	b.Files.Put(name, data)
+	b.checked[name] = true
 }
 
 // Normalize repairs, sanitizes and measures the book in place.
@@ -83,7 +90,8 @@ func (b *Book) Normalize() error {
 		return err
 	}
 	b.processStylesheets()
-	b.ensureNCX()
+	b.makeContents()
+	b.tidyOthers()
 	b.findCover()
 	b.fixPackage()
 	return nil
@@ -237,6 +245,7 @@ func (b *Book) cleanManifest() error {
 		case strings.HasPrefix(it.MediaType, "image/"):
 			if pages[it.ID] == nil {
 				pages[it.ID] = b.wrapImage(it)
+				b.pages[it.Path] = pages[it.ID].Path
 			}
 			ref.Set("idref", pages[it.ID].ID)
 			n++
@@ -291,11 +300,12 @@ func (b *Book) processImages() error {
 			if removed > 0 {
 				b.info("SAN-003", it.Path, "Removed %d script, animation or remote reference(s) from an SVG image.", removed)
 			}
-			b.Files.Put(it.Path, clean)
+			b.put(it.Path, clean)
 			continue
 		}
 		if f == "" {
 			b.warn("IMG-002", it.Path, "The image %s is in an unknown format and may not display.", it.Path)
+			b.checked[it.Path] = true
 			continue
 		}
 		w, h, _, err := imaging.Config(data)
@@ -308,6 +318,7 @@ func (b *Book) processImages() error {
 		}
 		if err != nil {
 			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
+			b.checked[it.Path] = true
 			continue
 		}
 		convert := f == imaging.WebP || f == imaging.BMP || f == imaging.TIFF
@@ -316,11 +327,13 @@ func (b *Book) processImages() error {
 			if mt := imaging.MediaType(f); mt != it.MediaType {
 				it.Node.Set("media-type", mt)
 			}
+			b.checked[it.Path] = true
 			continue
 		}
 		img, _, err := imaging.Decode(data)
 		if err != nil {
 			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
+			b.checked[it.Path] = true
 			continue
 		}
 		img = imaging.Fit(img, MaxImageSide, MaxImageSide)
@@ -338,6 +351,7 @@ func (b *Book) processImages() error {
 		}
 		if err != nil {
 			b.warn("IMG-003", it.Path, "The image %s could not be converted (%v).", it.Path, err)
+			b.checked[it.Path] = true
 			continue
 		}
 		if scale {
@@ -356,16 +370,8 @@ func (b *Book) processImages() error {
 			b.renames[it.Path] = np
 			it.Node.Set("href", Relative(b.Pkg.Dir, np))
 		}
-		b.Files.Put(np, out)
+		b.put(np, out)
 		it.Node.Set("media-type", imaging.MediaType(nf))
-	}
-	// Guide references are hrefs too.
-	if len(b.renames) > 0 {
-		for _, ref := range b.Pkg.Root.FindAll("", "reference") {
-			if nt, ok := b.renames[Resolve(b.Pkg.Dir, ref.Get("href"))]; ok {
-				ref.Set("href", Relative(b.Pkg.Dir, nt))
-			}
-		}
 	}
 	return nil
 }
@@ -412,6 +418,7 @@ func (b *Book) processFonts() {
 			b.Pkg.RemoveItem(it)
 			continue
 		}
+		b.checked[it.Path] = true
 		count++
 	}
 }
@@ -449,7 +456,7 @@ func (b *Book) processStylesheets() {
 	for _, name := range b.stylesheets() {
 		tooLarge := func() {
 			b.warn("CSS-001", name, "Removed the stylesheet %s because it is larger than %d MB, which can crash the reader. The book may look plainer.", name, MaxStylesheetBytes>>20)
-			b.Files.Put(name, nil)
+			b.put(name, nil)
 		}
 		if len(b.Files.Get(name)) > maxStylesheetInput {
 			tooLarge()
@@ -490,7 +497,7 @@ func (b *Book) processStylesheets() {
 		if st.Unsafe > 0 {
 			b.info("SAN-004", name, "Removed %d unsupported or unsafe rule(s) from a stylesheet.", st.Unsafe)
 		}
-		b.Files.Put(name, clean)
+		b.put(name, clean)
 	}
 }
 
@@ -520,7 +527,7 @@ func (b *Book) processDocs() error {
 			return err
 		}
 		b.Findings = append(b.Findings, findings...)
-		b.Files.Put(name, d.Bytes)
+		b.put(name, d.Bytes)
 		if listed[name] {
 			b.Docs[name] = d
 		}
@@ -545,209 +552,6 @@ func (b *Book) SpineTexts() []SpineText {
 		out = append(out, SpineText{Href: Relative(b.Pkg.Dir, it.Path), Paragraphs: d.Paragraphs, Markup: d.Bytes})
 	}
 	return out
-}
-
-// TOCEntry is one table-of-contents entry; Target is a zip path plus fragment.
-type TOCEntry struct {
-	Label    string
-	Target   string
-	Children []TOCEntry
-}
-
-// ensureNCX makes sure the book has an NCX table of contents, which Nickel uses
-// for KEPUBs. It is built from the EPUB 3 navigation document or the spine.
-func (b *Book) ensureNCX() {
-	var ncx *Item
-	if id := b.Pkg.Spine.Get("toc"); id != "" {
-		ncx = b.Pkg.ItemByID(id)
-	}
-	if ncx == nil {
-		for _, it := range b.Pkg.Items() {
-			if it.MediaType == "application/x-dtbncx+xml" {
-				ncx = it
-				break
-			}
-		}
-	}
-	if ncx != nil {
-		if doc, err := ParseXML(b.Files.Get(ncx.Path)); err == nil && doc.Find("", "navPoint") != nil {
-			b.Pkg.Spine.Set("toc", ncx.ID)
-			return
-		}
-	}
-	entries := b.navEntries()
-	if len(entries) == 0 {
-		for i, it := range b.Pkg.SpineItems() {
-			d := b.Docs[it.Path]
-			if d == nil || (d.TextChars == 0 && i > 0) {
-				continue
-			}
-			label := d.Title
-			if label == "" {
-				label = "Section " + itoa(len(entries)+1)
-			}
-			entries = append(entries, TOCEntry{Label: label, Target: it.Path})
-		}
-	}
-	if len(entries) == 0 {
-		return
-	}
-	zp := path.Join(b.Pkg.Dir, "toc.ncx")
-	if ncx != nil {
-		zp = ncx.Path
-	} else {
-		for i := 2; b.Files.Taken(zp); i++ {
-			zp = path.Join(b.Pkg.Dir, "toc-"+itoa(i)+".ncx")
-		}
-	}
-	title := ""
-	if t := b.Pkg.DC("title"); len(t) > 0 {
-		title = cleanText(t[0].Text())
-	}
-	uid := "urn:ebook-sync:generated"
-	if u := b.Pkg.UniqueIdentifier(); u != nil && cleanText(u.Text()) != "" {
-		uid = cleanText(u.Text())
-	}
-	b.Files.Put(zp, buildNCX(uid, title, dirOf(zp), entries))
-	if ncx == nil {
-		ncx = b.Pkg.AddItem(b.Pkg.UniqueID("ncx"), zp, "application/x-dtbncx+xml", "")
-	}
-	b.Pkg.Spine.Set("toc", ncx.ID)
-	b.info("EPUB-024", zp, "Generated a table of contents for the reader.")
-}
-
-// navEntries reads the EPUB 3 navigation document.
-func (b *Book) navEntries() []TOCEntry {
-	for _, it := range b.Pkg.Items() {
-		if !it.HasProperty("nav") {
-			continue
-		}
-		root, err := ParseHTML(b.Files.Get(it.Path))
-		if err != nil {
-			return nil
-		}
-		var navs []*html.Node
-		var find func(*html.Node)
-		find = func(n *html.Node) {
-			if n.Type == html.ElementNode && n.Data == "nav" {
-				navs = append(navs, n)
-			}
-			for c := n.FirstChild; c != nil; c = c.NextSibling {
-				find(c)
-			}
-		}
-		find(root)
-		var nav *html.Node
-		for _, n := range navs {
-			if strings.Contains(attr(n, "epub:type"), "toc") || strings.Contains(attrNS(n, "epub", "type"), "toc") {
-				nav = n
-				break
-			}
-		}
-		if nav == nil && len(navs) > 0 {
-			nav = navs[0]
-		}
-		if nav == nil {
-			return nil
-		}
-		dir := dirOf(it.Path)
-		var list func(ol *html.Node) []TOCEntry
-		list = func(ol *html.Node) []TOCEntry {
-			var out []TOCEntry
-			for li := ol.FirstChild; li != nil; li = li.NextSibling {
-				if li.Type != html.ElementNode || li.Data != "li" {
-					continue
-				}
-				var e TOCEntry
-				for c := li.FirstChild; c != nil; c = c.NextSibling {
-					if c.Type != html.ElementNode {
-						continue
-					}
-					switch c.Data {
-					case "a":
-						e.Label = NormalizeText(textOf(c))
-						if h := attr(c, "href"); h != "" && isLocalRef(h) {
-							frag := ""
-							if i := strings.IndexByte(h, '#'); i >= 0 {
-								frag = h[i:]
-							}
-							e.Target = Resolve(dir, h) + frag
-							if strings.HasPrefix(h, "#") {
-								e.Target = it.Path + h
-							}
-						}
-					case "span":
-						if e.Label == "" {
-							e.Label = NormalizeText(textOf(c))
-						}
-					case "ol":
-						e.Children = list(c)
-					}
-				}
-				if e.Target == "" && len(e.Children) > 0 {
-					e.Target = e.Children[0].Target
-				}
-				if e.Label != "" && e.Target != "" {
-					out = append(out, e)
-				}
-			}
-			return out
-		}
-		for c := nav.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.ElementNode && c.Data == "ol" {
-				return list(c)
-			}
-		}
-		return nil
-	}
-	return nil
-}
-
-func buildNCX(uid, title, ncxDir string, entries []TOCEntry) []byte {
-	var b bytes.Buffer
-	depth := 0
-	var measure func([]TOCEntry, int)
-	measure = func(es []TOCEntry, d int) {
-		for _, e := range es {
-			depth = max(depth, d)
-			measure(e.Children, d+1)
-		}
-	}
-	measure(entries, 1)
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
-	b.WriteString(`<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">` + "\n")
-	b.WriteString(`  <head>` + "\n")
-	b.WriteString(`    <meta name="dtb:uid" content="` + xmlAttrEscape(uid) + `"/>` + "\n")
-	b.WriteString(`    <meta name="dtb:depth" content="` + itoa(depth) + `"/>` + "\n")
-	b.WriteString(`    <meta name="dtb:totalPageCount" content="0"/>` + "\n")
-	b.WriteString(`    <meta name="dtb:maxPageNumber" content="0"/>` + "\n")
-	b.WriteString(`  </head>` + "\n")
-	b.WriteString(`  <docTitle><text>` + xmlAttrEscape(title) + `</text></docTitle>` + "\n")
-	b.WriteString(`  <navMap>` + "\n")
-	order := 0
-	var write func([]TOCEntry, string)
-	write = func(es []TOCEntry, indent string) {
-		for _, e := range es {
-			order++
-			target, frag := e.Target, ""
-			if i := strings.IndexByte(target, '#'); i >= 0 {
-				target, frag = target[:i], target[i:]
-			}
-			b.WriteString(indent + `<navPoint id="navpoint-` + itoa(order) + `" playOrder="` + itoa(order) + `">` + "\n")
-			b.WriteString(indent + `  <navLabel><text>` + xmlAttrEscape(e.Label) + `</text></navLabel>` + "\n")
-			b.WriteString(indent + `  <content src="` + xmlAttrEscape(Relative(ncxDir, target)+frag) + `"/>` + "\n")
-			inner := indent
-			if len(inner) < 20 { // it is only for people who look at the file
-				inner += "  "
-			}
-			write(e.Children, inner)
-			b.WriteString(indent + `</navPoint>` + "\n")
-		}
-	}
-	write(entries, "    ")
-	b.WriteString(`  </navMap>` + "\n")
-	b.WriteString(`</ncx>` + "\n")
-	return b.Bytes()
 }
 
 // findCover locates the cover image and marks it the way Nickel and Adobe expect.
@@ -820,8 +624,10 @@ func (b *Book) findCover() {
 	}
 }
 
-// fixPackage makes sure the package can carry the hub's identifier.
+// fixPackage takes out what leads nowhere, and makes sure the package can
+// carry the hub's identifier.
 func (b *Book) fixPackage() {
+	b.dropDeadReferences()
 	if b.Pkg.UniqueIdentifier() == nil {
 		b.Pkg.Root.Set("unique-identifier", BookIDElementID)
 		b.info("EPUB-025", b.Pkg.Path, "The book had no unique identifier; it now uses its ebook_sync identifier.")

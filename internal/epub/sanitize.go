@@ -122,7 +122,7 @@ var dropAttrs = map[string]bool{
 	"srcset": true, "imagesrcset": true, "action": true, "formaction": true, "background": true, "ping": true,
 	"dynsrc": true, "lowsrc": true, "codebase": true, "classid": true, "archive": true,
 	"manifest": true, "profile": true, "icon": true, "data": true, "autofocus": true,
-	"contenteditable": true, "sizes": true, "integrity": true, "crossorigin": true,
+	"contenteditable": true, "sizes": true, "integrity": true, "crossorigin": true, "poster": true,
 }
 
 // SVG attributes whose value is CSS that can refer to a file.
@@ -576,7 +576,7 @@ func (s *docSanitizer) attrs(n *html.Node, name string) {
 			if a.Val = strings.TrimSpace(clean); a.Val == "" {
 				continue
 			}
-		case key == "href", key == "src", key == "poster", key == "altimg":
+		case key == "href", key == "src", key == "altimg":
 			if !s.linkOK(n, name, &a) {
 				continue
 			}
