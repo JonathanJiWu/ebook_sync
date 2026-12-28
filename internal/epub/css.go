@@ -44,7 +44,7 @@ func SanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 		if tries == 3 {
 			return nil, st
 		}
-		out, found = sanitizeCSS(out, func(ref string) (string, bool) { return ref, isLocalRef(ref) || isDataImage(ref) })
+		out, found = sanitizeCSS(out, func(ref string) (string, bool) { return localRef("", ref, nil) })
 	}
 	return out, st
 }

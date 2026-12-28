@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/imaging"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 )
 
@@ -69,8 +70,8 @@ func DetectDRM(files *Files, pkg *Package) (DRMResult, error) {
 	// Kobo store KEPUBs keep the container readable but encrypt the chapters.
 	for _, it := range pkg.SpineItems() {
 		data := files.Get(it.Path)
-		if data == nil {
-			continue
+		if data == nil || imaging.Sniff(data) != "" {
+			continue // the reading order can have pictures in it
 		}
 		if looksEncrypted(data) {
 			return res, model.Rejectf("DRM-006", model.RejectDRM, drmMessage, "encrypted chapters, as in Kobo store books")

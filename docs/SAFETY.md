@@ -56,8 +56,9 @@ file, a bad firmware update and, rarely, a bad book.
   chapters, images and fonts have size limits, and pages have limits on elements and nesting.
   Scripts and remote content are removed, and so are control characters in titles and other
   text. The table of contents is written anew and has at most 2,000 entries: a Libra 2 restarted
-  over a book with more than 5,000. Files that are none of the book's pages, pictures, fonts or
-  styles are left out.
+  over a book with more than 5,000. A picture or font stays only if it really is one, and
+  pictures lose their notes and previews. Files that are none of the book's pages, pictures, fonts
+  or styles are left out.
 
 ## What can still go wrong
 

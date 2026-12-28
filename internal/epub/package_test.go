@@ -61,7 +61,6 @@ func finish(t *testing.T, data []byte, kepub bool) (*Book, *Package) {
 }
 
 const (
-	pngMagic = "\x89PNG\r\n\x1a\nnot really"
 	onePage  = `<html><body><p>x</p></body></html>`
 	pageItem = `<item id="c" href="c.xhtml" media-type="application/xhtml+xml"/>`
 	pageRef  = `<itemref idref="c"/>`
@@ -75,7 +74,7 @@ func TestOddCoverIDs(t *testing.T) {
 			meta := `<meta name="cover" content="` + id + `"/>`
 			// It names an image.
 			data := bookOf(t, opfOf(meta, pageItem+`<item id="`+id+`" href="i.png" media-type="image/png"/>`, pageRef),
-				map[string]string{"c.xhtml": onePage, "i.png": pngMagic})
+				map[string]string{"c.xhtml": onePage, "i.png": pngOf(t, 3, 4)})
 			b, pkg := finish(t, data, true)
 			if b.CoverPath != "i.png" {
 				t.Errorf("cover %q", b.CoverPath)
@@ -113,7 +112,7 @@ func TestFileListedTwice(t *testing.T) {
 			`<item id="d" href="d.xhtml" media-type="application/xhtml+xml"/>`,
 		`<itemref idref="c2"/><itemref idref="d"/>`),
 		map[string]string{
-			"i.png":   pngMagic,
+			"i.png":   pngOf(t, 3, 4),
 			"c.xhtml": `<html><body><nav><ol><li><a href="d.xhtml">The start</a></li></ol></nav></body></html>`,
 			"d.xhtml": onePage,
 		})
@@ -147,7 +146,7 @@ func TestFileListedTwice(t *testing.T) {
 // letter case: such an archive is refused, by ebook_sync too.
 func TestAddedNamesDoNotCollide(t *testing.T) {
 	data := bookOf(t, opfOf("", `<item id="i" href="i.png" media-type="image/png"/><item id="w" href="w.webp" media-type="image/webp"/>`, `<itemref idref="i"/>`),
-		map[string]string{"i.png": pngMagic, "w.webp": "", "TOC.ncx": "x", "EBSYNC-page-i.xhtml": onePage})
+		map[string]string{"i.png": pngOf(t, 3, 4), "w.webp": "", "TOC.ncx": "x", "EBSYNC-page-i.xhtml": onePage})
 	finish(t, data, true)
 }
 
@@ -190,10 +189,12 @@ func TestUnlistedFiles(t *testing.T) {
 	// 40,000 x 40,000 pixels: a reader could run out of memory.
 	big := []byte(pngOf(t, 10, 10))
 	copy(big[16:], "\x00\x00\x9c\x40\x00\x00\x9c\x40")
-	binary.BigEndian.PutUint32(big[29:], crc32.ChecksumIEEE(big[12:29]))
+	binary.BigEndian.PutUint32(big[29:], crcOf(big[12:29]))
 	// The same as a JPEG of a kind that only other programs can read.
 	arithmetic := "\xff\xd8\xff\xc9\x00\x0b\x08\x9c\x40\x9c\x40\x01\x01\x11\x00"
-	for name, pic := range map[string]string{"PNG": string(big), "JPEG": arithmetic} {
+	// A GIF that does not say so.
+	const lying = "GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff,\x00\x00\x00\x00\x40\x9c\x40\x9c\x00\x02\x02\x44\x01\x00;"
+	for name, pic := range map[string]string{"PNG": string(big), "JPEG": arithmetic, "GIF": lying} {
 		b, err := Open(bookOf(t, opfOf("", pageItem, pageRef), map[string]string{"c.xhtml": page, "i/pic.dat": pic}), DefaultLimits)
 		if err != nil {
 			t.Fatal(err)
@@ -204,6 +205,8 @@ func TestUnlistedFiles(t *testing.T) {
 		}
 	}
 }
+
+func crcOf(b []byte) uint32 { return crc32.ChecksumIEEE(b) }
 
 func pngOf(t *testing.T, w, h int) string {
 	t.Helper()

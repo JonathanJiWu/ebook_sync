@@ -12,10 +12,6 @@ import (
 
 // Resource limits (plan section 4.3).
 const (
-	MaxImageSide = 3200
-	MaxFontBytes = 10 << 20
-	MaxFonts     = 30
-
 	// The largest stylesheet that a book keeps, and that ebook_sync reads.
 	// Fonts inside a stylesheet make it large, but do not stay.
 	MaxStylesheetBytes = 2 << 20
@@ -271,156 +267,10 @@ func (b *Book) wrapImage(it *Item) *Item {
 	page := `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>` + xmlAttrEscape(name) + `</title><style type="text/css">body{margin:0;padding:0;text-align:center}img{max-width:100%;max-height:100%}</style></head>
-<body><div><img src="` + xmlAttrEscape(path.Base(it.Path)) + `" alt=""/></div></body></html>
+<body><div><img src="` + xmlAttrEscape(Relative(dir, it.Path)) + `" alt=""/></div></body></html>
 `
 	b.Files.Put(zp, []byte(page))
 	return b.Pkg.AddItem(b.Pkg.UniqueID("ebsync-page"), zp, "application/xhtml+xml", "")
-}
-
-// processImages checks image sizes, converts formats the reader may not
-// display and scales very large images down.
-func (b *Book) processImages() error {
-	for _, it := range b.Pkg.Items() {
-		data := b.Files.Get(it.Path)
-		if data == nil || isContentType(it) {
-			continue // a chapter with a drawing in it is not an image
-		}
-		f := imaging.Sniff(data)
-		if !strings.HasPrefix(it.MediaType, "image/") && f == "" {
-			continue
-		}
-		if f == imaging.SVG || it.MediaType == "image/svg+xml" {
-			clean, removed, err := SanitizeSVG(data, dirOf(it.Path), b.renames)
-			if err != nil {
-				b.warn("IMG-001", it.Path, "Removed an SVG image that cannot be parsed (%v).", err)
-				b.Files.Delete(it.Path)
-				b.Pkg.RemoveItem(it)
-				continue
-			}
-			if removed > 0 {
-				b.info("SAN-003", it.Path, "Removed %d script, animation or remote reference(s) from an SVG image.", removed)
-			}
-			b.put(it.Path, clean)
-			continue
-		}
-		if f == "" {
-			b.warn("IMG-002", it.Path, "The image %s is in an unknown format and may not display.", it.Path)
-			b.checked[it.Path] = true
-			continue
-		}
-		w, h, _, err := imaging.Config(data)
-		px := int64(w) * int64(h)
-		if px > b.Measured.MaxImagePixels {
-			b.Measured.MaxImagePixels = px
-		}
-		if px > imaging.MaxPixels {
-			return model.Rejectf("IMG-004", model.RejectTooLarge, "The image %s is %d megapixels; images over %d megapixels cannot be processed safely.", it.Path, px/1_000_000, imaging.MaxPixels/1_000_000)
-		}
-		if err != nil {
-			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
-			b.checked[it.Path] = true
-			continue
-		}
-		convert := f == imaging.WebP || f == imaging.BMP || f == imaging.TIFF
-		scale := max(w, h) > MaxImageSide
-		if !convert && !scale {
-			if mt := imaging.MediaType(f); mt != it.MediaType {
-				it.Node.Set("media-type", mt)
-			}
-			b.checked[it.Path] = true
-			continue
-		}
-		img, _, err := imaging.Decode(data)
-		if err != nil {
-			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
-			b.checked[it.Path] = true
-			continue
-		}
-		img = imaging.Fit(img, MaxImageSide, MaxImageSide)
-		var out []byte
-		nf := f
-		switch {
-		case f == imaging.JPEG:
-			out, err = imaging.EncodeJPEG(img, 85)
-		case f == imaging.WebP && !imaging.HasAlpha(img):
-			nf = imaging.JPEG
-			out, err = imaging.EncodeJPEG(img, 85)
-		default:
-			nf = imaging.PNG
-			out, err = imaging.EncodePNG(img)
-		}
-		if err != nil {
-			b.warn("IMG-003", it.Path, "The image %s could not be converted (%v).", it.Path, err)
-			b.checked[it.Path] = true
-			continue
-		}
-		if scale {
-			b.info("IMG-005", it.Path, "Scaled %s down from %dx%d to fit %d pixels.", it.Path, w, h, MaxImageSide)
-		}
-		np := it.Path
-		ext := map[string]string{imaging.JPEG: ".jpg", imaging.PNG: ".png"}[nf]
-		if nf != f {
-			stem := strings.TrimSuffix(it.Path, path.Ext(it.Path))
-			np = stem + ext
-			for i := 2; b.Files.Taken(np); i++ {
-				np = stem + "-" + itoa(i) + ext
-			}
-			b.info("IMG-006", it.Path, "Converted %s to %s so the reader can display it.", it.Path, strings.ToUpper(nf))
-			b.Files.Delete(it.Path)
-			b.renames[it.Path] = np
-			it.Node.Set("href", Relative(b.Pkg.Dir, np))
-		}
-		b.put(np, out)
-		it.Node.Set("media-type", imaging.MediaType(nf))
-	}
-	return nil
-}
-
-func hasFontExt(p string) bool {
-	switch strings.ToLower(path.Ext(p)) {
-	case ".ttf", ".otf", ".woff", ".woff2", ".ttc":
-		return true
-	}
-	return false
-}
-
-func fontMagicOK(b []byte) bool {
-	if len(b) < 4 {
-		return false
-	}
-	switch string(b[:4]) {
-	case "\x00\x01\x00\x00", "true", "OTTO", "wOFF", "wOF2", "ttcf", "typ1":
-		return true
-	}
-	return false
-}
-
-// processFonts enforces font limits; obfuscated fonts are left untouched.
-func (b *Book) processFonts() {
-	count := 0
-	for _, it := range b.Pkg.Items() {
-		if !isFontType(it.MediaType) && !hasFontExt(it.Path) {
-			continue
-		}
-		data := b.Files.Get(it.Path)
-		reason := ""
-		switch {
-		case len(data) > MaxFontBytes:
-			reason = "it is larger than 10 MB"
-		case !b.DRM.ObfuscatedFonts[it.Path] && !fontMagicOK(data):
-			reason = "it is not a valid font file"
-		case count >= MaxFonts:
-			reason = "the book has more than 30 fonts"
-		}
-		if reason != "" {
-			b.warn("FNT-001", it.Path, "Removed the font %s because %s; the reader will use its own font instead.", it.Path, reason)
-			b.Files.Delete(it.Path)
-			b.Pkg.RemoveItem(it)
-			continue
-		}
-		b.checked[it.Path] = true
-		count++
-	}
 }
 
 // stylesheets returns the files that are stylesheets, going by their names,
@@ -467,26 +317,7 @@ func (b *Book) processStylesheets() {
 			src = b.Files.Get(name)
 		}
 		dir := dirOf(name)
-		rw := func(ref string) (string, bool) {
-			if !isLocalRef(ref) {
-				return "", isDataImage(ref) && ref != ""
-			}
-			frag := ""
-			if i := strings.IndexByte(ref, '#'); i >= 0 {
-				frag = ref[i:]
-			}
-			if nt, ok := b.renames[Resolve(dir, ref)]; ok {
-				return Relative(dir, nt) + frag, true
-			}
-			return ref, true
-		}
-		clean, st := SanitizeCSS(src, func(ref string) (string, bool) {
-			v, ok := rw(ref)
-			if !ok && isDataImage(ref) {
-				return ref, true
-			}
-			return v, ok
-		})
+		clean, st := SanitizeCSS(src, func(ref string) (string, bool) { return localRef(dir, ref, b.renames) })
 		if len(clean) > MaxStylesheetBytes {
 			tooLarge()
 			continue

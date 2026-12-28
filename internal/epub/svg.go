@@ -23,22 +23,7 @@ func SanitizeSVG(data []byte, dir string, renames map[string]string) ([]byte, in
 		roots[0].Set("xmlns", NSSVG)
 	}
 	removed := 0
-	rewrite := func(ref string) (string, bool) {
-		if !isLocalRef(ref) {
-			return ref, isDataImage(ref)
-		}
-		if strings.HasPrefix(ref, "#") {
-			return ref, true
-		}
-		frag := ""
-		if i := strings.IndexByte(ref, '#'); i >= 0 {
-			frag = ref[i:]
-		}
-		if nt, ok := renames[Resolve(dir, ref)]; ok {
-			return Relative(dir, nt) + frag, true
-		}
-		return ref, true
-	}
+	rewrite := func(ref string) (string, bool) { return localRef(dir, ref, renames) }
 	css := func(src string) (string, bool) {
 		clean, st := SanitizeCSS([]byte(src), rewrite)
 		removed += st.Remote + st.Unsafe

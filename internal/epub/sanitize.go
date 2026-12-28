@@ -419,9 +419,11 @@ func (s *docSanitizer) element(n *html.Node) fate {
 			s.styles = append(s.styles, Resolve(s.dir, href))
 		}
 	case name == "img", name == "image":
-		if src := imageSource(n, name); src != "" && !isLocalRef(src) && !isDataImage(src) {
-			s.removed(src)
-			return drop
+		if src := imageSource(n, name); src != "" && !isLocalRef(src) {
+			if _, ok := dataImage(src); !ok {
+				s.removed(src)
+				return drop
+			}
 		}
 	}
 	s.attrs(n, name)
@@ -611,52 +613,44 @@ func (s *docSanitizer) linkOK(n *html.Node, name string, a *html.Attribute) bool
 	switch {
 	case v == "":
 		return true
-	case isLocalRef(v):
-		a.Val, _ = s.rewriteLocal(v)
-		return true
+	case isLocalRef(v), name == "img", name == "image":
+		if addr, ok := s.rewriteLocal(v); ok {
+			a.Val = addr
+			return true
+		}
 	case navigational && (strings.HasPrefix(lv, "http://") || strings.HasPrefix(lv, "https://") || strings.HasPrefix(lv, "mailto:")):
-		return true
-	case (name == "img" || name == "image") && isDataImage(v):
 		return true
 	}
 	s.removed(v)
 	return false
 }
 
-// rewriteLocal resolves a local reference and rewrites it if its target was
-// renamed. Remote references are refused.
+// rewriteLocal is localRef for this chapter.
 func (s *docSanitizer) rewriteLocal(ref string) (string, bool) {
+	return localRef(s.dir, ref, s.renames)
+}
+
+// localRef returns the address of a file in the book, as a page in dir has to
+// write it: files can have new names. A picture inside an address is checked.
+// ok is false for everything else, such as addresses on the internet.
+func localRef(dir, ref string, renames map[string]string) (addr string, ok bool) {
 	if !isLocalRef(ref) {
-		if isDataImage(ref) {
-			return ref, true
-		}
-		return "", false
+		return dataImage(ref)
 	}
-	if strings.HasPrefix(ref, "#") || len(s.renames) == 0 {
+	if strings.HasPrefix(ref, "#") || len(renames) == 0 {
 		return ref, true
 	}
 	frag := ""
 	if i := strings.IndexByte(ref, '#'); i >= 0 {
 		frag = ref[i:]
 	}
-	target := Resolve(s.dir, ref)
-	if nt, ok := s.renames[target]; ok {
-		return Relative(s.dir, nt) + frag, true
+	if nt, ok := renames[Resolve(dir, ref)]; ok {
+		return Relative(dir, nt) + frag, true
 	}
 	return ref, true
 }
 
 func isLocalRef(v string) bool { return !IsRemote(v) }
-
-func isDataImage(v string) bool {
-	lv := strings.ToLower(strings.TrimSpace(v))
-	for _, p := range []string{"data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp"} {
-		if strings.HasPrefix(lv, p) {
-			return true
-		}
-	}
-	return false
-}
 
 func attr(n *html.Node, key string) string {
 	for _, a := range n.Attr {

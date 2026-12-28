@@ -279,6 +279,7 @@ fuzz pipeline FuzzAnalyze        # any file
 fuzz mobi FuzzConvert            # Kindle files
 fuzz mobi FuzzPages              # the pages of a KF8 (AZW3) book
 fuzz txt FuzzConvert             # text files
+fuzz imaging FuzzTidy            # pictures
 fuzz pairing FuzzSetKeys         # the Kobo's settings file
 ```
 

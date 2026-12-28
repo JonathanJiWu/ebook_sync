@@ -10,6 +10,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and a list of contents at the start no longer turns into empty pages. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
 - **One odd or damaged book no longer stops ebook_sync.** Such a file could end the program, and again at every start when it was in your Kobo folder. It is now refused, with the reason, and everything else goes on.
 - **Books are cleaned more thoroughly.** Scripts, forms and links to pictures or fonts on the internet are taken out of every part of a book, without losing its text.
+- **Damaged pictures and fonts stay behind.** Of a damaged picture, the part that is left is shown. A book that begins with a picture instead of a page is no longer taken for a protected one.
 - **A long table of contents no longer strains the Kobo.** One with more than 2,000 entries is shortened evenly: a Kobo Libra 2 has restarted over a book with more than 5,000.
 - **Chapters arrive whole.** EPUB files may write an empty element in a short form, which ebook_sync misread: in some books, the rest of the chapter was missing. Labels in drawings are shown again. Old Kindle books got two line breaks for each one, so poems were stretched.
 - **Convert again.** Books already in your library keep the files they have. To give one the better conversion, click it, then *Convert again*: your Kobo gets it as an update.

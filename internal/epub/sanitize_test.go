@@ -128,7 +128,7 @@ func unsafeParts(t *testing.T, chapter []byte) []string {
 			case strings.HasPrefix(k, "on"):
 				bad = append(bad, view+": attribute "+k)
 			case k == "href" || k == "src" || k == "poster" || k == "altimg" || k == "data" || k == "background" || k == "action":
-				if IsRemote(url) && !link && !isDataImage(url) {
+				if pic, ok := dataImage(v); IsRemote(url) && !link && !(ok && pic == v) {
 					bad = append(bad, fmt.Sprintf("%s: %s=%q", view, k, v))
 				}
 			case k == "style", paintAttrs[k]:

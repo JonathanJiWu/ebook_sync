@@ -181,6 +181,9 @@ func Relative(fromDir, target string) string {
 	for k, s := range parts {
 		segs[k] = url.PathEscape(s)
 	}
+	if strings.Contains(segs[0], ":") {
+		segs[0] = "./" + segs[0] // what is before the colon is no protocol
+	}
 	return strings.Join(segs, "/")
 }
 

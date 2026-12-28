@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/text/encoding/charmap"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
@@ -220,7 +221,7 @@ func TestKF8(t *testing.T) {
 	if err := jpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 300, 400)), nil); err != nil {
 		t.Fatal(err)
 	}
-	font := append([]byte("OTTO"), bytes.Repeat([]byte("glyphs "), 500)...)
+	font := goregular.TTF
 	css := `@font-face { font-family: "Own"; src: url(` + testbooks.KindleEmbed(2) + `); }` + "\n" + `h1 { font-family: "Own"; }`
 	drawing := `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 400" width="100%" height="100%">` +
 		`<image width="300" height="400" xlink:href="` + testbooks.KindleEmbed(1) + `?mime=image/jpeg"/></svg>`
