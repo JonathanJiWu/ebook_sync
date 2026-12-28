@@ -31,6 +31,28 @@ jobs:
       - name: Race detector
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...
+      - name: Repeat the book tests
+        # A fault in Go's compiler or runtime shows only now and then: with
+        # Go 1.26.0 one run on Windows stopped with "found pointer to free
+        # object". Four at a time, about a minute.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go test -c -o "$RUNNER_TEMP/books.test.exe" ./internal/pipeline
+          cd internal/pipeline
+          pids=()
+          for n in 1 2 3 4; do
+            "$RUNNER_TEMP/books.test.exe" -test.count=40 > "$RUNNER_TEMP/books-$n.txt" 2>&1 &
+            pids+=($!)
+          done
+          bad=0
+          for n in 1 2 3 4; do
+            if wait "${pids[$((n - 1))]}"; then tail -n 1 "$RUNNER_TEMP/books-$n.txt"; continue; fi
+            bad=1
+            echo "::error::run $n of the book tests stopped"
+            grep -m 5 -E 'fatal error|panic:|marked free|FAIL|unexpected' "$RUNNER_TEMP/books-$n.txt"
+          done
+          exit $bad
 
   app:
     # Builds ebsync, starts it the way double-clicking does, and drives the
