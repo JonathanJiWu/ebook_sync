@@ -174,9 +174,7 @@ func Fit(img image.Image, maxW, maxH int) image.Image {
 	}
 	scale := min(float64(maxW)/float64(w), float64(maxH)/float64(h))
 	nw, nh := max(1, int(float64(w)*scale+0.5)), max(1, int(float64(h)*scale+0.5))
-	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, b, draw.Src, nil)
-	return dst
+	return shrink(img, nw, nh)
 }
 
 // Flatten composites img onto white, removing transparency.
