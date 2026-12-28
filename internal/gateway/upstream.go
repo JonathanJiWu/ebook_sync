@@ -136,7 +136,11 @@ func (g *Gateway) stripHubIDs(body []byte) ([]byte, bool) {
 // list: the Kobo saves some of these keys in its settings, and one left out
 // has been seen to be wiped there (P10).
 func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *Device) {
-	res := g.fetchResources(r)
+	res, old := g.fetchResources(r)
+	if res == nil && old != nil {
+		old.passOn(w)
+		return
+	}
 	if res == nil {
 		g.trouble(dev.ID, "store_unreachable", "the Kobo store could not be reached; it is needed once before the first Sync")
 		g.L.Changed()
@@ -153,9 +157,30 @@ func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *De
 
 const resourcesKey = "kobo_resources"
 
-// fetchResources returns the store's Resources, the last copy if the store
-// cannot be reached now, or nil if it never could be.
-func (g *Gateway) fetchResources(r *http.Request) map[string]any {
+// oldSignIn is what the store answers (401) when the Kobo's sign-in has run
+// out. The Kobo gets it as it is, renews its sign-in and asks again.
+type oldSignIn struct {
+	header http.Header
+	body   []byte
+}
+
+func readOldSignIn(resp *http.Response) *oldSignIn {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return &oldSignIn{resp.Header, body}
+}
+
+func (o *oldSignIn) passOn(w http.ResponseWriter) {
+	if v := o.header.Values("Www-Authenticate"); len(v) > 0 {
+		w.Header()["Www-Authenticate"] = v
+	}
+	writeBody(w, http.StatusUnauthorized, o.header.Get("Content-Type"), o.body)
+}
+
+// fetchResources returns the store's Resources, or the last copy if the store
+// does not give them now. If there never was one, it returns nil, and the
+// store's answer if the Kobo's sign-in was the reason.
+func (g *Gateway) fetchResources(r *http.Request) (map[string]any, *oldSignIn) {
+	var old *oldSignIn
 	ctx, cancel := context.WithTimeout(r.Context(), g.cfg.UpstreamTimeout)
 	defer cancel()
 	resp, err := g.client.Do(g.upstreamRequest(ctx, r, http.MethodGet, "/v1/initialization", nil))
@@ -172,13 +197,16 @@ func (g *Gateway) fetchResources(r *http.Request) map[string]any {
 			g.resMu.Lock()
 			g.resources = body.Resources
 			g.resMu.Unlock()
-			return body.Resources
+			return body.Resources, nil
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			old = readOldSignIn(resp)
 		}
 		g.log.Warn("store initialization failed", "status", resp.StatusCode)
 	} else {
 		g.log.Warn("store initialization failed", "err", err)
 	}
-	return g.cachedResources()
+	return g.cachedResources(), old
 }
 
 func (g *Gateway) cachedResources() map[string]any {

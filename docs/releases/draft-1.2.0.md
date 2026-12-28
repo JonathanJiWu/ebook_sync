@@ -30,6 +30,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 **Your Kobo**
 
 - **Pairing a Kobo again changes only the way to it.** Before, it got every book again, those that you had removed from it too, and the update of a chapter that you were reading was no longer held back.
+- **The first Sync also works when the Kobo's sign-in at the store has run out.** The Kobo renews it by itself, now that it is told.
 
 **The app**
 

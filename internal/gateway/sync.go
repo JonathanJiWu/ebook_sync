@@ -234,11 +234,9 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 	}
 
 	// The hub has nothing to send: this page belongs to the store.
-	page, status := g.storeSync(r, storeTok)
-	if status == http.StatusUnauthorized {
-		// Pass the 401 through so Nickel refreshes its store credentials and
-		// retries with the same token.
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"Error": "Unauthorized"})
+	page, old := g.storeSync(r, storeTok)
+	if old != nil {
+		old.passOn(w) // the Kobo asks again with the same token
 		return
 	}
 	body := []byte("[]")
@@ -364,9 +362,9 @@ type storePage struct {
 
 // storeSync asks the Kobo store for its next sync page. It returns nil on
 // any failure, so the hub's part still works when the store is down.
-func (g *Gateway) storeSync(r *http.Request, storeTok string) (*storePage, int) {
+func (g *Gateway) storeSync(r *http.Request, storeTok string) (*storePage, *oldSignIn) {
 	if r.Header.Get("Authorization") == "" {
-		return nil, 0
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), g.cfg.UpstreamTimeout)
 	defer cancel()
@@ -378,27 +376,27 @@ func (g *Gateway) storeSync(r *http.Request, storeTok string) (*storePage, int) 
 	resp, err := g.client.Do(req)
 	if err != nil {
 		g.log.Warn("store sync failed", "err", err)
-		return nil, 0
+		return nil, nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, http.StatusUnauthorized
+		return nil, readOldSignIn(resp)
 	}
 	if resp.StatusCode != http.StatusOK {
 		g.log.Warn("store sync failed", "status", resp.StatusCode)
-		return nil, resp.StatusCode
+		return nil, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return nil, 0
+		return nil, nil
 	}
 	var arr []json.RawMessage
 	if json.Unmarshal(body, &arr) != nil {
 		g.log.Warn("store sync returned something other than a JSON array")
-		return nil, 0
+		return nil, nil
 	}
 	if bytes.TrimSpace(body)[0] != '[' {
-		return nil, 0
+		return nil, nil
 	}
 	p := &storePage{Body: body, Token: resp.Header.Get("X-Kobo-Synctoken"), More: resp.Header.Get("X-Kobo-Sync") == "continue",
 		Headers: http.Header{}}
@@ -408,5 +406,5 @@ func (g *Gateway) storeSync(r *http.Request, storeTok string) (*storePage, int) 
 			p.Headers[k] = v
 		}
 	}
-	return p, http.StatusOK
+	return p, nil
 }

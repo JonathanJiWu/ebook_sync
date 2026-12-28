@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -711,6 +712,47 @@ func TestFirstSyncNeedsTheStore(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &init) != nil || init.Resources["store_only_key"] != "kept" {
 		t.Fatalf("a restarted hub with the store down: %d %s", rec.Code, rec.Body)
 	}
+}
+
+// A Kobo whose sign-in at the store has run out must be told so, in the store's
+// own words: it then renews the sign-in and asks again. That goes for its first
+// Sync through the hub too, when there is no copy of the Resources yet.
+func TestOldSignIn(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Waiting", 42, nil)
+	refused := func(path string) {
+		t.Helper()
+		resp, body, err := e.dev.Do(http.MethodGet, path, nil, map[string]string{"X-Kobo-SyncToken": e.dev.Token})
+		if err != nil || resp.StatusCode != http.StatusUnauthorized || string(body) != kobosim.SignInAgain || resp.Header.Get("Www-Authenticate") != "Bearer" {
+			t.Fatalf("%s with an old sign-in: %v %s %v", path, resp, body, err)
+		}
+	}
+	refresh := func() {
+		t.Helper()
+		if resp, _, err := e.dev.Do(http.MethodPost, "/v1/auth/refresh", []byte(`{"RefreshToken":"r"}`), nil); err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("refresh: %v %v", resp, err)
+		}
+	}
+	e.store.ExpireAuth()
+	refused("/v1/initialization")
+	if evs, err := e.lib.Events("", 5); err != nil || slices.ContainsFunc(evs, func(ev library.EventRow) bool { return ev.Kind == "store_unreachable" }) {
+		t.Errorf("the store answered, but the app says that it could not be reached: %+v %v", evs, err)
+	}
+	refresh()
+	e.sync()
+	if e.dev.Books[id] == nil {
+		t.Fatal("the book did not arrive")
+	}
+
+	// Later, the copy of the Resources is good enough, and the Sync says it.
+	e.store.ExpireAuth()
+	if err := e.dev.Init(); err != nil {
+		t.Fatal(err)
+	}
+	refused("/v1/library/sync")
+	refresh()
+	e.sync()
+	e.checkConsistent()
 }
 
 // Every reply the hub writes says its length: Go sends a reply over 2 KiB

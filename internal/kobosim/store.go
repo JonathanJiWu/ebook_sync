@@ -49,7 +49,10 @@ func (s *Store) Close() { s.Server.Close() }
 // SetDown makes the store fail every request (unreachable).
 func (s *Store) SetDown(v bool) { s.mu.Lock(); s.down = v; s.mu.Unlock() }
 
-// ExpireAuth makes the next sync answer 401 until the device refreshes.
+// SignInAgain is what the store says when the device's sign-in has run out.
+const SignInAgain = `{"ResponseStatus":{"ErrorCode":"ExpiredToken","Message":"Token has expired"}}`
+
+// ExpireAuth makes the store answer 401 until the device refreshes its sign-in.
 func (s *Store) ExpireAuth() { s.mu.Lock(); s.expired = true; s.mu.Unlock() }
 
 // AddBook adds a purchase.
@@ -91,6 +94,13 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
+	if expired && !strings.HasPrefix(r.URL.Path, "/v1/auth/") || r.URL.Path == "/v1/library/sync" && r.Header.Get("Authorization") == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Www-Authenticate", "Bearer")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, SignInAgain)
+		return
+	}
 	switch {
 	case r.URL.Path == "/v1/initialization":
 		reply(map[string]any{"Resources": map[string]any{
@@ -106,10 +116,6 @@ func (s *Store) serve(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		reply(map[string]any{"AccessToken": "store-access-token", "RefreshToken": "r", "TokenType": "Bearer", "TrackingId": "t", "UserKey": "u"})
 	case r.URL.Path == "/v1/library/sync":
-		if expired || r.Header.Get("Authorization") == "" {
-			http.Error(w, `{"Error":"unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
 		off := 0
 		if t := r.Header.Get("X-Kobo-Synctoken"); t != "" {
 			n, err := strconv.Atoi(strings.TrimPrefix(t, "store:"))
