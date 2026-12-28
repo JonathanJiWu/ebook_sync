@@ -145,7 +145,7 @@ func (l *Library) repair(rec *model.RevisionRecord) error {
 	if err != nil {
 		return err
 	}
-	res, err := l.publishBuild(r, req, b.BookID, true)
+	res, err := l.publishBuild(r, req, b.BookID, true, nil)
 	if err != nil {
 		return err
 	}

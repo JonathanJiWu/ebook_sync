@@ -1,6 +1,7 @@
 package library
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,8 @@ type IngestRequest struct {
 	ForceNew    bool   // the user chose to add a separate book
 
 	renderer string // with UpdateOf: switch the book to this renderer_pref
+	question int64  // the row of the question that this answers
+	tries    int    // how often another program came first
 }
 
 // IngestResult tells the caller what happened.
@@ -90,15 +93,17 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	srcSHA := store.SHA256Hex(req.Data)
 	res := &IngestResult{}
 	finish := func() (*IngestResult, error) { return l.finish(req, srcSHA, res) }
-	// Rule 1: the exact file is already known. A book the Trash no longer
-	// gives back does not count.
-	if req.UpdateOf == "" && !req.ForceNew {
-		var bookID, status string
-		var rev int
-		err := l.S.DB.QueryRow(`SELECT r.book_id, b.status, r.rev FROM revisions r JOIN books b ON b.book_id = r.book_id
-			WHERE r.source_sha256 = ? AND NOT (b.status = 'trashed' AND COALESCE(b.restorable_until, '9') < ?)
-			ORDER BY (b.status = 'active') DESC, r.rev DESC LIMIT 1`, srcSHA, model.FormatTime(l.now())).Scan(&bookID, &status, &rev)
-		if err == nil {
+	seen, err := lastChange(l.S.DB)
+	if err != nil {
+		return nil, err
+	}
+	// Rule 1: the exact file is already known.
+	if req.UpdateOf == "" {
+		bookID, status, rev, err := l.sameFile(l.S.DB, srcSHA, req.ForceNew)
+		if err != nil {
+			return nil, err
+		}
+		if bookID != "" {
 			res.BookID, res.Rev = bookID, rev
 			res.Outcome, res.Message = OutcomeDuplicate, "Already in your library."
 			repaired, err := l.mend(bookID, rev, req.Data)
@@ -143,7 +148,7 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 		target = b.BookID
 	case req.ForceNew:
 	default:
-		m, err := l.resolveIdentity(r, req)
+		m, err := l.resolveIdentity(l.S.DB, r, req)
 		if err != nil {
 			return nil, err
 		}
@@ -158,16 +163,27 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 			}
 			res.Outcome, res.Reason, res.Candidate = OutcomeNeedsInput, m.reason, m.bookID
 			res.Message = m.message
+			if req.TxtEncoding != "" { // the answer to the question before this one
+				res.Options = map[string]any{"encoding": req.TxtEncoding}
+			}
 			return finish()
 		case matchUpdate:
 			target = m.bookID
 		}
 	}
 	bookID := target
-	if bookID == "" {
-		bookID = store.NewUUID()
+	var stillNew func(*sql.Tx) error
+	if target == "" {
+		if bookID, err = l.newBookID(srcSHA); err != nil {
+			return nil, err
+		}
+		stillNew = func(tx *sql.Tx) error { return l.stillNew(tx, seen, r, req, srcSHA) }
 	}
-	pub, err := l.publishBuild(r, req, bookID, target != "")
+	pub, err := l.publishBuild(r, req, bookID, target != "", stillNew)
+	if errors.Is(err, errOvertaken) && req.renderer == "" && req.tries < maxTries {
+		req.tries++
+		return l.ingest(req)
+	}
 	if err != nil {
 		res.problem(err, "The book could not be published")
 		return finish()
@@ -185,6 +201,73 @@ func (l *Library) Refuse(req IngestRequest, err error) (*IngestResult, error) {
 	res := &IngestResult{}
 	res.problem(err, "The file could not be read")
 	return l.finish(req, "", res)
+}
+
+// maxTries is how often a file is looked at again because another program
+// changed the library meanwhile.
+const maxTries = 5
+
+// errOvertaken says that another program (ebsync add, while the app runs) has
+// changed the library since it was decided what to do with a file.
+var errOvertaken = errors.New("the book changed while this version was being built; try again")
+
+// lastChange is the number of the last change to the books of the library.
+func lastChange(q store.Queryer) (seq int64, err error) {
+	err = q.QueryRow(`SELECT COALESCE(MAX(change_seq), 0) FROM changes`).Scan(&seq)
+	return seq, err
+}
+
+// sameFile finds the book that has a file as one of its versions, "" if there
+// is none. A book in the Trash counts as long as it can be restored, but not
+// for a user who wants a separate book.
+func (l *Library) sameFile(q store.Queryer, srcSHA string, separate bool) (bookID, status string, rev int, err error) {
+	err = q.QueryRow(`SELECT r.book_id, b.status, r.rev FROM revisions r JOIN books b ON b.book_id = r.book_id
+		WHERE r.source_sha256 = ? AND NOT (b.status = 'trashed' AND (? OR COALESCE(b.restorable_until, '9') < ?))
+		ORDER BY (b.status = 'active') DESC, r.rev DESC LIMIT 1`, srcSHA, separate, model.FormatTime(l.now())).Scan(&bookID, &status, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return bookID, status, rev, err
+}
+
+// newBookID makes the ID of a new book from its file: a library gives the
+// same file the same ID. So a book whose record was lost (see store.Recover)
+// is still the same one to the Kobos that have it, when its file is added
+// again. Only the file of a book that was deleted gets another ID: the Kobos
+// are told to remove the old one.
+func (l *Library) newBookID(srcSHA string) (string, error) {
+	sum := sha256.Sum256([]byte("book:" + l.S.LibraryID() + ":" + srcSHA))
+	id, taken := store.UUID(4, [16]byte(sum[:16])), false
+	err := l.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM books WHERE book_id = ?)`, id).Scan(&taken)
+	if taken {
+		id = store.NewUUID()
+	}
+	return id, err
+}
+
+// stillNew makes sure, when a new book is about to be published, that it is
+// one: another program may have added the same book since the change that was
+// the last one when it was decided.
+func (l *Library) stillNew(tx *sql.Tx, seen int64, r *pipeline.Result, req IngestRequest, srcSHA string) error {
+	last, err := lastChange(tx)
+	if err != nil || last == seen {
+		return err
+	}
+	same, _, _, err := l.sameFile(tx, srcSHA, req.ForceNew)
+	if err != nil {
+		return err
+	}
+	if same != "" {
+		return errOvertaken
+	}
+	if req.ForceNew {
+		return nil
+	}
+	m, err := l.resolveIdentity(tx, r, req)
+	if err == nil && m.kind != matchNew {
+		err = errOvertaken
+	}
+	return err
 }
 
 // finish records what happened to a file.
@@ -214,13 +297,53 @@ func (l *Library) recordIntake(req IngestRequest, srcSHA string, res *IngestResu
 		b, _ := json.Marshal(res.Options)
 		opts = string(b)
 	}
-	r, err := l.S.DB.Exec(`INSERT INTO intake(at, filename, origin_path, source_sha256, created_by, outcome, reason, candidate, options, book_id, rev, message)
-		VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, 0), ?)`,
-		now, req.Filename, req.OriginPath, srcSHA, req.CreatedBy, res.Outcome, res.Reason, res.Candidate, opts, res.BookID, res.Rev, res.Message)
+	var id int64
+	err := l.tx(func(tx *sql.Tx) error {
+		row := *res
+		if res.Outcome == OutcomeNeedsInput {
+			// However often a file arrives, there is one question about it.
+			err := tx.QueryRow(`UPDATE intake SET at = ?, filename = ?, reason = ?, candidate = NULLIF(?, ''), options = ?, message = ?
+				WHERE id = COALESCE(NULLIF(?, 0), (SELECT MAX(id) FROM intake WHERE outcome = ? AND source_sha256 = ?)) RETURNING id`,
+				now, req.Filename, res.Reason, res.Candidate, opts, res.Message, req.question, OutcomeNeedsInput, srcSHA).Scan(&id)
+			switch {
+			case err == nil && req.question != 0: // the answer led to another question
+				return nil
+			case err == nil:
+				row, opts = IngestResult{Outcome: OutcomeDuplicate, Message: "This file is waiting for your decision already."}, ""
+			case !errors.Is(err, sql.ErrNoRows):
+				return err
+			}
+		}
+		r, err := tx.Exec(`INSERT INTO intake(at, filename, origin_path, source_sha256, created_by, outcome, reason, candidate, options, book_id, rev, message)
+			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), NULLIF(?, 0), ?)`,
+			now, req.Filename, req.OriginPath, srcSHA, req.CreatedBy, row.Outcome, row.Reason, row.Candidate, opts, row.BookID, row.Rev, row.Message)
+		if err == nil && id == 0 {
+			id, err = r.LastInsertId()
+		}
+		if err == nil && (res.Outcome == OutcomePublished || res.Outcome == OutcomeDuplicate) {
+			err = settle(tx, srcSHA, res)
+		}
+		return err
+	})
+	return id, err
+}
+
+// placesOf selects the places in the Kobo folder where a file was last seen.
+const placesOf = `SELECT i.origin_path FROM intake i WHERE i.source_sha256 = ? AND i.origin_path IS NOT NULL
+	AND NOT EXISTS (SELECT 1 FROM intake later WHERE later.origin_path = i.origin_path AND later.id > i.id)`
+
+// settle closes what was asked about a file that is in the library now.
+func settle(tx *sql.Tx, srcSHA string, res *IngestResult) error {
+	r, err := tx.Exec(`UPDATE intake SET outcome = ?, message = ? WHERE outcome = ? AND source_sha256 = ?`,
+		OutcomeResolved, "Resolved: "+res.Message, OutcomeNeedsInput, srcSHA)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	return r.LastInsertId()
+	if n, err := r.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE watched_files SET book_id = ? WHERE path IN (`+placesOf+`)`, res.BookID, srcSHA)
+	return err
 }
 
 // encodingPreviews decodes a piece of a file in each candidate encoding.
@@ -255,10 +378,10 @@ type match struct {
 
 // resolveIdentity applies plan section 5.1 rules 2-6. It runs for every new
 // book, so it must not read the record of every other one.
-func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match, error) {
+func (l *Library) resolveIdentity(q store.Queryer, r *pipeline.Result, req IngestRequest) (match, error) {
 	// find returns active books that a condition is true of.
 	find := func(condition string, args ...any) ([]*Book, error) {
-		return l.booksWhere(nil, `b.status = 'active' AND `+condition, args...)
+		return l.booksWhere(q, `b.status = 'active' AND `+condition, args...)
 	}
 	// Rule 2: same text as a live book's current revision.
 	if r.Text.Chars >= MinFingerprintText {
@@ -293,7 +416,7 @@ func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match,
 		// version is one of the book whose text is most like its own.
 		b, sim := candidates[0], -1.0
 		for _, c := range candidates {
-			if s := l.similarity(c, r); s > sim {
+			if s := similarity(q, c, r); s > sim {
 				b, sim = c, s
 			}
 		}
@@ -304,7 +427,7 @@ func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match,
 			message: fmt.Sprintf("This file looks like a new version of %q, but its text is very different (%.0f%% similar). Update that book, or add this as a separate book?", b.Rec.Metadata.Title, sim*100)}, nil
 	}
 	// Rule 5: same title and primary author.
-	titles, err := l.activeTitles()
+	titles, err := l.activeTitles(q)
 	if err != nil {
 		return match{}, err
 	}
@@ -318,10 +441,10 @@ func (l *Library) resolveIdentity(r *pipeline.Result, req IngestRequest) (match,
 	return match{kind: matchNew}, nil
 }
 
-func (l *Library) similarity(b *Book, r *pipeline.Result) float64 {
+func similarity(q store.Queryer, b *Book, r *pipeline.Result) float64 {
 	var mh string
 	var chars int
-	_ = l.S.DB.QueryRow(`SELECT minhash, text_chars FROM revisions WHERE book_id = ? AND rev = ?`, b.BookID, b.CurrentRev).Scan(&mh, &chars)
+	_ = q.QueryRow(`SELECT minhash, text_chars FROM revisions WHERE book_id = ? AND rev = ?`, b.BookID, b.CurrentRev).Scan(&mh, &chars)
 	if chars < MinFingerprintText || r.Text.Chars < MinFingerprintText {
 		return 0
 	}
@@ -424,8 +547,8 @@ func (t bookTitle) like(other bookTitle) bool {
 // activeTitles returns the titles of the active books, the one that changed
 // last first. It keeps them, and reads the record of a book only when the
 // book is new or has a new version.
-func (l *Library) activeTitles() ([]bookTitle, error) {
-	rows, err := l.S.DB.Query(`SELECT book_id, current_rev FROM books WHERE status = 'active' ORDER BY updated_at DESC, book_id`)
+func (l *Library) activeTitles(q store.Queryer) ([]bookTitle, error) {
+	rows, err := q.Query(`SELECT book_id, current_rev FROM books WHERE status = 'active' ORDER BY updated_at DESC, book_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +568,7 @@ func (l *Library) activeTitles() ([]bookTitle, error) {
 	for i, t := range out {
 		k, ok := l.titles[t.bookID]
 		if !ok || k.rev != t.rev {
-			rec, err := l.Revision(nil, t.bookID, t.rev)
+			rec, err := l.Revision(q, t.bookID, t.rev)
 			if err != nil {
 				return nil, err
 			}
@@ -503,9 +626,9 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 	// answers once.
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var filename, origin, src, createdBy, outcome, candidate string
-	err := l.S.DB.QueryRow(`SELECT filename, COALESCE(origin_path,''), COALESCE(source_sha256,''), created_by, outcome, COALESCE(candidate,'')
-		FROM intake WHERE id = ?`, id).Scan(&filename, &origin, &src, &createdBy, &outcome, &candidate)
+	var filename, src, createdBy, outcome, candidate, options string
+	err := l.S.DB.QueryRow(`SELECT filename, COALESCE(source_sha256,''), created_by, outcome, COALESCE(candidate,''), options
+		FROM intake WHERE id = ?`, id).Scan(&filename, &src, &createdBy, &outcome, &candidate, &options)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -519,7 +642,16 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 	if err != nil {
 		return nil, fmt.Errorf("the file is no longer available: %w", err)
 	}
-	req := IngestRequest{Data: data, Filename: filename, OriginPath: origin, CreatedBy: createdBy}
+	req := IngestRequest{Data: data, Filename: filename, CreatedBy: createdBy, question: id}
+	err = l.S.DB.QueryRow(placesOf+` ORDER BY i.id DESC LIMIT 1`, src).Scan(&req.OriginPath)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	var answered struct {
+		Encoding string `json:"encoding"`
+	}
+	_ = json.Unmarshal([]byte(options), &answered)
+	req.TxtEncoding = answered.Encoding
 	switch {
 	case decision == "new":
 		req.ForceNew = true
@@ -534,17 +666,8 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 	default:
 		return nil, fmt.Errorf("unknown decision %q", decision)
 	}
-	res, err := l.ingest(req)
-	if err != nil {
-		return nil, err
-	}
-	if res.Outcome == OutcomeRejected || res.Outcome == OutcomeFailed {
-		return res, nil // the question stays, since another answer may work
-	}
-	_, _ = l.S.DB.Exec(`UPDATE intake SET outcome = ?, message = ? WHERE id = ?`, OutcomeResolved, "Resolved: "+res.Message, id)
-	_, _ = l.S.DB.Exec(`UPDATE watched_files SET book_id = ? WHERE path = ?`, res.BookID, origin)
-	l.Changed()
-	return res, nil
+	// If this did not work, the question stays, since another answer may.
+	return l.ingest(req)
 }
 
 // IntakeRow is one entry of the intake log.

@@ -145,9 +145,11 @@ takes its place:
 - a server (`ebsync host`) does it by itself, and says so in Activity.
 
 What changed after that copy is lost: at most a day, if ebook_sync ran the day before. Books in
-the Kobo folder are added again by themselves; the others have to be added again, and may then be
-on the Kobo twice. A Kobo that was paired later has to be paired again. The damaged database is
-kept in `library-damaged-<time>/`. `ebsync recover` changes nothing while the library is whole.
+the Kobo folder are added again by themselves; the others have to be added again. A library gives
+the same file the same book ID (`library.newBookID`), so a Kobo that has such a book keeps it. Only
+one that had been updated from a newer file since may then be on the Kobo twice. A Kobo that was
+paired later has to be paired again. The damaged database is kept in `library-damaged-<time>/`.
+`ebsync recover` changes nothing while the library is whole.
 
 The hub also checks a book's file each time a Kobo or a browser downloads it. A file that is
 damaged or missing is made again from the book's original, and the download goes on. If this

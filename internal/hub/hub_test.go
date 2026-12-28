@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -625,13 +626,26 @@ func TestKoboAfterRecovery(t *testing.T) {
 	if b := dev.Books[late]; b.Removed || b.Changed != 0 {
 		t.Errorf("the book from after the copy: %+v", b)
 	}
-	// Added again, the new version arrives, and so does another book.
+	// Added again, the new version arrives, and so does another book. The one
+	// from after the copy is the same book as before.
 	if got := add(h, book("Changed", 602, map[int]int{1: 2})); got != changed {
 		t.Error("the new version is another book now")
 	}
+	if got := add(h, book("Late", 603, nil)); got != late {
+		t.Error("the book from after the copy is another one now")
+	}
 	more := add(h, book("More", 604, nil))
 	sync()
-	for _, id := range []string{changed, more} {
+	titles := map[string]int{}
+	for _, b := range dev.Books {
+		if !b.Removed {
+			titles[b.Title]++
+		}
+	}
+	if want := map[string]int{"Changed": 1, "Late": 1, "More": 1, "Store book 001": 1}; !maps.Equal(titles, want) {
+		t.Errorf("on the Kobo: %v, want %v", titles, want)
+	}
+	for _, id := range []string{changed, late, more} {
 		if err := dev.Download(id); err != nil {
 			t.Errorf("%s: %v", dev.Books[id].Title, err)
 		}

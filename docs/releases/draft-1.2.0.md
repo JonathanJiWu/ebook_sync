@@ -22,6 +22,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **A copy of the library's database every day,** kept for the last seven days that ebook_sync ran. If the database is ever damaged, ebook_sync says so when it starts, and puts the newest good copy in its place.
 - **A damaged or missing book file is made again** from the file you added, when a Kobo asks for it.
 - **What is saved stays saved, also when the power goes a moment later.** Before, the last things you did could be lost, and a book that you then added again could be on the Kobo twice.
+- **One question about a file, and one answer.** A text file that needed two answers, one about its letters and one about the book it looks like, could never be added: each answer brought the other question back.
 - **30 days in the Trash, then gone.** Books you deleted more than 30 days ago could not be restored any more, but their files and details stayed on the disk for good. They are now deleted.
 - **The Kobo folder tells you which files it cannot add,** and why.
 - **The app warns before the disk with your library is full.**

@@ -1855,7 +1855,7 @@ async function upload(files) {
       const r = await api("POST", "/api/books", f, { "X-Filename": encodeURIComponent(f.name), "Content-Type": "application/octet-stream" });
       const kind = { published: "ok", resolved: "ok", duplicate: "info", needs_input: "warn" }[r.outcome] || "bad";
       if (r.outcome === "needs_input") row.dataset.intake = String(r.intake_id);
-      finishUpload(row, kind, r.outcome === "needs_input" ? `${r.message} See “Needs your attention”.` : r.message || r.outcome);
+      finishUpload(row, kind, r.outcome === "needs_input" ? waitingText(r) : r.message || r.outcome);
     } catch (e) {
       finishUpload(row, "bad", e.message);
     }
@@ -1864,12 +1864,19 @@ async function upload(files) {
   scheduleRefresh();
 }
 
+const waitingText = (question) => `${question.message} See “Needs your attention”.`;
+
 // A file that waited for a decision is settled once the decision is made,
-// in this window or another one.
+// in this window or another one. Until then, one answer may lead to another
+// question about it.
 function settleUploads() {
   for (const row of document.querySelectorAll("#upload-list li[data-intake]")) {
     const i = state.intake.find((x) => String(x.id) === row.dataset.intake);
-    if (i && i.outcome === "needs_input") continue;
+    if (i && i.outcome === "needs_input") {
+      const msg = $(".up-msg", row);
+      if (msg.textContent !== waitingText(i)) msg.textContent = waitingText(i);
+      continue;
+    }
     delete row.dataset.intake;
     const msg = !i ? "Decided." : i.message === "Dismissed." ? "Ignored." : i.message.replace(/^Resolved: /, "");
     finishUpload(row, i && i.message === "Dismissed." ? "info" : "ok", msg);

@@ -946,6 +946,22 @@ describe("ebook_sync app", () => {
     await page.locator("#upload-list li.ok", { hasText: "another edition" }).locator(".up-msg", { hasText: "Added to your library." }).waitFor();
   });
 
+  it("asks about the letters of a text file, and then about the book", async () => {
+    const line = "Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1, powiedzia\xb3 \xb3\xf3dzki \xbfeglarz i spojrza\xb3 na \x9cwiec\xea.\n\n"; // windows-1250
+    const text = "The first pages of this book are in plain English.\n\n".repeat(30) + line.repeat(20);
+    const file = { name: "Tomas Reyes - Salt and Iron.txt", mimeType: "text/plain", buffer: Buffer.from(text, "latin1") };
+    await page.setInputFiles("#file-input", file);
+    const asked = page.locator("#intake .notice", { hasText: file.name });
+    const upload = page.locator("#upload-list li", { hasText: file.name }).locator(".up-msg");
+    await asked.locator(".choice", { hasText: "Zażółć gęślą jaźń" }).locator("button", { hasText: "Read it as windows-1250" }).click();
+    await asked.locator("p", { hasText: "Is this an update of" }).waitFor();
+    assert.equal(await asked.count(), 1, "one question about a file at a time");
+    await until(async () => (await upload.textContent()).startsWith("Is this an update of"), 5000, "the next question beside the file that was added");
+    await asked.locator("text=Ignore this file").click();
+    await asked.waitFor({ state: "detached" });
+    await until(async () => (await upload.textContent()) === "Ignored.", 5000, "the file as ignored");
+  });
+
   it("deletes a book, undoes it, and restores it from the Trash", async () => {
     // The separate edition is the Salt and Iron that is not in a series.
     const id = await page.evaluate(async () => {

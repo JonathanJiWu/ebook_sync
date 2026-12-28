@@ -546,23 +546,38 @@ func TestLinkedFile(t *testing.T) {
 }
 
 // A file that waited for the user's answer counts as the file of its book
-// afterwards.
+// afterwards, also when it got another name meanwhile.
 func TestAnsweredFile(t *testing.T) {
 	f := newFolder(t)
+	second := testbooks.EPUB(testbooks.Spec{Title: "Folder Book", Author: "Ada Writer", Language: "en",
+		UniqueID: "urn:uuid:eeeeeeee-4444-4444-8444-444444444444", Chapters: testbooks.Prose(6, 4, nil)})
 	f.put("a.epub", book(nil))
+	f.put("c.epub", second[:3000])
 	f.look(settled)
-	f.put("b.epub", testbooks.EPUB(testbooks.Spec{Title: "Folder Book", Author: "Ada Writer", Language: "en",
-		UniqueID: "urn:uuid:eeeeeeee-4444-4444-8444-444444444444", Chapters: testbooks.Prose(6, 4, nil)}))
+	f.wantRefused("at first", "c.epub: damaged")
+	f.put("b.epub", second)
 	f.look(settled)
-	rows, err := f.l.Intake(1)
-	if err != nil || len(rows) != 1 || rows[0].Outcome != library.OutcomeNeedsInput {
-		t.Fatalf("no question about the second file: %+v %v", rows, err)
+	f.move("b.epub", "c.epub")
+	f.look(settled)
+	f.wantRefused("with a good file in its place, which waits for an answer")
+	rows, err := f.l.Intake(100)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := f.l.ResolveIntake(rows[0].ID, "new"); err != nil {
+	var asked []int64
+	for _, r := range rows {
+		if r.Outcome == library.OutcomeNeedsInput {
+			asked = append(asked, r.ID)
+		}
+	}
+	if len(asked) != 1 {
+		t.Fatalf("%d questions about the second file: %+v", len(asked), rows)
+	}
+	if _, err := f.l.ResolveIntake(asked[0], "new"); err != nil {
 		t.Fatal(err)
 	}
 	f.wantBooks(2, "after \"Add as a separate book\"")
-	f.remove("b.epub")
+	f.remove("c.epub")
 	f.look(settled)
 	f.wantMissing("after deleting the second file", "Folder Book")
 }

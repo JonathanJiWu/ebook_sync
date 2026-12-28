@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha1"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,11 +98,7 @@ func UUID5(name string) string {
 	h := sha1.New()
 	h.Write(namespace[:])
 	h.Write([]byte(name))
-	s := h.Sum(nil)[:16]
-	s[6] = (s[6] & 0x0f) | 0x50
-	s[8] = (s[8] & 0x3f) | 0x80
-	x := hex.EncodeToString(s)
-	return x[0:8] + "-" + x[8:12] + "-" + x[12:16] + "-" + x[16:20] + "-" + x[20:32]
+	return store.UUID(5, [16]byte(h.Sum(nil)[:16]))
 }
 
 // CoverImageID is the Kobo CoverImageId of a book's cover. It is UUID-shaped,

@@ -22,8 +22,8 @@ func decodePreview(sample []byte, enc string) (string, error) {
 }
 
 // publishBuild builds the artifact for bookID and publishes it as a new
-// revision (rev 1 for a new book).
-func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID string, update bool) (*IngestResult, error) {
+// revision (rev 1 for a new book), unless check finds a reason not to.
+func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID string, update bool, check func(*sql.Tx) error) (*IngestResult, error) {
 	var parent *Book
 	edits := []string{}
 	var keepCover *model.Cover
@@ -152,7 +152,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		}
 	}
 	rec.RevisionID = fmt.Sprintf("%s@%d", bookID, rec.Rev)
-	if err := l.commit(rec, r.Text, req.OriginPath, req.renderer, identityRows(r), files); err != nil {
+	if err := l.commit(rec, r.Text, req.OriginPath, req.renderer, identityRows(r), files, check); err != nil {
 		return nil, err
 	}
 	msg := "Added to your library."
@@ -191,8 +191,9 @@ func identityRows(r *pipeline.Result) [][2]string {
 // commit is the publish point: one transaction inserts the revision,
 // supersedes the previous one, moves books.current_rev and appends a change.
 // An empty originPath or renderer leaves the book's as it is. files are the
-// files that were stored for the revision, by their sums.
-func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath, renderer string, ids [][2]string, files map[string][]byte) error {
+// files that were stored for the revision, by their sums. check, if there is
+// one, has the last word before anything is written.
+func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath, renderer string, ids [][2]string, files map[string][]byte, check func(*sql.Tx) error) error {
 	js, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -204,6 +205,11 @@ func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, o
 		coverSum, coverID = rec.Cover.SHA256, rec.Cover.ImageID
 	}
 	return l.tx(func(tx *sql.Tx) error {
+		if check != nil {
+			if err := check(tx); err != nil {
+				return err
+			}
+		}
 		// A clean-up by another program, which deletes files only in a
 		// transaction of its own, may have found one of them unused.
 		for sum, data := range files {
@@ -220,11 +226,12 @@ func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, o
 			}
 		} else {
 			var cur int
-			if err := tx.QueryRow(`SELECT current_rev FROM books WHERE book_id = ?`, rec.BookID).Scan(&cur); err != nil {
+			var active bool
+			if err := tx.QueryRow(`SELECT current_rev, status = 'active' FROM books WHERE book_id = ?`, rec.BookID).Scan(&cur, &active); err != nil {
 				return err
 			}
-			if cur != rec.Rev-1 {
-				return fmt.Errorf("the book changed while this version was being built; try again")
+			if cur != rec.Rev-1 || !active {
+				return errOvertaken
 			}
 			if err := supersede(tx, rec.BookID, cur, now); err != nil {
 				return err
@@ -325,5 +332,5 @@ func (l *Library) commitDerived(rec *model.RevisionRecord, fromRev int, files ma
 	if tf.MinHash == nil {
 		tf.MinHash = make([]uint64, epub.MinHashSize)
 	}
-	return l.commit(rec, tf, "", "", nil, files)
+	return l.commit(rec, tf, "", "", nil, files, nil)
 }
