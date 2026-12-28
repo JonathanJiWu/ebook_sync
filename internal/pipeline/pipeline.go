@@ -120,6 +120,8 @@ func Sniff(data []byte, filename string) (string, error) {
 	switch {
 	case ext == ".cbz", ext == ".cbr":
 		return "", errComic
+	case document(data, ext) != "" && !bookExtensions[ext]:
+		return "", model.Rejectf("FMT-002", model.RejectUnsupported, "This is %s, not an EPUB, MOBI or TXT book. Save or convert it as EPUB, and add that.", document(data, ext))
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return "epub", nil
 	case mobi.Recognized(data):
@@ -134,6 +136,26 @@ func Sniff(data []byte, filename string) (string, error) {
 		return "txt", nil
 	}
 	return "", model.Rejectf("FMT-002", model.RejectUnsupported, "This file is not an EPUB, MOBI or TXT book.")
+}
+
+// document names the format of a file that consists of text or of a ZIP
+// archive, and would be taken for a text book or a damaged EPUB.
+func document(data []byte, ext string) string {
+	start := string(bytes.ToLower(bytes.TrimSpace(bytes.TrimPrefix(data[:min(len(data), 1024)], []byte("\xef\xbb\xbf")))))
+	isXML := strings.HasPrefix(start, "<?xml")
+	switch {
+	case ext == ".docx":
+		return "a Word document"
+	case ext == ".odt":
+		return "an OpenDocument text"
+	case strings.HasPrefix(start, `{\rtf`):
+		return "an RTF document"
+	case isXML && strings.Contains(start, "<fictionbook"):
+		return "an FB2 book"
+	case isXML && strings.Contains(start, "<html"), strings.HasPrefix(start, "<!doctype html"), strings.HasPrefix(start, "<html"):
+		return "a web page"
+	}
+	return ""
 }
 
 func looksLikeText(b []byte) bool {

@@ -7,7 +7,8 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 **Books**
 
 - **Kindle AZW3 files (KF8) are read without another program.** Of a file that holds the book in the old and the new format, the new one is used. A Kindle file that cannot be read says why: copy protection, damage, or another kind of file.
-- **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and a list of contents at the start no longer turns into empty pages. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
+- **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and neither a list of contents at the start nor the numbers of pages turn into chapters. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
+- **Web pages, RTF and FB2 files are refused,** with the advice to save them as EPUB. Before, they became text books full of codes.
 - **One odd or damaged book no longer stops ebook_sync.** Such a file could end the program, and again at every start when it was in your Kobo folder. It is now refused, with the reason, and everything else goes on.
 - **Books are cleaned more thoroughly.** Scripts, forms and links to pictures or fonts on the internet are taken out of every part of a book, without losing its text.
 - **Damaged pictures and fonts stay behind.** Of a damaged picture, the part that is left is shown. A book that begins with a picture instead of a page is no longer taken for a protected one.

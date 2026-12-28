@@ -88,6 +88,45 @@ func TestOtherKindleFiles(t *testing.T) {
 	}
 }
 
+// TestOtherDocuments: a document in another format is refused, not added as a
+// text book full of its codes, whatever it is called.
+func TestOtherDocuments(t *testing.T) {
+	const (
+		html  = "<!DOCTYPE html>\n<html><head><title>My story</title></head><body><p>It was a dark &amp; stormy night.</p></body></html>\n"
+		xhtml = "\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- made by hand -->\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>It was a dark night.</p></body></html>"
+		fb2   = "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<FictionBook xmlns=\"http://www.gribuser.ru/xml/fictionbook/2.0\"><body><section><p>\xc3\xeb\xe0\xe2\xe0</p></section></body></FictionBook>"
+		rtf   = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Times New Roman;}}\\f0\\fs24 It was a dark and stormy night.\\par}"
+	)
+	for _, c := range []struct{ name, data, says string }{
+		{"story.html", html, "a web page"},
+		{"story.txt", html, "a web page"},
+		{"story", "\r\n  <HTML><BODY>It was a dark night.</BODY></HTML>", "a web page"},
+		{"story.xhtml", xhtml, "a web page"},
+		{"story.fb2", fb2, "an FB2 book"},
+		{"story.txt", fb2, "an FB2 book"},
+		{"story.rtf", rtf, "an RTF document"},
+		{"story.txt", rtf, "an RTF document"},
+		{"story.docx", "PK\x03\x04rest", "a Word document"},
+		{"story.odt", "PK\x03\x04rest", "an OpenDocument text"},
+	} {
+		_, err := Analyze([]byte(c.data), c.name, Options{})
+		var rej *model.Reject
+		if !errors.As(err, &rej) || rej.Code != "FMT-002" || !strings.Contains(rej.Message, c.says) || !strings.Contains(rej.Message, "EPUB") {
+			t.Errorf("%s: %v, want it to be called %s", c.name, err, c.says)
+		}
+	}
+	for _, text := range []string{
+		"<< The Lighthouse >>\n\nIt was a dark night.\n",
+		"<p> is how a web page marks a paragraph, and <html> is how it begins.\n",
+		"Chapter 1\n\n<!DOCTYPE html>\n<html>\n\nis how a web page begins.\n",
+		"{ 1 }\n\nIt was a dark night.\n",
+	} {
+		if _, err := Analyze([]byte(text), "book.txt", Options{}); err != nil {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
 func TestEPUBPipeline(t *testing.T) {
 	data := testbooks.EPUB(testbooks.Spec{
 		Title: "The Quiet Harbor", Author: "Writer, Ada", Cover: true, Series: "Harbor", SeriesIdx: "2.5",

@@ -433,6 +433,8 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 - A server with 512 MB of memory can still run out of it: on a progressive JPEG of some 40
   megapixels, or when two books near its limit are added at once. It starts again, and only what
   was being added is missing.
+- In a text file, headings such as "Chapter 1" count as chapters however short these are; the
+  plan's test for plausible chapters (section 4.7) is only made for numbers on their own lines.
 - A text file's language is not detected (section 4.7): the book says English, and the app has no
   field for it. Project Gutenberg's license stays where the file has it.
 - A drawing whose elements all have a prefix (`<svg:svg>`) can lose its proportions, because

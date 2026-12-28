@@ -4,9 +4,11 @@ package txt
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -58,7 +60,10 @@ func Detect(b []byte) (string, float64, []string) {
 	if err != nil || len(results) == 0 {
 		return "windows-1252", 0, nil
 	}
-	sort.SliceStable(results, func(i, j int) bool { return results[i].Confidence > results[j].Confidence })
+	// The detector lists equally good ones in any order.
+	slices.SortFunc(results, func(a, b chardet.Result) int {
+		return cmp.Or(cmp.Compare(b.Confidence, a.Confidence), cmp.Compare(a.Charset, b.Charset))
+	})
 	var cands []string
 	best := ""
 	conf := 0.0
@@ -71,16 +76,16 @@ func Detect(b []byte) (string, float64, []string) {
 			best, conf = name, float64(r.Confidence)/100
 			continue
 		}
-		if !contains(cands, name) && name != best && len(cands) < 4 {
+		if !slices.Contains(cands, name) && name != best && len(cands) < 4 {
 			cands = append(cands, name)
 		}
 	}
 	if best == "" {
 		return "windows-1252", 0, nil
 	}
-	// The detector does not know these two, and takes them for the first.
+	// The detector does not know these, and takes them for the first.
 	if best == "windows-1252" {
-		cands = append(cands, "windows-1250", dos)
+		cands = append(cands, "windows-1250", dos, "macintosh")
 	}
 	return best, conf, cands
 }
@@ -95,15 +100,6 @@ func Sample(b []byte, n int) []byte {
 		b = b[1+bytes.LastIndexAny(b[:i], "\r\n"):]
 	}
 	return b[:min(len(b), n)]
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 func normalizeCharset(name string) string {
@@ -151,6 +147,7 @@ const (
 	maxParagraph = 100 << 10 // bytes; a longer one is split
 	maxPage      = 150 << 10 // bytes of text in one page file
 	maxPageFile  = 1 << 20   // bytes of a page file, with its markup
+	partSize     = 40_000    // characters in a part of a book without chapters, or a little more
 	maxChapters  = 9000      // an EPUB can have 10,000 files
 	maxLines     = 4000      // lines of verse in one paragraph
 )
@@ -180,7 +177,7 @@ func Convert(data []byte, filename, encOverride string) (*Result, error) {
 	if binary > few {
 		return nil, model.Rejectf("TXT-005", model.RejectUnsupported, "This file holds more than text, so it cannot be read as a TXT book.")
 	}
-	if undecoded > few && !res.Confirmed {
+	if (undecoded > few || res.Encoding == "windows-1252" && misread(text) > few) && !res.Confirmed {
 		res.Confidence = min(res.Confidence, 0.5) // it must be another encoding
 	}
 	if strings.TrimSpace(text) == "" {
@@ -188,16 +185,7 @@ func Convert(data []byte, filename, encOverride string) (*Result, error) {
 	}
 	l := layoutOf(text)
 	res.Reflowed = l.wrapped
-	chapters, breaks := 0, 0
-	l.walk(text, func(p part) bool {
-		switch p.kind {
-		case heading:
-			chapters++
-		case sceneBreak:
-			breaks++
-		}
-		return true
-	})
+	chapters, breaks := l.findNumbers(text)
 	switch {
 	case chapters >= 2 && chapters <= maxChapters:
 		res.Strategy = "headings"
@@ -266,12 +254,34 @@ func clean(s string) (text string, binary, undecoded int) {
 	return b.String(), binary, undecoded
 }
 
+// misread counts signs that stand in the middle of a word only when a text
+// from DOS or an old Mac is read as windows-1252: "pr‚sent", "grŸn".
+func misread(text string) int {
+	n := 0
+	before, sign := ' ', false // the letter before, and whether such a sign follows it
+	for _, r := range text {
+		switch {
+		case r < 0x80 && !sign:
+		case sign && unicode.IsLetter(r):
+			n++
+			sign = false
+		default:
+			sign = unicode.IsLetter(before) && strings.ContainsRune("‚ƒ„†‡ˆ‰‹•˜™›¡¢£¤¥§¾¿€", r) ||
+				unicode.IsLower(before) && strings.ContainsRune("ŠŒŽŸ", r)
+		}
+		before = r
+	}
+	return n
+}
+
 // layout is how the lines of a file make up its paragraphs.
 type layout struct {
 	spaced  bool // empty lines separate them
 	marked  bool // if not: an indented line begins them
 	wrapped bool // lines are cut at a fixed width, so they have to be joined
 	edge    int  // that width, in columns
+
+	arabic, roman kind // what a line with nothing but such a number is
 }
 
 // longLine is how many columns the lines of a paragraph have at least that
@@ -352,6 +362,129 @@ func layoutOf(text string) layout {
 	return l
 }
 
+// numbers is what is known about the lines with nothing but a number, either
+// the Arabic or the Roman ones.
+type numbers struct {
+	count  int
+	last   int
+	steps  int  // those that follow on the one before, or begin again at 1
+	inside int  // those that stand inside a sentence
+	long   int  // those that a chapter follows
+	open   bool // the text goes on that follows the last one
+	from   int  // where it began
+}
+
+// minChapter is how many characters most chapters have (plan section 4.7).
+const minChapter = 1500
+
+func (s *numbers) add(n, at int) {
+	s.end(at)
+	if s.count == 0 || n == 1 || n > s.last && n <= s.last+3 {
+		s.steps++
+	}
+	s.count++
+	s.last, s.open, s.from = n, true, at
+}
+
+func (s *numbers) end(at int) {
+	if s.open && at-s.from >= minChapter {
+		s.long++
+	}
+	s.open = false
+}
+
+// are tells what these numbers are: the beginnings of chapters, headings of
+// something shorter, such as stanzas, or text, such as the numbers of pages.
+func (s *numbers) are() kind {
+	switch {
+	case s.steps*4 < s.count*3, s.inside > 1 && s.inside*4 > s.count:
+		return paragraph
+	case s.long*2 < s.count:
+		return subheading
+	}
+	return heading
+}
+
+// findNumbers finds out what the numbers on lines of their own are, and
+// counts the chapters and the breaks between scenes.
+func (l *layout) findNumbers(text string) (chapters, breaks int) {
+	l.arabic, l.roman = number, number
+	var arabic, roman numbers
+	var asked *numbers // the text is not known yet that follows its last one
+	at, before := 0, ""
+	l.walk(text, func(p part) bool {
+		switch p.kind {
+		case sceneBreak:
+			breaks++
+		case heading:
+			chapters++
+			arabic.end(at)
+			roman.end(at)
+			asked = nil
+		case number:
+			n, isRoman := numberOf(firstWord(p.lines[0]))
+			asked = &arabic
+			if isRoman {
+				asked = &roman
+			}
+			asked.add(n, at)
+		default:
+			if asked != nil && insideSentence(before, p.lines[0]) {
+				asked.inside++
+			}
+			asked = nil
+			for _, line := range p.lines {
+				at += utf8.RuneCountInString(line)
+			}
+			before = p.lines[len(p.lines)-1]
+		}
+		return true
+	})
+	arabic.end(at)
+	roman.end(at)
+	l.arabic, l.roman = arabic.are(), roman.are()
+	for _, s := range []numbers{arabic, roman} {
+		if s.are() == heading {
+			chapters += s.count
+		}
+	}
+	return chapters, breaks
+}
+
+// insideSentence reports whether a sentence goes on from one line to another.
+func insideSentence(before, after string) bool {
+	last, _ := utf8.DecodeLastRuneInString(before)
+	next, _ := utf8.DecodeRuneInString(after)
+	return unicode.IsLetter(last) || strings.ContainsRune(",;-，、；", last) || unicode.IsLower(next)
+}
+
+// numberOf returns the number that a line consists of, or 0.
+func numberOf(s string) (n int, roman bool) {
+	s = strings.TrimSuffix(s, ".")
+	switch {
+	case len(s) >= 1 && len(s) <= 3 && strings.Trim(s, "0123456789") == "":
+		n, _ = strconv.Atoi(s)
+		return n, false
+	case len(s) >= 1 && len(s) <= 7 && strings.Trim(s, "IVXLC") == "":
+		for i := range s {
+			v := romanDigits[s[i]]
+			if i+1 < len(s) && v < romanDigits[s[i+1]] {
+				v = -v
+			}
+			n += v
+		}
+		return max(n, 1), true
+	}
+	return 0, false
+}
+
+var romanDigits = map[byte]int{'I': 1, 'V': 5, 'X': 10, 'L': 50, 'C': 100}
+
+func firstWord(s string) string {
+	word, _, _ := strings.Cut(s, " ")
+	return word
+}
+
 // goesOn reports, for a file without empty lines, whether a line goes on in
 // the next one.
 func (l layout) goesOn(line, next string) bool {
@@ -362,6 +495,7 @@ func (l layout) goesOn(line, next string) bool {
 		return columns(strings.TrimSpace(line), longLine) >= longLine
 	}
 	// It does if the next word had no room.
+	next = strings.TrimSpace(next)
 	word, slack := next, 0
 	if r, size := utf8.DecodeRuneInString(next); r >= 0x2E80 {
 		word, slack = next[:size], 4 // some signs may not begin a line
@@ -387,8 +521,20 @@ func columns(s string, limit int) int {
 	return n
 }
 
+// indented reports a line that begins with a tab, a wide space, or two or
+// more others.
 func indented(line string) bool {
-	return strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "\u3000")
+	n := 0
+	for _, r := range line {
+		switch {
+		case r == '\t', r == '\u2001', r == '\u2003', r == '\u3000':
+			return true
+		case !unicode.IsSpace(r):
+			return n >= 2
+		}
+		n++
+	}
+	return false
 }
 
 type kind int
@@ -397,6 +543,8 @@ const (
 	paragraph  kind = iota
 	verse           // a paragraph whose lines end where they end
 	heading         // the start of a chapter
+	subheading      // a heading inside a chapter
+	number          // a number on its own line, before it is known what it is
 	sceneBreak      // a line of marks
 )
 
@@ -411,6 +559,17 @@ type part struct {
 func (l layout) walk(text string, emit func(part) bool) {
 	on := true
 	put := func(k kind, lines ...string) { on = on && emit(part{k, lines}) }
+	kindOf := func(line string) kind {
+		n, isRoman := numberOf(firstWord(line))
+		switch {
+		case n > 0 && isRoman:
+			return l.roman
+		case n > 0:
+			return l.arabic
+		}
+		return heading
+	}
+	isHeading := func(line string) bool { return isHeading(line) && kindOf(line) != paragraph }
 
 	// Headings wait until it is clear that text follows. Many in a row are a
 	// list of contents: only the last of them can start a chapter.
@@ -422,7 +581,7 @@ func (l layout) walk(text string, emit func(part) bool) {
 			if row > inARow && !textFollows {
 				put(paragraph, h)
 			} else {
-				put(heading, h)
+				put(kindOf(h), h)
 			}
 		}
 		waiting, row = waiting[:0], 0
@@ -522,6 +681,7 @@ type writer struct {
 	title    string
 	page     strings.Builder
 	text     int  // bytes of text on this page
+	letters  int  // characters of text on this page
 	scene    bool // the next thing on this page begins a new scene
 	parts    int
 }
@@ -539,12 +699,12 @@ func (w *writer) endPage() {
 	w.chapters = append(w.chapters, epub.GenChapter{Title: w.title, Body: w.page.String()})
 	w.size += w.page.Len()
 	w.page.Reset()
-	w.title, w.text, w.scene = "", 0, false
+	w.title, w.text, w.letters, w.scene = "", 0, 0, false
 }
 
 func (w *writer) add(p part) bool {
 	switch {
-	case p.kind == sceneBreak && w.strategy == "separators":
+	case p.kind == sceneBreak && w.strategy == "separators" && w.letters >= partSize:
 		w.endPage()
 	case p.kind == sceneBreak:
 		w.scene = w.page.Len() > 0 // shown when something follows on this page
@@ -552,7 +712,7 @@ func (w *writer) add(p part) bool {
 		w.endPage()
 		w.title = p.lines[0]
 		w.page.WriteString("<h1>" + epub.EscapeText(p.lines[0]) + "</h1>\n")
-	case p.kind == heading:
+	case p.kind == heading, p.kind == subheading:
 		w.endScene()
 		w.page.WriteString("<h2>" + epub.EscapeText(p.lines[0]) + "</h2>\n")
 	default:
@@ -579,8 +739,9 @@ func (w *writer) addText(p part) {
 		w.page.WriteString(b.String())
 		w.page.WriteString("</p>\n")
 		w.text += b.Len()
+		w.letters += utf8.RuneCountInString(b.String())
 		b.Reset()
-		if w.text > maxPage || w.page.Len() > maxPageFile {
+		if w.text > maxPage || w.page.Len() > maxPageFile || w.letters >= partSize && w.strategy == "fixed_size" {
 			w.endPage()
 		}
 	}
@@ -639,15 +800,15 @@ func cut(s string) int {
 // Chinese and Japanese lines do not, and neither does a line that was cut
 // after a hyphen or dash inside a word.
 func needsSpace(a, b string) bool {
-	last, size := utf8.DecodeLastRuneInString(a)
+	last, _ := utf8.DecodeLastRuneInString(a)
 	first, _ := utf8.DecodeRuneInString(b)
 	unspaced := func(r rune) bool { return r >= 0x2E80 && !unicode.Is(unicode.Hangul, r) }
 	if unspaced(last) && unspaced(first) {
 		return false
 	}
-	if last == '-' || last == '–' || last == '—' {
-		before, _ := utf8.DecodeLastRuneInString(a[:len(a)-size])
-		return unicode.IsSpace(before) || len(a) == size
+	if word := strings.TrimRight(a, "-–—"); word != a {
+		before, _ := utf8.DecodeLastRuneInString(word)
+		return word == "" || unicode.IsSpace(before)
 	}
 	return true
 }
@@ -664,10 +825,8 @@ func isHeading(s string) bool {
 	if len(s) > maxHeading*utf8.UTFMax || utf8.RuneCountInString(s) > maxHeading {
 		return false
 	}
-	if n := strings.TrimSuffix(s, "."); n != "" && (len(n) <= 7 && strings.Trim(n, "IVXLC") == "" || len(n) <= 3 && strings.Trim(n, "0123456789") == "") {
-		return true
-	}
-	return len(s) >= len("part 1") && headingRE.MatchString(s)
+	n, _ := numberOf(s)
+	return n > 0 || len(s) >= len("part 1") && headingRE.MatchString(s)
 }
 
 // isSceneBreak reports a line of marks, such as * * * or -----.

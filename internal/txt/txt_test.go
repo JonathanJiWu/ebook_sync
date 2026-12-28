@@ -6,6 +6,7 @@ import (
 	"html"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -204,7 +205,18 @@ func TestWrongEncoding(t *testing.T) {
 	}
 	japanese := strings.Repeat("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。\n\n", 30)
 	broken := japanese[:300] + strings.Repeat("\xff\xfe\xfd", 30) + japanese[300:]
-	for name, c := range map[string]struct{ text, encoding string }{"DOS": {dos, "windows-1252"}, "damaged": {broken, "utf-8"}} {
+	// In these two, every wrong letter is one that windows-1252 has, too.
+	french, err := charmap.CodePage850.NewEncoder().String(strings.Repeat("Elle était assise près de la fenêtre et ne disait rien. Le père lisait son journal, et la soirée se passa comme toutes les autres.\n\n", 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac, err := charmap.Macintosh.NewEncoder().String(german)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ text, encoding string }{
+		"DOS": {dos, "ibm850"}, "French DOS": {french, "ibm850"}, "Mac": {mac, "macintosh"}, "damaged": {broken, "utf-8"},
+	} {
 		res, err := Convert([]byte(c.text), "x.txt", "")
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -213,9 +225,47 @@ func TestWrongEncoding(t *testing.T) {
 		if res.Confidence >= ConfidenceThreshold || len(res.Findings) == 0 {
 			t.Errorf("%s: read as %s with confidence %v", name, res.Encoding, res.Confidence)
 		}
+		if res.Encoding != c.encoding && !slices.Contains(res.Candidates, c.encoding) {
+			t.Errorf("%s: %q is not among the choices %q", name, c.encoding, res.Candidates)
+		}
 		// Once the user has chosen, that is the end of it.
 		if res, err := Convert([]byte(c.text), "x.txt", c.encoding); err != nil || !res.Confirmed || res.Confidence != 1 {
 			t.Errorf("%s, confirmed: %+v, %v", name, res, err)
+		}
+	}
+}
+
+// Right letters do not raise a doubt, whatever signs stand next to them.
+func TestRightEncoding(t *testing.T) {
+	for name, text := range map[string]string{
+		"English": "“Don’t wait…for me,” he said—or so I’ve heard—and left the café at 5£ a head™; the rest • of us • stayed.",
+		"German":  "„Die Straße führt über Žižkov“, sagte Šimon – und schwieg. ‚Schön‘, dachte ich: § 5 gilt für alle.",
+		"Spanish": "—¿Qué dices? —preguntó el niño—. ¡Mañana iré al colegio!, dijo Œdipe à Ÿ.",
+	} {
+		data, err := charmap.Windows1252.NewEncoder().String(strings.Repeat(text+"\n\n", 60))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, sure, _ := Detect([]byte(data))
+		if res := convert(t, data, "x.txt"); res.Encoding != "windows-1252" || res.Confidence != sure {
+			t.Errorf("%s: read as %s with confidence %v, the detector is sure by %v", name, res.Encoding, res.Confidence, sure)
+		}
+	}
+}
+
+// The same file always gets the same answer.
+func TestDetectIsStable(t *testing.T) {
+	for name, data := range map[string]string{
+		"noise":  "\x80\x81\x90 a \xa0\xb0",
+		"French": strings.ReplaceAll("L'\xe9t\xe9 \xe9tait d\xe9j\xe0 l\xe0, et la for\xeat dormait. ", " ", "  "),
+		"Polish": "Za\xbf\xf3\xb3\xe6 g\xea\xb6l\xb1 ja\xbc\xf1, i tyle.",
+	} {
+		enc, sure, others := Detect([]byte(data))
+		for range 200 {
+			if e, s, o := Detect([]byte(data)); e != enc || s != sure || !slices.Equal(o, others) {
+				t.Errorf("%s: %s (%v) or %q, and then %s (%v) or %q", name, enc, sure, others, e, s, o)
+				break
+			}
 		}
 	}
 }
@@ -248,11 +298,108 @@ func TestHeadings(t *testing.T) {
 			[]page{body("Chapter 1", "h1 Chapter 1", e, m, "p Part of me wanted to run.", "p Book a room for two."), body("Chapter 2", "h1 Chapter 2", m)}},
 		{"nothing between two lines", "Chapter 1\n\n" + evening + "\n\n***\n\n***\n\n" + morning + "\n\n====\n\nChapter 2\n\n" + morning + "\n\n----\n",
 			[]page{body("Chapter 1", "h1 Chapter 1", e, "hr", m), body("Chapter 2", "h1 Chapter 2", m)}},
-		{"the end", two("I\n\n", "II\n\n") + "\nEPILOGUE\n",
-			[]page{body("I", "h1 I", e, m), body("II", "h1 II", m), body("EPILOGUE", "h1 EPILOGUE")}},
+		{"the end", two("Chapter I\n\n", "Chapter II\n\n") + "\nEPILOGUE\n",
+			[]page{body("Chapter I", "h1 Chapter I", e, m), body("Chapter II", "h1 Chapter II", m), body("EPILOGUE", "h1 EPILOGUE")}},
 	} {
 		if got := pages(convert(t, c.text, "x.txt")); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n%q\nwant\n%q", c.name, got, c.want)
+		}
+	}
+}
+
+// A number on a line of its own can be a chapter, a stanza or a page.
+func TestNumbers(t *testing.T) {
+	roman := strings.Fields("I II III IV V VI VII VIII IX X XI XII")
+	chapter := strings.Repeat(evening+"\n\n"+morning+"\n\n", 8) // 1,900 letters
+	numbered := func(first int, body string) string {
+		var b strings.Builder
+		for n := range 12 {
+			fmt.Fprintf(&b, "%d\n\n%s", first+n, body)
+		}
+		return b.String()
+	}
+	const stanza = "The lamp is low,\nthe water grey,\nand all the boats\nhave gone away.\n\n"
+	stanzas, chapters, scanned := "The Lamp\n\n", "The Lamp\n\nby Ines Calder\n\n", ""
+	for _, n := range roman {
+		stanzas += n + "\n\n" + stanza
+		chapters += n + "\n\n" + chapter
+	}
+	line := 0
+	for _, n := range roman {
+		scanned += "\n" + n + "\n\n"
+		for _, s := range strings.Split(wrap(strings.Repeat(evening+" "+morning+" ", 20), 60, ""), "\n") {
+			scanned += s + "\n"
+			if line++; line%30 == 0 {
+				scanned += fmt.Sprintf("\n%d\n\n", 6+line/30)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, text     string
+		labels         []string // in the table of contents
+		h1, h2, number int      // number: paragraphs with nothing but a number
+	}{
+		{"chapters", numbered(1, chapter), strings.Fields("1 2 3 4 5 6 7 8 9 10 11 12"), 12, 0, 0},
+		{"chapters after a title page", chapters, append([]string{"Opening"}, roman...), 12, 0, 0},
+		{"chapters of an excerpt", numbered(30, chapter), strings.Fields("30 31 32 33 34 35 36 37 38 39 40 41"), 12, 0, 0},
+		{"chapters that begin again in the second part", "Part One\n\n" + numbered(1, chapter) + "Part Two\n\n" + numbered(1, chapter),
+			strings.Split("Part One|1|2|3|4|5|6|7|8|9|10|11|12|Part Two|1|2|3|4|5|6|7|8|9|10|11|12", "|"), 26, 0, 0},
+		{"two chapters", "1\n\n" + chapter + "2\n\n" + chapter, []string{"1", "2"}, 2, 0, 0},
+		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
+		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
+		{"pages in chapters", scanned, roman, 12, 0, 32},
+		{"any numbers", strings.Repeat("12\n\n"+chapter+"7\n\n"+chapter+"365\n\n"+chapter, 4), []string{"Part 1"}, 0, 0, 12},
+	} {
+		var labels []string
+		h1, h2, number := 0, 0, 0
+		for _, p := range pages(convert(t, c.text, "x.txt")) {
+			labels = append(labels, p.label)
+			for _, part := range p.parts {
+				kind, text, _ := strings.Cut(part, " ")
+				switch {
+				case kind == "h1":
+					h1++
+				case kind == "h2":
+					h2++
+				case strings.Trim(text, "0123456789") == "":
+					number++
+				}
+			}
+		}
+		if !slices.Equal(labels, c.labels) || h1 != c.h1 || h2 != c.h2 || number != c.number {
+			t.Errorf("%s: pages %q with %d headings, %d headings inside, %d lone numbers; want %q, %d, %d, %d", c.name, labels, h1, h2, number, c.labels, c.h1, c.h2, c.number)
+		}
+	}
+}
+
+// Without chapters, the book is cut into parts of a good length, between two
+// scenes if it has any.
+func TestParts(t *testing.T) {
+	scene := strings.Repeat(evening+"\n\n"+morning+"\n\n", 40) // 9,400 letters
+	const chinese = "此开卷第一回也。作者自云：因曾历过一番梦幻之后，故将真事隐去，而借通灵之说，撰此石头记一书也。\n\n"
+	for _, c := range []struct {
+		name, text, strategy string
+		parts, breaks        int
+	}{
+		{"a story of three scenes", evening + "\n\n* * *\n\n" + morning + "\n\n* * *\n\n" + evening, "separators", 1, 2},
+		{"twelve long scenes", strings.TrimSuffix(strings.Repeat(scene+"* * *\n\n", 12), "* * *\n\n"), "separators", 3, 9},
+		{"one endless scene", strings.Repeat(scene, 12), "fixed_size", 3, 0},
+		{"a Chinese one", strings.Repeat(chinese, 2000), "fixed_size", 3, 0},
+	} {
+		res := convert(t, c.text, "x.txt")
+		got, breaks := pages(res), 0
+		for i, p := range got {
+			if want := fmt.Sprintf("Part %d", i+1); p.label != want {
+				t.Errorf("%s: a part is called %q, want %q", c.name, p.label, want)
+			}
+			for _, part := range p.parts {
+				if part == "hr" {
+					breaks++
+				}
+			}
+		}
+		if res.Strategy != c.strategy || len(got) != c.parts || breaks != c.breaks {
+			t.Errorf("%s: %s, %d parts, %d breaks inside; want %s, %d, %d", c.name, res.Strategy, len(got), breaks, c.strategy, c.parts, c.breaks)
 		}
 	}
 }
@@ -340,6 +487,14 @@ func TestLines(t *testing.T) {
 			[]string{e, m, e, m, e, m}},
 		{"marked paragraphs, partly narrower", strings.Repeat(wrap(evening, 80, "    ")+wrap(morning, 80, "    "), 4) + strings.Repeat(wrap(evening, 56, "    "), 2), true,
 			[]string{e, m, e, m, e, m, e, m, e, e}},
+		{"paragraphs that begin with one space", strings.Repeat(wrap(evening+" "+morning, 72, " ")+wrap(morning+" "+evening, 72, " "), 3), true,
+			[]string{e + " " + morning, m + " " + evening, e + " " + morning, m + " " + evening, e + " " + morning, m + " " + evening}},
+		{"paragraphs that begin with no-break spaces", strings.Repeat(wrap(evening, 60, "\u00a0\u00a0")+wrap(morning, 60, "\u00a0\u00a0"), 3), true,
+			[]string{e, m, e, m, e, m}},
+		{"paragraphs that begin with a wide space", strings.Repeat(wrap(evening, 60, "\u2003")+wrap(morning, 60, "\u2003"), 3), true,
+			[]string{e, m, e, m, e, m}},
+		{"paragraphs that begin with a space and a tab", strings.Repeat(wrap(evening, 60, " \t")+wrap(morning, 60, " \t"), 3), true,
+			[]string{e, m, e, m, e, m}},
 		{"paragraphs without any mark", strings.Repeat(wrap(evening, 60, "")+wrap(morning, 60, ""), 3), true,
 			[]string{e, m, e, m, e, m}},
 		{"Chinese paragraphs without any mark", strings.Repeat(cut25(zh1)+cut25(zh2), 3), true,
@@ -349,8 +504,8 @@ func TestLines(t *testing.T) {
 		{"short paragraphs on one line each", strings.Join(notes, "\n"), false, paragraphsOf(notes)},
 		{"scenes of paragraphs on one line each", strings.Repeat(evening+"\nYes.\n"+morning+"\n\n", 2), false,
 			[]string{e, "p Yes.", m, e, "p Yes.", m}},
-		{"words cut at a hyphen or dash", strings.Repeat(wrap(evening, 60, "")+"\n", 3) + "It was the well-known lamp of the well-to-do lady at the blue-\npainted door — the one that somebody had lit for the boats —\nand it burned low that night—as it had done before—\nor so.\n", true,
-			[]string{e, e, e, "p It was the well-known lamp of the well-to-do lady at the blue-painted door — the one that somebody had lit for the boats — and it burned low that night—as it had done before—or so."}},
+		{"words cut at a hyphen or dash", strings.Repeat(wrap(evening, 60, "")+"\n", 3) + "It was the well-known lamp of the well-to-do lady at the blue-\npainted door — the one that somebody had lit for the boats —\nand it burned low that night—as it had done before—\nor so. And then there were the boats of the other town --\nor what was left of them--\nand of ours.\n", true,
+			[]string{e, e, e, "p It was the well-known lamp of the well-to-do lady at the blue-painted door — the one that somebody had lit for the boats — and it burned low that night—as it had done before—or so. And then there were the boats of the other town -- or what was left of them--and of ours."}},
 		{"every paragraph on one line and indented", strings.Repeat("\t"+evening+"\n\tYes.\n", 2), false,
 			[]string{e, "p Yes.", e, "p Yes."}},
 		{"line ends of other systems", evening + "\r\r" + morning + "\u2028\u2028" + evening, false, []string{e, m, e}},
