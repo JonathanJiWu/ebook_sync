@@ -12,7 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,8 +31,14 @@ const (
 	VariantKF8    = "kf8"
 )
 
-// MaxText bounds the decompressed text of one book.
-const MaxText = 64 << 20
+// Limits of one book. A few bytes of a damaged or crafted file can ask for
+// enormous amounts of memory and time.
+const (
+	MaxText    = 64 << 20 // the decompressed text, in bytes
+	maxParts   = 9900     // chapters and pictures; an EPUB may have 10,000 files
+	maxPhrases = 1 << 20  // phrases in the compression tables
+	maxNames   = 100      // authors, and subjects
+)
 
 // Book is a parsed MOBI file.
 type Book struct {
@@ -82,8 +88,19 @@ func be32(b []byte, off int) uint32 {
 	return binary.BigEndian.Uint32(b[off:])
 }
 
+// number reads a position, a length or a count. Anything beyond the largest
+// possible file becomes half a billion, so that sums of two stay positive on
+// 32-bit computers.
+func number(b []byte, off int) int {
+	return int(min(be32(b, off), 1<<29))
+}
+
 func damaged(format string, args ...any) error {
 	return model.Rejectf("MOBI-001", model.RejectDamaged, "This MOBI file is damaged: "+format+".", args...)
+}
+
+func tooLong() error {
+	return model.Rejectf("MOBI-005", model.RejectTooLarge, "This MOBI book's text is larger than %d MB.", MaxText>>20)
 }
 
 // Parse reads a MOBI file.
@@ -101,7 +118,7 @@ func Parse(data []byte) (*Book, error) {
 	n := be16(data, 76)
 	p := &pdb{data: data}
 	for i := 0; i < n; i++ {
-		off := int(be32(data, 78+8*i))
+		off := number(data, 78+8*i)
 		if off >= len(data) || (i > 0 && off < p.offsets[i-1]) {
 			return nil, damaged("record %d is out of place", i)
 		}
@@ -115,7 +132,7 @@ func Parse(data []byte) (*Book, error) {
 		return nil, damaged("missing header")
 	}
 	compression := be16(rec0, 0)
-	textLen := int(be32(rec0, 4))
+	textLen := number(rec0, 4)
 	textRecs := be16(rec0, 8)
 	if enc := be16(rec0, 12); enc != 0 {
 		return nil, model.Rejectf("DRM-010", model.RejectDRM, "This book is DRM-protected (Mobipocket/Kindle). ebook_sync only syncs books you can open freely; remove the protection with software you are entitled to use, or buy a DRM-free copy.")
@@ -124,35 +141,39 @@ func Parse(data []byte) (*Book, error) {
 		return nil, model.Rejectf("MOBI-004", model.RejectUnsupported, "This is a plain PalmDOC file, which is not supported; convert it to TXT or EPUB.")
 	}
 	b := &Book{Images: map[int][]byte{}, Variant: VariantMOBI6}
-	hlen := int(be32(rec0, 20))
+	hlen := number(rec0, 20)
 	b.UTF8 = be32(rec0, 28) == 65001
 	version := be32(rec0, 36)
-	firstImage := int(be32(rec0, 108))
-	huffRec, huffCount := int(be32(rec0, 112)), int(be32(rec0, 116))
+	firstImage := number(rec0, 108)
+	huffRec, huffCount := number(rec0, 112), number(rec0, 116)
 	exthFlags := be32(rec0, 128)
 	extraFlags := 0
 	if hlen >= 0xE4 && version >= 5 && version != 0xFFFFFFFF {
 		extraFlags = be16(rec0, 242)
 	}
-	if off, l := int(be32(rec0, 84)), int(be32(rec0, 88)); off > 0 && off+l <= len(rec0) && l < 4096 {
+	if off, l := number(rec0, 84), number(rec0, 88); off > 0 && off+l <= len(rec0) && l < 4096 {
 		b.Title = decodeString(rec0[off:off+l], b.UTF8)
 	}
 	b.Language = localeLanguage(be32(rec0, 92))
 	boundary := -1
 	if exthFlags&0x40 != 0 && 16+hlen+12 <= len(rec0) && string(rec0[16+hlen:16+hlen+4]) == "EXTH" {
 		pos := 16 + hlen + 12
-		count := int(be32(rec0, 16+hlen+8))
+		count := number(rec0, 16+hlen+8)
 		for i := 0; i < count && pos+8 <= len(rec0); i++ {
 			t := be32(rec0, pos)
-			l := int(be32(rec0, pos+4))
+			l := number(rec0, pos+4)
 			if l < 8 || pos+l > len(rec0) {
 				break
 			}
 			v := rec0[pos+8 : pos+l]
-			s := strings.TrimSpace(decodeString(v, b.UTF8))
+			limit := 4096
+			if t == 103 { // the description
+				limit = 64 << 10
+			}
+			s := strings.TrimSpace(decodeString(v[:min(len(v), limit)], b.UTF8))
 			switch t {
 			case 100:
-				if s != "" {
+				if s != "" && len(b.Authors) < maxNames {
 					b.Authors = append(b.Authors, s)
 				}
 			case 101:
@@ -162,7 +183,7 @@ func Parse(data []byte) (*Book, error) {
 			case 104:
 				b.ISBN = s
 			case 105:
-				if s != "" {
+				if s != "" && len(b.Subjects) < maxNames {
 					b.Subjects = append(b.Subjects, s)
 				}
 			case 106:
@@ -173,14 +194,14 @@ func Parse(data []byte) (*Book, error) {
 				}
 			case 121:
 				if len(v) >= 4 {
-					if x := binary.BigEndian.Uint32(v); x != 0xFFFFFFFF {
-						boundary = int(x)
+					if binary.BigEndian.Uint32(v) != 0xFFFFFFFF {
+						boundary = number(v, 0)
 					}
 				}
 			case 201:
 				if len(v) >= 4 {
-					if x := binary.BigEndian.Uint32(v); x != 0xFFFFFFFF {
-						b.CoverIndex = int(x) + 1
+					if binary.BigEndian.Uint32(v) != 0xFFFFFFFF {
+						b.CoverIndex = number(v, 0) + 1
 					}
 				}
 			case 503:
@@ -203,13 +224,16 @@ func Parse(data []byte) (*Book, error) {
 		b.Variant = VariantHybrid
 	}
 	if textLen > MaxText {
-		return nil, model.Rejectf("MOBI-005", model.RejectTooLarge, "This MOBI book's text is larger than %d MB.", MaxText>>20)
+		return nil, tooLong()
 	}
 	var huff *huffReader
 	if compression == 17480 {
-		var recs [][]byte
-		for i := 0; i < huffCount; i++ {
-			recs = append(recs, p.record(huffRec+i))
+		if huffRec+huffCount > len(p.offsets) {
+			return nil, damaged("its compression tables are missing")
+		}
+		recs := make([][]byte, huffCount)
+		for i := range recs {
+			recs[i] = p.record(huffRec + i)
 		}
 		h, err := newHuffReader(recs)
 		if err != nil {
@@ -236,13 +260,13 @@ func Parse(data []byte) (*Book, error) {
 		default:
 			out, err = huff.unpack(r, 0)
 		}
+		if errors.Is(err, errTooLong) || text.Len()+len(out) > MaxText {
+			return nil, tooLong()
+		}
 		if err != nil {
 			return nil, damaged("text record %d: %v", i, err)
 		}
 		text.Write(out)
-		if text.Len() > MaxText {
-			return nil, model.Rejectf("MOBI-005", model.RejectTooLarge, "This MOBI book's text is larger than %d MB.", MaxText>>20)
-		}
 	}
 	b.Text = text.Bytes()
 	if textLen > 0 && textLen < len(b.Text) {
@@ -313,10 +337,15 @@ func backwardVarint(data []byte, end int) int {
 	return result
 }
 
+var errTooLong = errors.New("text too long")
+
 // palmdoc decompresses PalmDOC LZ77.
 func palmdoc(in []byte) ([]byte, error) {
-	out := make([]byte, 0, len(in)*2)
+	out := make([]byte, 0, min(len(in)*2, MaxText))
 	for i := 0; i < len(in); {
+		if len(out) > MaxText {
+			return nil, errTooLong
+		}
 		c := in[i]
 		i++
 		switch {
@@ -359,7 +388,8 @@ type huffReader struct {
 	dict1   [256]struct{ codelen, term, maxcode uint64 }
 	mincode [33]uint64
 	maxcode [33]uint64
-	dict    []*huffEntry
+	dict    []huffEntry
+	size    int // of the phrases put together so far
 }
 
 func newHuffReader(recs [][]byte) (*huffReader, error) {
@@ -368,7 +398,7 @@ func newHuffReader(recs [][]byte) (*huffReader, error) {
 	}
 	h := &huffReader{}
 	huff := recs[0]
-	off1, off2 := int(be32(huff, 8)), int(be32(huff, 12))
+	off1, off2 := number(huff, 8), number(huff, 12)
 	if off1+256*4 > len(huff) || off2+64*4 > len(huff) {
 		return nil, errors.New("short HUFF record")
 	}
@@ -392,11 +422,14 @@ func newHuffReader(recs [][]byte) (*huffReader, error) {
 		if len(cdic) < 16 || !bytes.HasPrefix(cdic, []byte("CDIC\x00\x00\x00\x10")) {
 			return nil, errors.New("invalid CDIC record")
 		}
-		phrases, bits := int(be32(cdic, 8)), int(be32(cdic, 12))
+		phrases, bits := number(cdic, 8), number(cdic, 12)
 		if bits > 16 {
 			return nil, errors.New("bad CDIC record")
 		}
-		n := min(1<<bits, phrases-len(h.dict))
+		n := max(0, min(1<<bits, phrases-len(h.dict)))
+		if 16+2*n > len(cdic) || len(h.dict)+n > maxPhrases {
+			return nil, errors.New("too many CDIC phrases")
+		}
 		for i := 0; i < n; i++ {
 			off := be16(cdic, 16+2*i)
 			blen := be16(cdic, 16+off)
@@ -405,7 +438,7 @@ func newHuffReader(recs [][]byte) (*huffReader, error) {
 			if end > len(cdic) {
 				return nil, errors.New("short CDIC phrase")
 			}
-			h.dict = append(h.dict, &huffEntry{data: cdic[start:end], done: blen&0x8000 != 0})
+			h.dict = append(h.dict, huffEntry{data: cdic[start:end], done: blen&0x8000 != 0})
 		}
 	}
 	return h, nil
@@ -449,7 +482,7 @@ func (h *huffReader) unpack(data []byte, depth int) ([]byte, error) {
 		if r >= uint64(len(h.dict)) {
 			return nil, errors.New("bad HUFF code")
 		}
-		ent := h.dict[r]
+		ent := &h.dict[r]
 		if !ent.done {
 			if ent.busy {
 				return nil, errors.New("recursive HUFF phrase")
@@ -460,12 +493,17 @@ func (h *huffReader) unpack(data []byte, depth int) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
+			// A phrase made of phrases made of phrases can grow far beyond
+			// the text it is used in.
+			if h.size += len(d); h.size > MaxText {
+				return nil, errTooLong
+			}
 			ent.data, ent.done = d, true
 		}
-		out = append(out, ent.data...)
-		if len(out) > MaxText {
-			return nil, errors.New("text too large")
+		if len(out)+len(ent.data) > MaxText {
+			return nil, errTooLong
 		}
+		out = append(out, ent.data...)
 	}
 	return out, nil
 }
@@ -480,7 +518,52 @@ var (
 	headingRE   = regexp.MustCompile(`(?is)<h[1-3][^>]*>(.*?)</h[1-3]>`)
 	tagRE       = regexp.MustCompile(`<[^>]*>`)
 	hrefAnchor  = regexp.MustCompile(`href="#(filepos[0-9]+)"`)
+	anchorID    = regexp.MustCompile(`id="(filepos[0-9]+)"`)
 )
+
+// anchors marks every place that a link of the book points to with
+// <a id="fileposN">. N is a position in the text; one inside a tag or inside
+// a letter means where that starts.
+func anchors(raw []byte, utf8 bool) []byte {
+	var places []int
+	for _, m := range fileposRE.FindAllSubmatch(raw, -1) {
+		if v, err := strconv.Atoi(string(m[1])); err == nil && v <= len(raw) {
+			places = append(places, v)
+		}
+	}
+	slices.Sort(places)
+	places = slices.Compact(places)
+	out := make([]byte, 0, len(raw)+32*len(places))
+	at, lt, gt := 0, -1, -1 // how far the text was read, and the last < and > in it
+	done := 0               // how far it was copied
+	for _, place := range places {
+		for ; at < place; at++ {
+			switch raw[at] {
+			case '<':
+				lt = at
+			case '>':
+				gt = at
+			}
+		}
+		pos := place
+		if lt > gt {
+			pos = lt
+		} else if utf8 {
+			for i := 0; i < 3 && pos > done && pos < len(raw) && raw[pos]&0xC0 == 0x80; i++ {
+				pos--
+			}
+		}
+		out = append(out, raw[done:pos]...)
+		out = fmt.Appendf(out, `<a id="filepos%d"></a>`, place)
+		done = pos
+	}
+	return append(out, raw[done:]...)
+}
+
+// noText reports whether a piece of the book shows nothing.
+func noText(piece string) bool {
+	return strings.TrimSpace(tagRE.ReplaceAllString(piece, "")) == "" && !strings.Contains(strings.ToLower(piece), "<img")
+}
 
 // Convert turns a MOBI file into an EPUB archive.
 func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding, error) {
@@ -496,30 +579,7 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 	if b.Variant == VariantHybrid {
 		findings = append(findings, model.NewFinding("MOBI-010", model.SevInfo, "", "This file contains both the old MOBI and the newer KF8 formats; the MOBI part was converted."))
 	}
-	raw := b.Text
-	// Anchor every filepos target at its byte offset (outside of tags).
-	targets := map[int]bool{}
-	for _, m := range fileposRE.FindAllSubmatch(raw, -1) {
-		if v, err := strconv.Atoi(string(m[1])); err == nil && v <= len(raw) {
-			targets[v] = true
-		}
-	}
-	offs := make([]int, 0, len(targets))
-	for o := range targets {
-		offs = append(offs, o)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(offs)))
-	for _, o := range offs {
-		pos := o
-		lt := bytes.LastIndexByte(raw[:pos], '<')
-		gt := bytes.LastIndexByte(raw[:pos], '>')
-		if lt > gt {
-			pos = lt
-		}
-		anchor := []byte(fmt.Sprintf(`<a id="filepos%d"></a>`, o))
-		raw = append(raw[:pos], append(anchor, raw[pos:]...)...)
-	}
-	text := decodeString(raw, b.UTF8)
+	text := decodeString(anchors(b.Text, b.UTF8), b.UTF8)
 	text = fileposRE.ReplaceAllString(text, `href="#filepos$1"`)
 	names := map[int]string{}
 	images := map[string][]byte{}
@@ -544,62 +604,56 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 		text = text[loc[1]:]
 	}
 	text = bodyCloseRE.ReplaceAllString(text, "")
-	pieces := pagebreakRE.Split(text, -1)
+	tooMany := model.Rejectf("MOBI-011", model.RejectTooLarge, "This MOBI book has too many chapters and pictures (more than %d).", maxParts)
 	var chapters []epub.GenChapter
 	anchorFile := map[string]string{}
-	for _, piece := range pieces {
+	// Pieces that show nothing can hold places that links point to. They go
+	// with the next chapter, or with the last one.
+	var carry strings.Builder
+	for more := true; more; {
+		piece, loc := text, pagebreakRE.FindStringIndex(text)
+		if more = loc != nil; more {
+			piece, text = text[:loc[0]], text[loc[1]:]
+		}
 		piece = mbpTagRE.ReplaceAllString(piece, "")
-		plain := strings.TrimSpace(tagRE.ReplaceAllString(piece, ""))
-		if plain == "" && !strings.Contains(strings.ToLower(piece), "<img") {
-			// Keep anchors of empty pieces by attaching them to the next chapter.
-			if len(chapters) > 0 || strings.Contains(piece, "filepos") {
-				chapters = append(chapters, epub.GenChapter{Body: piece})
+		if noText(piece) {
+			if len(chapters) > 0 || carry.Len() > 0 || strings.Contains(piece, "filepos") {
+				carry.WriteString(piece)
 			}
 			continue
+		}
+		if len(chapters)+len(images) >= maxParts {
+			return nil, "", nil, tooMany
 		}
 		title := ""
 		if m := headingRE.FindStringSubmatch(piece); m != nil {
 			title = strings.Join(strings.Fields(tagRE.ReplaceAllString(m[1], "")), " ")
 		}
-		chapters = append(chapters, epub.GenChapter{Title: title, Body: piece})
+		chapters = append(chapters, epub.GenChapter{Title: title, Body: carry.String() + piece})
+		carry.Reset()
 	}
-	// Merge anchor-only pieces into their successor.
-	var merged []epub.GenChapter
-	carry := ""
-	for _, ch := range chapters {
-		plain := strings.TrimSpace(tagRE.ReplaceAllString(ch.Body, ""))
-		if plain == "" && !strings.Contains(strings.ToLower(ch.Body), "<img") {
-			carry += ch.Body
-			continue
-		}
-		ch.Body = carry + ch.Body
-		carry = ""
-		merged = append(merged, ch)
-	}
-	if carry != "" && len(merged) > 0 {
-		merged[len(merged)-1].Body += carry
-	}
-	if len(merged) == 0 {
+	if len(chapters) == 0 {
 		return nil, "", nil, model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
 	}
+	chapters[len(chapters)-1].Body += carry.String()
 	titled := 0
-	for i := range merged {
-		merged[i].ID = fmt.Sprintf("ch%03d", i+1)
-		for _, m := range regexp.MustCompile(`id="(filepos[0-9]+)"`).FindAllStringSubmatch(merged[i].Body, -1) {
-			anchorFile[m[1]] = merged[i].ID + ".xhtml"
+	for i := range chapters {
+		chapters[i].ID = fmt.Sprintf("ch%03d", i+1)
+		for _, m := range anchorID.FindAllStringSubmatch(chapters[i].Body, -1) {
+			anchorFile[m[1]] = chapters[i].ID + ".xhtml"
 		}
-		if merged[i].Title != "" {
+		if chapters[i].Title != "" {
 			titled++
 		}
 	}
 	if titled == 0 {
-		for i := range merged {
-			merged[i].Title = fmt.Sprintf("Section %d", i+1)
+		for i := range chapters {
+			chapters[i].Title = fmt.Sprintf("Section %d", i+1)
 		}
 	}
-	for i := range merged {
-		self := merged[i].ID + ".xhtml"
-		merged[i].Body = hrefAnchor.ReplaceAllStringFunc(merged[i].Body, func(m string) string {
+	for i := range chapters {
+		self := chapters[i].ID + ".xhtml"
+		chapters[i].Body = hrefAnchor.ReplaceAllStringFunc(chapters[i].Body, func(m string) string {
 			id := hrefAnchor.FindStringSubmatch(m)[1]
 			if f, ok := anchorFile[id]; ok && f != self {
 				return `href="` + f + `#` + id + `"`
@@ -625,7 +679,7 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 	files := epub.Generate(epub.GenBook{
 		Title: title, Authors: b.Authors, Language: b.Language, Publisher: b.Publisher,
 		Date: b.Date, Description: b.Description, Subjects: b.Subjects, Identifiers: ids,
-		Chapters: merged, Images: images, CoverImage: cover,
+		Chapters: chapters, Images: images, CoverImage: cover,
 		CSS: "img { max-width: 100%; }\n",
 	})
 	return files, b.Variant, findings, nil
