@@ -78,7 +78,7 @@
           "pattern": "^[0-9]{4}(-[0-9]{2}(-[0-9]{2})?)?$"
         },
         "description_html": {
-          "description": "Sanitized HTML; allowed elements: p, br, i, em, b, strong, ul, ol, li.",
+          "description": "Sanitized HTML; allowed elements: p, br, i, em, b, strong, ul, ol, li, blockquote.",
           "type": ["string", "null"],
           "maxLength": 8000
         },

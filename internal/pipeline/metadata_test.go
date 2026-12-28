@@ -132,16 +132,20 @@ func TestOddFileNames(t *testing.T) {
 
 func TestDescriptions(t *testing.T) {
 	for in, want := range map[string]string{
-		"Tom &amp; Jerry&#8217;s day.\n\nIt \x00rains.":                  "<p>Tom &amp; Jerry’s day.</p><p>It rains.</p>",
-		"&lt;p&gt;One&lt;/p&gt;&lt;p&gt;Two &amp;amp; three":             "<p>One</p><p>Two &amp; three</p>",
-		"It is 5 < 6 & 7 > 6":                                            "It is 5 &lt; 6 &amp; 7 &gt; 6",
-		`<p onclick="x()">A <b>bold</b> <a href="javascript:x">link</a>`: "<p>A <b>bold</b> link</p>",
-		"<script>alert(1)</script><style>p{}</style><p>Night</p>":        "<p>Night</p>",
-		"<div>One</div><div>Two<br>Three</div>":                          "OneTwo<br/>Three",
-		"<p> </p>\n":                                                     "",
-		" \u200b\x01 ":                                                   "",
-		"<!-- nothing -->":                                               "",
-		"<img src=x><hr>":                                                "",
+		"Tom &amp; Jerry&#8217;s day.\n\nIt \x00rains.":                    "<p>Tom &amp; Jerry’s day.</p><p>It rains.</p>",
+		"&lt;p&gt;One&lt;/p&gt;&lt;p&gt;Two &amp;amp; three":               "<p>One</p><p>Two &amp; three</p>",
+		"It is 5 < 6 & 7 > 6":                                              "It is 5 &lt; 6 &amp; 7 &gt; 6",
+		`<p onclick="x()">A <b>bold</b> <a href="javascript:x">link</a>`:   "<p>A <b>bold</b> link</p>",
+		"<script>alert(1)</script><style>p{}</style><p>Night</p>":          "<p>Night</p>",
+		"<div>One</div><div>Two<br>Three</div>":                            "One<br/>Two<br/>Three",
+		"<div>\n<div>One <i>and</i> </div>\n<div><b>Two</b></div>\n</div>": "One <i>and</i> \n<b><br/>Two</b>",
+		"<h3>Praise</h3><p>Good.</p><div>Buy it.</div><hr>Now":             "Praise<p>Good.</p>Buy it.<br/>Now",
+		"<div><p>One</p></div><div><p>Two</p></div><div><br></div>":        "<p>One</p><p>Two</p><br/>",
+		"<table><tr><td>One</td><td>Two</td></tr></table>":                 "One<br/>Two",
+		"<p> </p>\n":       "",
+		" \u200b\x01 ":     "",
+		"<!-- nothing -->": "",
+		"<img src=x><hr>":  "",
 	} {
 		if got := SanitizeDescription(in); got != want {
 			t.Errorf("%q\n became %q\n    want %q", in, got, want)

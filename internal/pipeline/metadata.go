@@ -330,7 +330,12 @@ func sortTitle(t string) string {
 	return t
 }
 
-var descAllowed = map[string]bool{"p": true, "br": true, "b": true, "strong": true, "i": true, "em": true, "ul": true, "ol": true, "li": true, "blockquote": true}
+// descKept are the elements a description keeps: true for those that begin
+// and end a line. descLines do that as well, but are left out.
+var (
+	descKept  = map[string]bool{"p": true, "br": true, "ul": true, "ol": true, "li": true, "blockquote": true, "b": false, "strong": false, "i": false, "em": false}
+	descLines = map[string]bool{"div": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "hr": true, "pre": true, "center": true, "section": true, "article": true, "header": true, "footer": true, "table": true, "tr": true, "td": true, "th": true, "dl": true, "dt": true, "dd": true}
+)
 
 var (
 	blankLineRE = regexp.MustCompile(`\n\s*\n`)
@@ -362,11 +367,18 @@ func SanitizeDescription(s string) string {
 		return limitDescription(b.String(), readable(s))
 	}
 	var plain strings.Builder
+	words, over := false, false // the line has words; it ends before the next ones
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		switch n.Type {
 		case html.TextNode:
 			text := readable(n.Data)
+			if strings.TrimSpace(text) != "" {
+				if over {
+					b.WriteString("<br/>")
+				}
+				words, over = true, false
+			}
 			b.WriteString(html.EscapeString(text))
 			plain.WriteString(text)
 		case html.ElementNode:
@@ -374,23 +386,32 @@ func SanitizeDescription(s string) string {
 			if tag == "script" || tag == "style" {
 				return
 			}
-			ok := descAllowed[tag]
-			if ok {
-				if tag == "br" {
-					b.WriteString("<br/>")
-					plain.WriteString(" ")
+			line, kept := descKept[tag]
+			edge := func() {
+				switch {
+				case line:
+					words, over = false, false
+				case descLines[tag]:
+					over = words
+				default:
 					return
 				}
+				plain.WriteString(" ")
+			}
+			edge()
+			if tag == "br" {
+				b.WriteString("<br/>")
+				return
+			}
+			if kept {
 				b.WriteString("<" + tag + ">")
 			}
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				walk(c)
 			}
-			if ok {
+			edge()
+			if kept {
 				b.WriteString("</" + tag + ">")
-			}
-			if tag == "p" || tag == "li" || tag == "div" {
-				plain.WriteString("\n\n")
 			}
 		}
 	}
