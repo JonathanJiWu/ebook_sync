@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
@@ -31,12 +32,15 @@ const (
 	origin = "http://" + host
 )
 
-func newServer(t *testing.T) *Server {
+func newServer(t *testing.T, mods ...func(*hub.Config)) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := hub.DefaultConfig()
 	cfg.Upstream = "http://127.0.0.1:1"
 	cfg.KoboFolder = filepath.Join(dir, "Kobo")
+	for _, mod := range mods {
+		mod(&cfg)
+	}
 	if err := hub.SaveConfig(dir, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -599,4 +603,91 @@ func TestFolderNotices(t *testing.T) {
 	if n := len(stateOf(t, s).Books); n != 3 {
 		t.Errorf("%d books, want 3", n)
 	}
+}
+
+// brokenOff is a connection that breaks off after n bytes.
+type brokenOff struct {
+	*httptest.ResponseRecorder
+	n int
+}
+
+func (b *brokenOff) Write(p []byte) (int, error) {
+	k, _ := b.ResponseRecorder.Write(p[:min(len(p), b.n)])
+	b.n -= k
+	if k < len(p) {
+		return k, errors.New("connection reset")
+	}
+	return k, nil
+}
+
+// TestFullKobo: three downloads in a row that broke off can mean that the
+// Kobo is full, whichever books they were.
+func TestFullKobo(t *testing.T) {
+	kstore := kobosim.NewStore(0)
+	defer kstore.Close()
+	s := newServer(t, func(c *hub.Config) { c.Upstream = kstore.URL() })
+	srv := httptest.NewServer(s.H.G)
+	defer srv.Close()
+	_, token, err := gateway.NewDevice(s.H.S.DB, time.Now(), "Libra 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kobo := kobosim.New(srv.URL + "/kobo/" + token)
+	var ids []string
+	for i := range 2 {
+		res, err := s.H.L.Ingest(library.IngestRequest{Filename: fmt.Sprintf("%d.epub", i), Data: testbooks.EPUB(testbooks.Spec{
+			Title: fmt.Sprintf("Harbor %d", i), Author: "Ada Writer", Language: "en",
+			UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-00000000000%d", i), Chapters: testbooks.Prose(uint64(i), 3, nil)})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, res.BookID)
+	}
+	if _, err := kobo.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kobo.Sync(); err != nil { // acknowledges the first
+		t.Fatal(err)
+	}
+	breakOff := func(book int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", kobo.Books[ids[book]].URL, nil)
+		r.Header.Set("User-Agent", kobosim.UserAgent)
+		s.H.G.ServeHTTP(&brokenOff{httptest.NewRecorder(), 1000}, r)
+	}
+	labels := func(want ...string) {
+		t.Helper()
+		got := map[string]string{}
+		for _, b := range stateOf(t, s).Books {
+			got[b.ID] = b.Devices[0].Label
+		}
+		for i, w := range want {
+			if got[ids[i]] != w {
+				t.Errorf("book %d: %q, want %q", i, got[ids[i]], w)
+			}
+		}
+	}
+	const (
+		ready = "On Kobo; tap the book to download it"
+		again = "On Kobo; the download was interrupted. Tap the book to try again"
+		full  = "On Kobo; the download was interrupted again and again. Your Kobo may be full"
+		done  = "On Kobo"
+	)
+	labels(ready, ready)
+	breakOff(0)
+	labels(again, ready)
+	breakOff(1)
+	labels(again, again)
+	breakOff(1)
+	labels(full, full)
+	// Space was made, and a download works: what went wrong before is over.
+	if err := kobo.Download(ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // it is written down after the last byte
+	labels(again, done)
+	breakOff(0)
+	labels(again, done)
+	breakOff(0)
+	labels(full, done)
 }

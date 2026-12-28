@@ -30,6 +30,7 @@ type Ledger struct {
 	Excluded             bool
 	DownloadState        string
 	DownloadedContentRev int
+	Interrupted          int // downloads that broke off since the last whole one
 	AckedAt              string
 	DownloadedAt         string
 	OpenedAt             string
@@ -80,7 +81,7 @@ type DeviceState struct {
 // LoadLedger reads a device's ledger.
 func LoadLedger(q store.Queryer, deviceID string) (map[string]*Ledger, error) {
 	rows, err := q.Query(`SELECT book_id, state, COALESCE(delivered_rev,0), COALESCE(delivered_content_rev,0), COALESCE(delivered_metadata_rev,0),
-		excluded, download_state, COALESCE(downloaded_content_rev,0), COALESCE(acked_at,''), COALESCE(downloaded_at,''), COALESCE(opened_at,''), COALESCE(removed_at,'')
+		excluded, download_state, COALESCE(downloaded_content_rev,0), interrupted_count, COALESCE(acked_at,''), COALESCE(downloaded_at,''), COALESCE(opened_at,''), COALESCE(removed_at,'')
 		FROM device_books WHERE device_id = ?`, deviceID)
 	if err != nil {
 		return nil, err
@@ -92,7 +93,7 @@ func LoadLedger(q store.Queryer, deviceID string) (map[string]*Ledger, error) {
 		var l Ledger
 		var ex int
 		if err := rows.Scan(&id, &l.State, &l.DeliveredRev, &l.DeliveredContentRev, &l.DeliveredMetadataRev, &ex, &l.DownloadState,
-			&l.DownloadedContentRev, &l.AckedAt, &l.DownloadedAt, &l.OpenedAt, &l.RemovedAt); err != nil {
+			&l.DownloadedContentRev, &l.Interrupted, &l.AckedAt, &l.DownloadedAt, &l.OpenedAt, &l.RemovedAt); err != nil {
 			return nil, err
 		}
 		l.Excluded = ex != 0

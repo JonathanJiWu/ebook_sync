@@ -129,9 +129,9 @@ func (g *Gateway) recordDownload(dev *Device, bookID string, crev int, size int6
 		_, err = tx.Exec(`UPDATE device_books SET download_content_rev = ?, download_ranges = ?, download_state = ?,
 			downloaded_content_rev = CASE WHEN ? THEN ? ELSE downloaded_content_rev END,
 			downloaded_at = CASE WHEN ? THEN ? ELSE downloaded_at END,
-			interrupted_count = interrupted_count + ?
+			interrupted_count = CASE WHEN ? THEN 0 WHEN download_content_rev IS ? THEN interrupted_count ELSE 0 END + ?
 			WHERE device_id = ? AND book_id = ?`,
-			crev, string(rj), state, complete, crev, complete, now, boolInt(interrupted && !complete), dev.ID, bookID)
+			crev, string(rj), state, complete, crev, complete, now, complete, crev, boolInt(interrupted && !complete), dev.ID, bookID)
 		return err
 	})
 	if err != nil {

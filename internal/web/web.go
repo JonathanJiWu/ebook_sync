@@ -335,6 +335,10 @@ func (s *Server) bookView(b *library.Book) bookView {
 	return v
 }
 
+// maybeFull is how many downloads break off before the app says that the Kobo
+// may be full (plan section 6.2, F20).
+const maybeFull = 3
+
 // deviceStatus fills each book's per-device delivery status (plan section
 // 2.5), with the new-book cap's batching.
 func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) error {
@@ -346,6 +350,12 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 		}
 		ledger, _ := library.LoadLedger(s.H.S.DB, d.ID)
 		reading, _ := library.LoadReading(s.H.S.DB, d.ID)
+		brokenOff := 0
+		for _, led := range ledger {
+			if led.State == "acked" && led.DownloadState == "interrupted" {
+				brokenOff += led.Interrupted
+			}
+		}
 		var waitingNew []*library.Entry
 		for _, e := range st.Entries {
 			if e.NeedsNew && e.Policy == library.PolicyDeliver {
@@ -399,6 +409,8 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 					bd.State, bd.Label = "opened", "Opened on Kobo"+ver
 				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev:
 					bd.State, bd.Label = "downloaded", "On Kobo"+ver
+				case led.DownloadState == "interrupted" && brokenOff >= maybeFull:
+					bd.State, bd.Label = "interrupted", "On Kobo; the download was interrupted again and again. Your Kobo may be full"
 				case led.DownloadState == "interrupted":
 					bd.State, bd.Label = "interrupted", "On Kobo; the download was interrupted. Tap the book to try again"
 				default:
