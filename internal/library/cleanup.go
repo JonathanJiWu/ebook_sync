@@ -4,8 +4,11 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"strings"
+	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 )
 
 // RecordDays is how long the library keeps records of what happened.
@@ -21,8 +24,6 @@ const RecordDays = 30
 func (l *Library) CleanUp() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.now()
-	before := model.FormatTime(now.AddDate(0, 0, -RecordDays))
 	changed := false
 	var failed error
 	// A file goes before the rows that name it: if the program stops in
@@ -30,6 +31,11 @@ func (l *Library) CleanUp() error {
 	// transaction, so that no other program (ebsync add) publishes a book
 	// with one of the files meanwhile.
 	err := l.tx(func(tx *sql.Tx) error {
+		now, err := l.certainTime(tx)
+		if err != nil {
+			return err
+		}
+		before := model.FormatTime(now.AddDate(0, 0, -RecordDays))
 		list, err := findOver(tx, model.FormatTime(now), before)
 		if err != nil {
 			return err
@@ -55,6 +61,28 @@ func (l *Library) CleanUp() error {
 	return errors.Join(err, failed)
 }
 
+// cleanedKey holds when the library was last cleaned up, and when on the day
+// before that.
+const cleanedKey = "cleaned_up"
+
+// certainTime is the time that a clean-up goes by: that of the last one on an
+// earlier day. What was over then is over now, too, unless the computer's
+// clock was wrong on both days; one that is wrong for a while deletes nothing.
+func (l *Library) certainTime(tx *sql.Tx) (time.Time, error) {
+	const day = len(time.DateOnly)
+	now := model.FormatTime(l.now())
+	last, before, _ := strings.Cut(store.KVGet(tx, cleanedKey), " ")
+	if len(last) < day || last[:day] != now[:day] {
+		before = last
+	}
+	before = min(before, now) // the clock was ahead then, or is behind now
+	certain, err := model.ParseTime(before)
+	if err != nil {
+		certain = time.Time{} // the first time
+	}
+	return certain, store.KVSet(tx, cleanedKey, now+" "+before)
+}
+
 // over is something whose time is over: a book, or the record of a file that
 // arrived; with the stored files that go with it.
 type over struct {
@@ -64,7 +92,8 @@ type over struct {
 }
 
 // findOver lists the books whose time in the Trash ended before now, and the
-// files that arrived before the given time, unless they wait for an answer.
+// files that arrived before the given time. A question that waits for an
+// answer stays, and so does what is wrong with a file in the Kobo folder.
 func findOver(tx *sql.Tx, now, before string) ([]*over, error) {
 	var out []*over
 	rows, err := tx.Query(`SELECT b.book_id, r.record_json FROM books b JOIN revisions r ON r.book_id = b.book_id
@@ -86,7 +115,10 @@ func findOver(tx *sql.Tx, now, before string) ([]*over, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	arrived, err := tx.Query(`SELECT id, COALESCE(source_sha256, '') FROM intake WHERE at < ? AND outcome != ?`, before, OutcomeNeedsInput)
+	arrived, err := tx.Query(`SELECT i.id, COALESCE(i.source_sha256, '') FROM intake i WHERE i.at < ? AND i.outcome != ?
+		AND NOT (i.outcome IN (?, ?) AND EXISTS (SELECT 1 FROM watched_files w WHERE w.path = i.origin_path AND w.missing_since IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM intake later WHERE later.origin_path = i.origin_path AND later.id > i.id))`,
+		before, OutcomeNeedsInput, OutcomeRejected, OutcomeFailed)
 	if err != nil {
 		return nil, err
 	}

@@ -24,7 +24,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **What is saved stays saved, also when the power goes a moment later.** Before, the last things you did could be lost, and a book that you then added again could be on the Kobo twice.
 - **One question about a file, and one answer.** A text file that needed two answers, one about its letters and one about the book it looks like, could never be added: each answer brought the other question back.
 - **30 days in the Trash, then gone.** Books you deleted more than 30 days ago could not be restored any more, but their files and details stayed on the disk for good. They are now deleted.
-- **The Kobo folder tells you which files it cannot add,** and why.
+- **The Kobo folder tells you which files it cannot add,** and why. It can now also be a link to a folder on another disk; before, nothing was added from there.
 - **The app warns before the disk with your library is full.**
 - **One ebook_sync at a time runs with a library.** A second one waits for the first to stop. If you double-click the program twice, one app opens; before, the second window showed an error.
 - **Quick with a large library.** With 5,000 books, adding one takes about a sixth of the time it did, and each step of a Sync about a tenth.

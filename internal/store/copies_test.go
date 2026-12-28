@@ -162,7 +162,7 @@ func TestRecover(t *testing.T) {
 				t.Errorf("the message does not say what to do: %v", err)
 			}
 
-			got, err := Recover(dir, firstDay)
+			got, err := Recover(dir, firstDay.AddDate(0, 0, 3))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,6 +197,37 @@ func TestRecover(t *testing.T) {
 				t.Errorf("the -wal file was not kept: %q", wal)
 			}
 		})
+	}
+}
+
+// TestCopiesWrongClock: when the computer's clock was ahead for some days, the
+// copies of those days neither stop the later ones nor count as newer.
+func TestCopiesWrongClock(t *testing.T) {
+	dir, s := library(t, 3)
+	for i := range 7 {
+		if made, err := s.Copy(firstDay.AddDate(1, 0, i)); err != nil || !made {
+			t.Fatal(made, err)
+		}
+	}
+	for i := 3; i < 6; i++ {
+		Event(s.DB, "", "", "test", "with the clock right again")
+		if made, err := s.Copy(firstDay.AddDate(0, 0, i)); err != nil || !made {
+			t.Fatal(made, err)
+		}
+	}
+	want := []string{"library-2026-12-04.db", "library-2026-12-05.db", "library-2026-12-06.db",
+		"library-2027-12-04.db", "library-2027-12-05.db", "library-2027-12-06.db", "library-2027-12-07.db"}
+	if got := names(t, filepath.Join(dir, "library-copies")); !slices.Equal(got, want) {
+		t.Fatalf("copies: %q, want %q", got, want)
+	}
+	s.Close()
+	for i, name := range []string{"library-2026-12-06.db", "library-2026-12-05.db", "library-2026-12-04.db", "library-2027-12-07.db"} {
+		damage(t, filepath.Join(dir, "library.db"))
+		got, err := Recover(dir, firstDay.AddDate(0, 0, 6).Add(time.Duration(i)*time.Second))
+		if err != nil || got.Copy != name {
+			t.Fatalf("took %+v, %v; want %s", got, err, name)
+		}
+		damage(t, filepath.Join(dir, "library-copies", name))
 	}
 }
 

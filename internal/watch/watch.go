@@ -180,7 +180,7 @@ func (w *Watcher) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case ev := <-events:
-			switch fi, err := os.Stat(ev.Name); {
+			switch fi, err := os.Lstat(ev.Name); {
 			case ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename):
 				moved = true
 			case ev.Has(fsnotify.Create) && err == nil && fi.IsDir():
@@ -207,18 +207,34 @@ func (w *Watcher) addTree(dir string) {
 	if w.fw == nil {
 		return
 	}
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+	walk(dir, func(p string, d fs.DirEntry) {
+		if !d.IsDir() {
+			return
+		}
+		if err := w.fw.Add(p); err != nil {
+			w.Log.Warn("cannot watch folder", "path", p, "err", err)
+		}
+	})
+}
+
+// walk goes through a folder, which may be a link to another one, and all it
+// holds. It leaves out folders whose names begin with a dot, and does not
+// follow links in the folder.
+func walk(dir string, visit func(p string, d fs.DirEntry)) {
+	root := dir
+	if !os.IsPathSeparator(root[len(root)-1]) {
+		root += string(filepath.Separator) // the folder, not the link
+	}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
 			return nil
+		case p == root:
+			p = dir
+		case d.IsDir() && strings.HasPrefix(d.Name(), "."):
+			return filepath.SkipDir
 		}
-		if d.IsDir() {
-			if p != dir && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			if err := w.fw.Add(p); err != nil {
-				w.Log.Warn("cannot watch folder", "path", p, "err", err)
-			}
-		}
+		visit(p, d)
 		return nil
 	})
 }
@@ -273,23 +289,14 @@ func (w *Watcher) look(now time.Time) {
 		rows.Close()
 	}
 	seen := map[string]bool{}
-	_ = filepath.WalkDir(w.Root, func(p string, d fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return nil
-		case d.IsDir():
-			if p != w.Root && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		case !Candidate(p):
-			return nil
+	walk(w.Root, func(p string, d fs.DirEntry) {
+		if d.IsDir() || !Candidate(p) {
+			return
 		}
 		seen[p] = true
 		if fi, err := d.Info(); err != nil || sigOf(fi) != known[p].sig {
 			w.touch(p, now)
 		}
-		return nil
 	})
 	back := false
 	for p, k := range known {
@@ -331,6 +338,7 @@ func (w *Watcher) touch(p string, now time.Time) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return
 	}
+	delete(w.gone, p)
 	s := sigOf(fi)
 	if w.pending[p].sig == s || w.failing[p].sig == s && w.failing[p].tries > 0 || w.known(p) == s {
 		return

@@ -39,8 +39,8 @@ jobs:
       - name: Repeat the book tests
         # A fault in Go's compiler or runtime shows only now and then: with
         # Go 1.26.0 one run on Windows stopped with "found pointer to free
-        # object". Four at a time, about a minute, without the test that
-        # measures memory: it is slow, and needs the machine to itself.
+        # object". Four at a time, about a minute, without the tests that
+        # measure memory: they are slow, and need the machine to themselves.
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -48,7 +48,7 @@ jobs:
           cd internal/pipeline
           pids=()
           for n in 1 2 3 4; do
-            "$RUNNER_TEMP/books.test.exe" -test.count=25 -test.skip='^TestMemory$' > "$RUNNER_TEMP/books-$n.txt" 2>&1 &
+            "$RUNNER_TEMP/books.test.exe" -test.count=25 -test.skip=Memory > "$RUNNER_TEMP/books-$n.txt" 2>&1 &
             pids+=($!)
           done
           bad=0

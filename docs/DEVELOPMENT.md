@@ -128,8 +128,9 @@ While it runs, the hub looks after this folder, at its start and once a day (`hu
 copies the database, and deletes for good what is over: books whose 30 days in the Trash have
 passed, with their files, titles and history; events, sync batches and records of added files
 older than 30 days; Kobos that were unpaired for 30 days; and files that were left half-written.
-Of a deleted book only the ID stays, so that a Kobo that was away for months still removes it. Its
-details are also in the daily copies until those are replaced.
+It goes by the time of the clean-up on the day before, so that a clock that is wrong for a while
+deletes nothing early. Of a deleted book only the ID stays, so that a Kobo that was away for months
+still removes it. Its details are also in the daily copies until those are replaced.
 
 ### Backups, and a damaged library
 
@@ -139,7 +140,7 @@ once they are written.
 
 The hub checks the database each time it opens it (`PRAGMA integrity_check`), and does not start
 with a damaged one, or with none when there are copies of it. The newest copy that is whole then
-takes its place:
+takes its place (one with a date still to come counts as the oldest: the clock was wrong that day):
 
 - double-clicked on Windows, ebook_sync asks first;
 - from a command line, run `ebsync recover` (with `--data DIR` if you use it);
@@ -166,7 +167,8 @@ downloaded, and a Sync that has something new to send fails until there is room.
 ### The Kobo folder
 
 The hub watches `kobo_folder` and its subfolders (`internal/watch`), and also looks through them
-every minute. It adds a new or changed file once that has been the same for two seconds.
+every minute. It adds a new or changed file once that has been the same for two seconds. The folder
+can be a link to another one; links to folders inside it are not followed.
 
 - **A file that cannot be added** is listed in the app, with the reason, until it is fixed,
   removed or hidden with *OK*. The Kobo's other formats (PDF, CBZ, CBR) are listed too. When the

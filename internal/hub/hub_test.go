@@ -541,11 +541,13 @@ func TestDailyCare(t *testing.T) {
 	if _, err := h.L.Book(nil, res.BookID); err != nil {
 		t.Errorf("the book in the Trash went too early: %v", err)
 	}
-	mu.Lock()
-	now = now.AddDate(0, 0, 31)
-	mu.Unlock()
-	wait("no copy on another day", func() bool { return copied("2027-01-01") })
-	wait("the deleted book is still there after 31 days", func() bool {
+	for _, day := range []string{"2027-01-01", "2027-01-02"} { // over on two days in a row
+		mu.Lock()
+		now, _ = time.Parse(time.DateOnly, day)
+		mu.Unlock()
+		wait("no copy on "+day, func() bool { return copied(day) })
+	}
+	wait("the deleted book is still there after 32 days", func() bool {
 		_, err := h.L.Book(nil, res.BookID)
 		return errors.Is(err, library.ErrNotFound)
 	})

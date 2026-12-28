@@ -149,7 +149,9 @@ func TestCleanUpDeletedBooks(t *testing.T) {
 	}
 
 	clock.advance(2 * time.Minute)
+	cleanUp(t, l)
 	for range 2 { // the second time there is nothing left to do
+		clock.advance(day)
 		cleanUp(t, l)
 		if after := storedFiles(l); !slices.Equal(after, before) {
 			t.Errorf("stored files: %d, want the %d of the kept book", len(after), len(before))
@@ -187,6 +189,65 @@ func TestCleanUpDeletedBooks(t *testing.T) {
 	}
 	if again := ingest(t, l, secret, "private-file.epub", OutcomePublished); again.BookID == gone || again.Rev != 1 {
 		t.Errorf("added again as %+v, want a new book", again)
+	}
+}
+
+// TestCleanUpWrongClock: the computer's clock can be wrong for a while. No
+// book is deleted for good before its 30 days are over because of that, nor
+// kept much longer.
+func TestCleanUpWrongClock(t *testing.T) {
+	const day = 24 * time.Hour
+	for _, c := range []struct {
+		name    string
+		wrong   time.Duration
+		deleted bool // the book is moved to the Trash while the clock is wrong
+	}{
+		{"right", 0, false},
+		{"40 days ahead", 40 * day, false},
+		{"70 years ahead", 70 * 365 * day, false},
+		{"a year behind", -365 * day, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, clock := newTestLib(t)
+			for range 3 {
+				cleanUp(t, l)
+				clock.advance(day)
+			}
+			id := ingest(t, l, epubBook("Quiet Harbor", uidA, prose(1, 3, nil)), "a.epub", OutcomePublished).BookID
+			trash := func() {
+				if err := l.Trash(id, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !c.deleted {
+				trash()
+			}
+			clock.advance(c.wrong)
+			for range 2 { // the program is started twice meanwhile
+				cleanUp(t, l)
+				clock.advance(time.Minute)
+			}
+			if c.deleted {
+				trash()
+			}
+			clock.advance(-c.wrong)
+
+			gone := 0
+			for n := 1; n <= 40 && gone == 0; n++ {
+				cleanUp(t, l)
+				b, err := l.Book(nil, id)
+				switch {
+				case err != nil:
+					gone = n
+				case n <= 30 && l.Expired(&b.Row):
+					t.Fatalf("on day %d the book cannot be restored any more", n)
+				}
+				clock.advance(day)
+			}
+			if gone <= 31 || gone > 33 {
+				t.Errorf("deleted for good on day %d", gone)
+			}
+		})
 	}
 }
 
@@ -235,7 +296,7 @@ func TestCleanUpRecords(t *testing.T) {
 		return n
 	}
 	state := func() string {
-		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, batches %d, kv %d", count("events"), count("intake"), count("devices"), count("device_books"), count("sync_batches"), count("kv"))
+		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, batches %d, kv %d", count("events"), count("intake"), count("devices"), count("device_books"), count("sync_batches"), count("kv WHERE key LIKE '%pair:%'"))
 	}
 	clock.advance(30*24*time.Hour - time.Minute)
 	full := state()
@@ -245,6 +306,8 @@ func TestCleanUpRecords(t *testing.T) {
 	}
 	clock.advance(2 * time.Minute)
 	run(`INSERT INTO events(at, kind, detail) VALUES (?, 'test', 'a new event')`, l.now().Format(time.RFC3339))
+	cleanUp(t, l)
+	clock.advance(24 * time.Hour)
 	cleanUp(t, l)
 	// Left are the new event, the question, the paired Kobo, and of its
 	// syncs the one it has not confirmed and the last one.
@@ -355,6 +418,8 @@ func TestCleanUpTriesAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.advance(31 * 24 * time.Hour)
+	cleanUp(t, l)
+	clock.advance(24 * time.Hour)
 	if err := l.CleanUp(); err == nil {
 		t.Error("no word about a file that could not be deleted")
 	}

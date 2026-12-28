@@ -564,9 +564,11 @@ func TestDeletedLongAgo(t *testing.T) {
 	if err := e.lib.Trash(gone, true); err != nil {
 		t.Fatal(err)
 	}
-	e.clock.advance(100 * 24 * time.Hour)
-	if err := e.lib.CleanUp(); err != nil {
-		t.Fatal(err)
+	for range 2 { // two days in a row
+		e.clock.advance(50 * 24 * time.Hour)
+		if err := e.lib.CleanUp(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := e.lib.Book(nil, gone); !errors.Is(err, library.ErrNotFound) {
 		t.Fatalf("the book's details are still there: %v", err)

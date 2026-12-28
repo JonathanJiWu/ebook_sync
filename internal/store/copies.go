@@ -34,24 +34,34 @@ func (b *Broken) Error() string {
 	return s
 }
 
-// copies lists the daily copies of a library's database, oldest first.
-func copies(dir string) []string {
+// copyName is the name of a day's copy.
+func copyName(day time.Time) string { return "library-" + day.Format(time.DateOnly) + ".db" }
+
+// copies lists the daily copies of a library's database, oldest first. One
+// from a day still to come was made while the computer's clock was wrong: it
+// counts as older than the others.
+func copies(dir string, today time.Time) []string {
 	folder := filepath.Join(dir, copiesFolder)
 	list, _ := os.ReadDir(folder) // by name
-	var out []string
+	var ahead, out []string
 	for _, e := range list {
-		if ok, _ := filepath.Match("library-????-??-??.db", e.Name()); ok && e.Type().IsRegular() {
-			out = append(out, filepath.Join(folder, e.Name()))
+		if ok, _ := filepath.Match("library-????-??-??.db", e.Name()); !ok || !e.Type().IsRegular() {
+			continue
+		}
+		if p := filepath.Join(folder, e.Name()); e.Name() > copyName(today) {
+			ahead = append(ahead, p)
+		} else {
+			out = append(out, p)
 		}
 	}
-	return out
+	return append(ahead, out...)
 }
 
 // Copy makes the day's copy of the database, unless there is one, and deletes
 // the oldest copies. It reports whether it made one.
 func (s *Store) Copy(now time.Time) (bool, error) {
 	folder := filepath.Join(s.Dir, copiesFolder)
-	path := filepath.Join(folder, "library-"+now.Format(time.DateOnly)+".db")
+	path := filepath.Join(folder, copyName(now))
 	if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
 		return false, nil
 	}
@@ -73,7 +83,7 @@ func (s *Store) Copy(now time.Time) (bool, error) {
 		return false, err
 	}
 	var err error
-	for list := copies(s.Dir); len(list) > copiesKept; list = list[1:] {
+	for list := copies(s.Dir, now); len(list) > copiesKept; list = list[1:] {
 		err = errors.Join(err, os.Remove(list[0]))
 	}
 	return true, err
@@ -105,7 +115,7 @@ type Recovery struct {
 // the library can be used or is in use, or no copy can.
 func Recover(dir string, now time.Time) (*Recovery, error) {
 	path := filepath.Join(dir, "library.db")
-	list := copies(dir)
+	list := copies(dir, now)
 	if _, err := os.Stat(path); err != nil && len(list) == 0 {
 		return nil, fmt.Errorf("there is no library in %s", dir)
 	}

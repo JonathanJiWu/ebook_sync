@@ -240,6 +240,44 @@ func TestRefusedFiles(t *testing.T) {
 	f.wantBooks(1, "then")
 }
 
+// A refused file stays on the list, and a new version tries it again, however
+// long it has been in the folder. Older records of it are not needed.
+func TestRefusedLongAgo(t *testing.T) {
+	f := newFolder(t)
+	good := numbered(1)
+	p := f.put("broken.epub", append([]byte("??"), good[2:]...))
+	written := f.now
+	f.put("replaced.epub", book(nil)[:2000])
+	f.put("deleted.pdf", []byte("%PDF-1.7"))
+	f.look(settled)
+	f.put("replaced.epub", book(nil)[:3000])
+	f.look(settled)
+	f.remove("deleted.pdf")
+	f.look(settled)
+	f.wantRefused("at first", "replaced.epub: damaged", "broken.epub: damaged")
+	if n := f.intakeRows(); n != 4 {
+		t.Fatalf("%d records at first", n)
+	}
+	for day := 1; day <= 60; day++ {
+		f.l.Now = func() time.Time { return time.Now().AddDate(0, 0, day) }
+		if err := f.l.CleanUp(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wantRefused("60 days later", "replaced.epub: damaged", "broken.epub: damaged")
+	if n := f.intakeRows(); n != 2 {
+		t.Errorf("%d records of two files", n)
+	}
+
+	if err := errors.Join(os.WriteFile(p, good, 0o644), os.Chtimes(p, written, written), store.KVSet(f.l.S.DB, triedKey, "0.1.0")); err != nil {
+		t.Fatal(err)
+	}
+	f.w = New(f.l, f.root, slog.New(slog.NewTextHandler(&f.log, nil)))
+	f.look(settled)
+	f.wantBooks(1, "with a version that can read it")
+	f.wantRefused("then", "replaced.epub: damaged")
+}
+
 // The app looks at the list each time it hears of a change. After the last
 // one, it must have seen every file.
 func TestToldOfRefusedFiles(t *testing.T) {
@@ -452,6 +490,25 @@ func TestReplacedFile(t *testing.T) {
 	if b := f.books()[0]; b.CurrentRev != 2 {
 		t.Fatalf("rev %d", b.CurrentRev)
 	}
+
+	// The system says right away that the file is back. The watcher does not
+	// wait for its next look at the whole folder, a minute later.
+	for i, back := range []func(){
+		func() { f.move("../away.epub", "a.epub") },
+		func() { f.put("a.epub", book(map[int]int{2: 1})) },
+		func() { f.put("a.epub", book(map[int]int{2: 2})) },
+	} {
+		f.move("a.epub", "../away.epub")
+		f.look(time.Second)
+		back()
+		f.w.touch(filepath.Join(f.root, "a.epub"), f.now)
+		f.now = f.now.Add(settled)
+		f.w.Settle(context.Background(), f.now)
+		f.wantMissing(fmt.Sprintf("back in time (%d)", i+1))
+	}
+	if b := f.books()[0]; b.CurrentRev != 3 {
+		t.Fatalf("rev %d in the end", b.CurrentRev)
+	}
 }
 
 // The folder can be on a drive that is not always there. Its books are not
@@ -542,6 +599,45 @@ func TestLinkedFile(t *testing.T) {
 	f.look(settled)
 	if b := f.books()[0]; b.CurrentRev != 2 {
 		t.Fatalf("rev %d after the linked file changed", b.CurrentRev)
+	}
+}
+
+// The Kobo folder can be a link to a folder on another disk.
+func TestLinkedFolder(t *testing.T) {
+	f := newFolder(t)
+	real := filepath.Join(t.TempDir(), "Books")
+	if err := errors.Join(os.Mkdir(real, 0o755), os.Remove(f.root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, f.root); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	p := f.put("Series/one.epub", numbered(1))
+	f.look(settled)
+	f.wantBooks(1, "with a linked folder")
+	if b := f.books()[0]; b.OriginPath != p {
+		t.Errorf("the book is from %s, want %s", b.OriginPath, p)
+	}
+	f.look(settled)
+	f.wantMissing("later")
+	f.remove("Series/one.epub")
+	f.look(settled)
+	f.wantMissing("after deleting the file", "Harbor 01")
+
+	// The system tells about changes in it, too.
+	w := New(f.l, f.root, nil)
+	w.Stable, w.Rescan = 50*time.Millisecond, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); w.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for i := 2; len(f.books()) < 3; i++ { // the first may be there before the watcher is
+		if i > 200 {
+			t.Fatalf("%d books after 20 seconds", len(f.books()))
+		}
+		f.put(fmt.Sprintf("Series/%d.epub", i%2+2), numbered(i%2+2))
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

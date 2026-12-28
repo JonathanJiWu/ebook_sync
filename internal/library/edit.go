@@ -323,8 +323,18 @@ func (l *Library) Trash(bookID string, confirm bool) error {
 		return ErrNeedsConfirm
 	}
 	now := l.now()
-	until := now.AddDate(0, 0, TrashDays)
 	err = l.tx(func(tx *sql.Tx) error {
+		// The computer's clock may be behind: the 30 days begin no earlier
+		// than the last change in the library.
+		var last string
+		if err := tx.QueryRow(`SELECT MAX(created_at) FROM changes`).Scan(&last); err != nil {
+			return err
+		}
+		from := now
+		if t, err := model.ParseTime(last); err == nil && t.After(now) {
+			from = t
+		}
+		until := from.AddDate(0, 0, TrashDays)
 		if _, err := tx.Exec(`UPDATE books SET status = 'trashed', trashed_at = ?, restorable_until = ?, updated_at = ? WHERE book_id = ?`,
 			model.FormatTime(now), model.FormatTime(until), model.FormatTime(now), bookID); err != nil {
 			return err

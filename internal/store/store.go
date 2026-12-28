@@ -43,7 +43,7 @@ type Store struct {
 // Open opens (creating if needed) the store in dir.
 func Open(dir string) (*Store, error) {
 	path := filepath.Join(dir, "library.db")
-	copied := len(copies(dir)) > 0
+	copied := len(copies(dir, time.Now())) > 0
 	if fi, err := os.Stat(path); copied && (errors.Is(err, fs.ErrNotExist) || err == nil && fi.Size() == 0) {
 		return nil, &Broken{path, "is missing", copied} // rather than start an empty library
 	}
