@@ -62,6 +62,22 @@ func PalmDOCCompress(in []byte) []byte {
 
 // MOBI builds a minimal Mobipocket 6 file with PalmDOC compression.
 func MOBI(s MOBISpec) []byte {
+	return palmDatabase(s.Title, mobiRecords(s, false))
+}
+
+// Hybrid builds a file that holds a book twice, in the older format and in
+// KF8, as Amazon's and calibre's programs make them for all Kindles. The
+// KF8 book comes second, counts records from its own first one, and uses the
+// pictures and fonts of the other.
+func Hybrid(old MOBISpec, newer KF8Spec) []byte {
+	old.Images, newer.Resources = newer.Resources, nil
+	records := kf8Records(newer)
+	// Its own pictures would be here, but this is another record.
+	copy(records[0][108:112], records[0][192:196])
+	return palmDatabase(old.Title, append(append(mobiRecords(old, true), []byte("BOUNDARY")), records...))
+}
+
+func mobiRecords(s MOBISpec, hybrid bool) [][]byte {
 	text := []byte(s.HTML)
 	var textRecs [][]byte
 	for off := 0; off < len(text); off += 4096 {
@@ -69,34 +85,21 @@ func MOBI(s MOBISpec) []byte {
 		textRecs = append(textRecs, PalmDOCCompress(text[off:end]))
 	}
 	firstImage := 1 + len(textRecs)
-	// EXTH.
-	var exth bytes.Buffer
-	nrec := 0
-	addExth := func(t uint32, v []byte) {
-		binary.Write(&exth, binary.BigEndian, t)
-		binary.Write(&exth, binary.BigEndian, uint32(8+len(v)))
-		exth.Write(v)
-		nrec++
-	}
-	if s.Author != "" {
-		addExth(100, []byte(s.Author))
-	}
-	if s.ASIN != "" {
-		addExth(113, []byte(s.ASIN))
-	}
-	if s.CoverIdx > 0 {
-		v := make([]byte, 4)
-		binary.BigEndian.PutUint32(v, uint32(s.CoverIdx-1))
-		addExth(201, v)
-	}
-	addExth(524, []byte("en"))
-	var exthBlock bytes.Buffer
-	exthBlock.WriteString("EXTH")
-	pad := (4 - exth.Len()%4) % 4
-	binary.Write(&exthBlock, binary.BigEndian, uint32(12+exth.Len()+pad))
-	binary.Write(&exthBlock, binary.BigEndian, uint32(nrec))
-	exthBlock.Write(exth.Bytes())
-	exthBlock.Write(make([]byte, pad))
+	details := detailBlock(func(add func(number uint32, value []byte)) {
+		if s.Author != "" {
+			add(100, []byte(s.Author))
+		}
+		if s.ASIN != "" {
+			add(113, []byte(s.ASIN))
+		}
+		if hybrid { // the first record of the KF8 book, after FLIS, the last one and BOUNDARY
+			add(121, binary.BigEndian.AppendUint32(nil, uint32(firstImage+len(s.Images)+3)))
+		}
+		if s.CoverIdx > 0 {
+			add(201, binary.BigEndian.AppendUint32(nil, uint32(s.CoverIdx-1)))
+		}
+		add(524, []byte("en"))
+	})
 	const hlen = 0xE8
 	rec0 := make([]byte, 16+hlen)
 	binary.BigEndian.PutUint16(rec0[0:], 2) // PalmDOC
@@ -112,23 +115,43 @@ func MOBI(s MOBISpec) []byte {
 	binary.BigEndian.PutUint32(rec0[28:], 65001) // UTF-8
 	binary.BigEndian.PutUint32(rec0[36:], 6)     // file version
 	binary.BigEndian.PutUint32(rec0[80:], uint32(firstImage))
-	nameOff := len(rec0) + exthBlock.Len()
+	nameOff := len(rec0) + len(details)
 	binary.BigEndian.PutUint32(rec0[84:], uint32(nameOff))
 	binary.BigEndian.PutUint32(rec0[88:], uint32(len(s.Title)))
 	binary.BigEndian.PutUint32(rec0[92:], 9)
 	binary.BigEndian.PutUint32(rec0[108:], uint32(firstImage))
 	binary.BigEndian.PutUint32(rec0[128:], 0x40)
 	binary.BigEndian.PutUint16(rec0[242:], 0) // no trailing entries
-	rec0 = append(rec0, exthBlock.Bytes()...)
+	rec0 = append(rec0, details...)
 	rec0 = append(rec0, []byte(s.Title)...)
 	rec0 = append(rec0, 0, 0)
 	records := [][]byte{rec0}
 	records = append(records, textRecs...)
 	records = append(records, s.Images...)
-	records = append(records, []byte("FLIS\x00\x00\x00\x08"), []byte{0xE9, 0x8E, 0x0D, 0x0A})
+	return append(records, []byte("FLIS\x00\x00\x00\x08"), []byte{0xE9, 0x8E, 0x0D, 0x0A})
+}
+
+// detailBlock builds the block of details (EXTH) that follows the header.
+func detailBlock(fill func(add func(number uint32, value []byte))) []byte {
+	var list []byte
+	n := 0
+	fill(func(number uint32, value []byte) {
+		list = binary.BigEndian.AppendUint32(list, number)
+		list = binary.BigEndian.AppendUint32(list, uint32(8+len(value)))
+		list = append(list, value...)
+		n++
+	})
+	list = append(list, make([]byte, (4-len(list)%4)%4)...)
+	block := binary.BigEndian.AppendUint32([]byte("EXTH"), uint32(12+len(list)))
+	return append(binary.BigEndian.AppendUint32(block, uint32(n)), list...)
+}
+
+// palmDatabase puts records into a Palm database, the container of all MOBI
+// files.
+func palmDatabase(name string, records [][]byte) []byte {
 	var out bytes.Buffer
 	hdr := make([]byte, 78)
-	copy(hdr, s.Title)
+	copy(hdr[:32], name)
 	copy(hdr[60:], "BOOKMOBI")
 	binary.BigEndian.PutUint16(hdr[76:], uint16(len(records)))
 	out.Write(hdr)

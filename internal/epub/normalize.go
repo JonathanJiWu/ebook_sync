@@ -547,11 +547,11 @@ func (b *Book) SpineTexts() []SpineText {
 	return out
 }
 
-// tocEntry is one table-of-contents entry; Target is a zip path plus fragment.
-type tocEntry struct {
+// TOCEntry is one table-of-contents entry; Target is a zip path plus fragment.
+type TOCEntry struct {
 	Label    string
 	Target   string
-	Children []tocEntry
+	Children []TOCEntry
 }
 
 // ensureNCX makes sure the book has an NCX table of contents, which Nickel uses
@@ -586,7 +586,7 @@ func (b *Book) ensureNCX() {
 			if label == "" {
 				label = "Section " + itoa(len(entries)+1)
 			}
-			entries = append(entries, tocEntry{Label: label, Target: it.Path})
+			entries = append(entries, TOCEntry{Label: label, Target: it.Path})
 		}
 	}
 	if len(entries) == 0 {
@@ -617,7 +617,7 @@ func (b *Book) ensureNCX() {
 }
 
 // navEntries reads the EPUB 3 navigation document.
-func (b *Book) navEntries() []tocEntry {
+func (b *Book) navEntries() []TOCEntry {
 	for _, it := range b.Pkg.Items() {
 		if !it.HasProperty("nav") {
 			continue
@@ -651,14 +651,14 @@ func (b *Book) navEntries() []tocEntry {
 			return nil
 		}
 		dir := dirOf(it.Path)
-		var list func(ol *html.Node) []tocEntry
-		list = func(ol *html.Node) []tocEntry {
-			var out []tocEntry
+		var list func(ol *html.Node) []TOCEntry
+		list = func(ol *html.Node) []TOCEntry {
+			var out []TOCEntry
 			for li := ol.FirstChild; li != nil; li = li.NextSibling {
 				if li.Type != html.ElementNode || li.Data != "li" {
 					continue
 				}
-				var e tocEntry
+				var e TOCEntry
 				for c := li.FirstChild; c != nil; c = c.NextSibling {
 					if c.Type != html.ElementNode {
 						continue
@@ -703,11 +703,11 @@ func (b *Book) navEntries() []tocEntry {
 	return nil
 }
 
-func buildNCX(uid, title, ncxDir string, entries []tocEntry) []byte {
+func buildNCX(uid, title, ncxDir string, entries []TOCEntry) []byte {
 	var b bytes.Buffer
 	depth := 0
-	var measure func([]tocEntry, int)
-	measure = func(es []tocEntry, d int) {
+	var measure func([]TOCEntry, int)
+	measure = func(es []TOCEntry, d int) {
 		for _, e := range es {
 			depth = max(depth, d)
 			measure(e.Children, d+1)
@@ -725,8 +725,8 @@ func buildNCX(uid, title, ncxDir string, entries []tocEntry) []byte {
 	b.WriteString(`  <docTitle><text>` + xmlAttrEscape(title) + `</text></docTitle>` + "\n")
 	b.WriteString(`  <navMap>` + "\n")
 	order := 0
-	var write func([]tocEntry, string)
-	write = func(es []tocEntry, indent string) {
+	var write func([]TOCEntry, string)
+	write = func(es []TOCEntry, indent string) {
 		for _, e := range es {
 			order++
 			target, frag := e.Target, ""

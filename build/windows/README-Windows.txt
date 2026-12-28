@@ -1,9 +1,10 @@
 ebook_sync @VERSION@ for Windows (64-bit)
 =====================================
 
-ebook_sync sends your DRM-free books (EPUB, KEPUB, MOBI, TXT) from this
-computer to a Kobo e-reader over Wi-Fi, and keeps them up to date. The Kobo
-keeps its normal software: you tap Sync on it, as you do for store books.
+ebook_sync sends your DRM-free books (EPUB, KEPUB, MOBI, AZW3, TXT) from
+this computer to a Kobo e-reader over Wi-Fi, and keeps them up to date. The
+Kobo keeps its normal software: you tap Sync on it, as you do for store
+books.
 
 It has been tested with a simulated Kobo that makes the requests of a
 Kobo Libra 2 on firmware 4.x, but not yet with a real Kobo. Try it on a

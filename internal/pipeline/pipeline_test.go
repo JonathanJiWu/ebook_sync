@@ -3,15 +3,20 @@ package pipeline
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"log/slog"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 
 	"golang.org/x/text/encoding/charmap"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/epub"
+	"github.com/JonathanJiWu/ebook_sync/internal/imaging"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
@@ -178,6 +183,138 @@ func TestMOBI(t *testing.T) {
 	var rej *model.Reject
 	if _, err := Analyze(enc, "locked.azw", Options{}); !errors.As(err, &rej) || rej.Reason != model.RejectDRM {
 		t.Fatalf("encrypted mobi: %v", err)
+	}
+}
+
+// TestKF8 is AT-06 for KF8, the format of today's Kindle files: chapters in
+// pieces, pictures, a stylesheet with a font, links and a list of contents.
+func TestKF8(t *testing.T) {
+	const chapters = 12
+	var picture bytes.Buffer
+	if err := jpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 300, 400)), nil); err != nil {
+		t.Fatal(err)
+	}
+	font := append([]byte("OTTO"), bytes.Repeat([]byte("glyphs "), 500)...)
+	css := `@font-face { font-family: "Own"; src: url(` + testbooks.KindleEmbed(2) + `); }` + "\n" + `h1 { font-family: "Own"; }`
+	drawing := `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 400" width="100%" height="100%">` +
+		`<image width="300" height="400" xlink:href="` + testbooks.KindleEmbed(1) + `?mime=image/jpeg"/></svg>`
+	head := `<link rel="stylesheet" type="text/css" href="` + testbooks.KindleFlow(1, "text/css") + `"/>`
+	spec := testbooks.KF8Spec{Title: "Kindle Book", Author: "Kay Author", ASIN: "B000000008", CoverIdx: 1,
+		Flows: []string{css, drawing}, Resources: [][]byte{picture.Bytes(), testbooks.KindleFont(font)},
+		Pages: []testbooks.KF8Page{{Frame: testbooks.KF8Frame("Cover", head),
+			Fragments: []string{`<div aid="1"><img alt="Cover" src="` + testbooks.KindleFlow(2, "image/svg+xml") + `"/></div>`}}}}
+	for i := 1; i <= chapters; i++ {
+		first := 2*i - 1 // the number of the chapter's first fragment
+		spec.TOC = append(spec.TOC, testbooks.KF8Entry{Label: fmt.Sprintf("Chapter %d", i), Fragment: first})
+		next := `<p aid="N">The end.</p>`
+		if i < chapters {
+			next = `<p aid="N"><a href="` + testbooks.KindlePos(first+2, 0) + `">Go on</a></p>`
+		}
+		spec.Pages = append(spec.Pages, testbooks.KF8Page{Frame: testbooks.KF8Frame(fmt.Sprintf("Part %d", i), head), Fragments: []string{
+			fmt.Sprintf(`<h1 aid="H%d">Chapter %d</h1><p>`, i, i) + strings.Join(testbooks.Paragraphs(fmt.Sprintf("a%d", i), 20), "</p><p>") + `</p>`,
+			`<p><img alt="A lamp" src="` + testbooks.KindleEmbed(1) + `?mime=image/jpg"/></p><p>` + strings.Join(testbooks.Paragraphs(fmt.Sprintf("b%d", i), 20), "</p><p>") + `</p>` + next,
+		}})
+	}
+	r, err := Analyze(testbooks.KF8(spec), "book.mobi", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.Metadata; m.Title != "Kindle Book" || m.Authors[0].Name != "Kay Author" || m.Identifiers.MobiASIN != "B000000008" || m.Language != "en" {
+		t.Errorf("details: %+v", m)
+	}
+	if v := r.Source.FormatDetails.MobiVariant; v != "kf8" {
+		t.Errorf("variant %q", v)
+	}
+	if r.Cover == nil || r.Cover.Generated || r.Cover.Width != 300 {
+		t.Errorf("cover: %+v", r.Cover)
+	}
+	pages := r.Book.SpineTexts()
+	if len(pages) != chapters+1 {
+		t.Fatalf("%d pages, want %d", len(pages), chapters+1)
+	}
+	for i := 1; i <= chapters; i++ {
+		p := pages[i].Paragraphs
+		if len(p) != 42 || p[0] != fmt.Sprintf("Chapter %d", i) || p[1] != testbooks.Paragraphs(fmt.Sprintf("a%d", i), 20)[0] || p[40] != testbooks.Paragraphs(fmt.Sprintf("b%d", i), 20)[19] {
+			t.Errorf("page %d has %d paragraphs, the first %q", i, len(p), p[0])
+		}
+	}
+
+	a, err := r.Build(bookID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Format != model.FormatKEPUB {
+		t.Errorf("format %s with %+v", a.Format, a.Validation)
+	}
+	files, err := epub.ReadZip(a.Data, epub.DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files.Order {
+		if data := files.Get(name); bytes.Contains(data, []byte("kindle:")) || bytes.Contains(data, []byte(" aid=")) {
+			t.Errorf("%s still has marks of a Kindle file", name)
+		}
+	}
+	// follow returns the file at the end of a link, and its text from there on,
+	// without spaces.
+	follow := func(from, link string) (string, string) {
+		name := epub.Resolve(path.Dir(from), link)
+		_, id, _ := strings.Cut(link, "#")
+		_, text, _ := strings.Cut(string(files.Get(name)), `id="`+id+`"`)
+		_, text, _ = strings.Cut(text, ">")
+		return name, strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(text, "")), "")
+	}
+	start := func(chapter int) string { return fmt.Sprintf("Chapter%da%dparagraph1:", chapter, chapter) }
+	entries := regexp.MustCompile(`<text>(Chapter \d+)</text></navLabel>\s*<content src="([^"]+)"`).FindAllStringSubmatch(string(files.Get("OEBPS/toc.ncx")), -1)
+	if len(entries) != chapters {
+		t.Fatalf("%d entries in the list of contents, want %d", len(entries), chapters)
+	}
+	for i, e := range entries {
+		page, text := follow("OEBPS/toc.ncx", e[2])
+		if e[1] != fmt.Sprintf("Chapter %d", i+1) || !strings.HasPrefix(text, start(i+1)) {
+			t.Errorf("entry %d, %s, leads to %s: %.40q", i+1, e[1], page, text)
+		}
+		body := string(files.Get(page))
+		img := regexp.MustCompile(`<img[^>]* src="([^"]+)"`).FindStringSubmatch(body)
+		if img == nil || imaging.Sniff(files.Get(epub.Resolve(path.Dir(page), img[1]))) != imaging.JPEG {
+			t.Errorf("%s: no picture %v", page, img)
+		}
+		if i < chapters-1 {
+			link := regexp.MustCompile(`<a href="([^"]+)"`).FindStringSubmatch(body)
+			if link == nil {
+				t.Errorf("%s: no link to the next chapter", page)
+				continue
+			}
+			if _, text := follow(page, link[1]); !strings.HasPrefix(text, start(i+2)) {
+				t.Errorf("the link in %s leads to %.40q", page, text)
+			}
+		}
+	}
+	// The cover is a drawing around a picture; the stylesheet has a font.
+	cover := string(files.Get(r.Book.Pkg.SpineItems()[0].Path))
+	if img := regexp.MustCompile(`<image[^>]* xlink:href="([^"]+)"`).FindStringSubmatch(cover); img == nil || imaging.Sniff(files.Get(epub.Resolve("OEBPS/text", img[1]))) != imaging.JPEG {
+		t.Errorf("the cover page shows no picture: %s", cover)
+	}
+	var sheet, own string
+	for _, name := range files.Order {
+		if strings.HasSuffix(name, ".css") && bytes.Contains(files.Get(name), []byte("@font-face")) {
+			sheet = name
+		}
+	}
+	if m := regexp.MustCompile(`url\(["']?([^"')]+)`).FindStringSubmatch(string(files.Get(sheet))); m != nil {
+		own = epub.Resolve(path.Dir(sheet), m[1])
+	}
+	if !bytes.Equal(files.Get(own), font) {
+		t.Errorf("the font of the stylesheet %q is %q", sheet, own)
+	}
+	if !strings.Contains(cover, path.Base(sheet)) {
+		t.Errorf("the page does not use the stylesheet %s", sheet)
+	}
+
+	spec.Encrypt = true
+	var rej *model.Reject
+	if _, err := Analyze(testbooks.KF8(spec), "locked.azw3", Options{}); !errors.As(err, &rej) || rej.Reason != model.RejectDRM {
+		t.Errorf("a protected KF8 file: %v", err)
 	}
 }
 

@@ -25,7 +25,6 @@ const Version = "0.1.0"
 // Options tune the pipeline.
 type Options struct {
 	TxtEncoding string       // encoding the user confirmed for a TXT file
-	MobiTool    string       // path to libmobi's mobitool ("" = search PATH)
 	Log         *slog.Logger // where a crash in the pipeline is reported (nil: nowhere)
 }
 
@@ -208,7 +207,7 @@ func analyze(data []byte, filename string, opt Options) (*Result, error) {
 		r.Source.FormatDetails.FixedLayout = &fl
 	case "mobi":
 		err = st.run("mobi_extract", func() (string, error) {
-			files, variant, f, err := mobi.Convert(data, opt.MobiTool)
+			files, variant, f, err := mobi.Convert(data)
 			if err != nil {
 				return "", err
 			}

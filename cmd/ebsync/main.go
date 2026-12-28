@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -703,7 +702,7 @@ func convert(args []string) error {
 	out := fs.String("o", "", "output file, replaced if it is there (default: a new file next to the input)")
 	asEPUB := fs.Bool("epub", false, "write EPUB for the Adobe renderer instead of KEPUB")
 	encoding := fs.String("encoding", "", "encoding of a text file, for one that is not recognized")
-	mobitool := fs.String("mobitool", "", "path to libmobi's mobitool, for KF8-only MOBI/AZW3")
+	_ = fs.String("mobitool", "", "not needed any more: AZW3 (KF8) books are read without another program")
 	_ = fs.Parse(args)
 	in := fs.Arg(0)
 	if in != "" {
@@ -716,7 +715,7 @@ func convert(args []string) error {
 	if err != nil {
 		return err
 	}
-	a, r, err := hub.Convert(data, filepath.Base(in), *asEPUB, pipeline.Options{TxtEncoding: *encoding, MobiTool: *mobitool})
+	a, r, err := hub.Convert(data, filepath.Base(in), *asEPUB, pipeline.Options{TxtEncoding: *encoding})
 	var rej *model.Reject
 	if errors.As(err, &rej) {
 		return fmt.Errorf("%s (%s)", rej.Message, rej.Code)
@@ -847,10 +846,6 @@ func doctor(data string) error {
 		ok(true, "the Kobo store answers (%s)", resp.Status)
 	} else {
 		ok(false, "the Kobo store is unreachable: %v (a Kobo's first Sync needs it; after that, hub books still sync while store books wait)", err)
-	}
-	if h.Cfg.MobiTool != "" {
-		_, err := exec.LookPath(h.Cfg.MobiTool)
-		ok(err == nil, "mobitool at %s (needed only for KF8-only MOBI/AZW3)", h.Cfg.MobiTool)
 	}
 	if ids, _ := gateway.DeviceIDs(h.S.DB); len(ids) > 0 {
 		ok(true, "%s", plural(len(ids), "paired Kobo"))

@@ -1,10 +1,12 @@
 package epub
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/imaging"
@@ -14,6 +16,7 @@ import (
 type GenChapter struct {
 	Title string // table-of-contents label ("" to leave it out of the TOC)
 	Body  string // XHTML body content (well-formed)
+	Page  []byte // the whole page instead, with stylesheets of its own
 	ID    string // optional file stem; default chNNN
 }
 
@@ -29,9 +32,14 @@ type GenBook struct {
 	Identifiers map[string]string // scheme -> value, e.g. isbn, mobi-asin
 	UniqueID    string
 	Chapters    []GenChapter
+	TOC         []TOCEntry        // nil for one that is made of the chapters' titles
 	Images      map[string][]byte // file name (under images/) -> data
+	Styles      map[string][]byte // file name (under styles/) -> data, for whole pages
+	Fonts       map[string][]byte // file name (under fonts/) -> data
 	CoverImage  string            // file name in Images, or ""
-	CSS         string
+	CSS         string            // for chapters that have a Body
+	RightToLeft bool              // the direction in which pages are turned
+	FixedLayout bool
 }
 
 const genCSS = `body { margin: 0; padding: 0; }
@@ -73,13 +81,12 @@ func Generate(g GenBook) *Files {
 	files := &Files{Data: map[string][]byte{}}
 	files.Put("mimetype", []byte("application/epub+zip"))
 	files.Put("META-INF/container.xml", containerXML("OEBPS/content.opf"))
-	css := g.CSS
-	if css == "" {
-		css = genCSS
-	}
-	files.Put("OEBPS/style.css", []byte(css))
 	var manifest, spine strings.Builder
-	var entries []tocEntry
+	if slices.ContainsFunc(g.Chapters, func(ch GenChapter) bool { return ch.Page == nil }) {
+		files.Put("OEBPS/style.css", []byte(cmp.Or(g.CSS, genCSS)))
+		manifest.WriteString("    <item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n")
+	}
+	entries := g.TOC
 	for i, ch := range g.Chapters {
 		stem := ch.ID
 		if stem == "" {
@@ -89,6 +96,15 @@ func Generate(g GenBook) *Files {
 		title := Shorten(ch.Title, maxLabel)
 		if title == "" {
 			title = bookTitle
+		}
+		fmt.Fprintf(&manifest, "    <item id=\"%s\" href=\"text/%s.xhtml\" media-type=\"application/xhtml+xml\"/>\n", stem, stem)
+		fmt.Fprintf(&spine, "    <itemref idref=\"%s\"/>\n", stem)
+		if ch.Title != "" && g.TOC == nil {
+			entries = append(entries, TOCEntry{Label: title, Target: zp})
+		}
+		if ch.Page != nil {
+			files.Put(zp, ch.Page)
+			continue
 		}
 		langAttrs := ""
 		if g.Language != "" {
@@ -107,20 +123,19 @@ func Generate(g GenBook) *Files {
 </html>
 `
 		files.Put(zp, []byte(doc))
-		fmt.Fprintf(&manifest, "    <item id=\"%s\" href=\"text/%s.xhtml\" media-type=\"application/xhtml+xml\"/>\n", stem, stem)
-		fmt.Fprintf(&spine, "    <itemref idref=\"%s\"/>\n", stem)
-		if ch.Title != "" {
-			entries = append(entries, tocEntry{Label: title, Target: zp})
-		}
 	}
 	if len(entries) == 0 && len(g.Chapters) > 0 {
-		entries = append(entries, tocEntry{Label: bookTitle, Target: "OEBPS/text/" + firstNonEmpty(g.Chapters[0].ID, "ch001") + ".xhtml"})
+		entries = append(entries, TOCEntry{Label: bookTitle, Target: "OEBPS/text/" + firstNonEmpty(g.Chapters[0].ID, "ch001") + ".xhtml"})
 	}
-	names := make([]string, 0, len(g.Images))
-	for n := range g.Images {
-		names = append(names, n)
+	for i, n := range slices.Sorted(maps.Keys(g.Styles)) {
+		files.Put("OEBPS/styles/"+n, g.Styles[n])
+		fmt.Fprintf(&manifest, "    <item id=\"css%d\" href=\"styles/%s\" media-type=\"text/css\"/>\n", i+1, xmlAttrEscape(n))
 	}
-	sort.Strings(names)
+	for i, n := range slices.Sorted(maps.Keys(g.Fonts)) {
+		files.Put("OEBPS/fonts/"+n, g.Fonts[n])
+		fmt.Fprintf(&manifest, "    <item id=\"font%d\" href=\"fonts/%s\" media-type=\"%s\"/>\n", i+1, xmlAttrEscape(n), extTypes[path.Ext(n)])
+	}
+	names := slices.Sorted(maps.Keys(g.Images))
 	for i, n := range names {
 		mt := imaging.MediaType(imaging.Sniff(g.Images[n]))
 		if mt == "" {
@@ -134,16 +149,30 @@ func Generate(g GenBook) *Files {
 		fmt.Fprintf(&manifest, "    <item id=\"img%d\" href=\"images/%s\" media-type=\"%s\"%s/>\n", i+1, xmlAttrEscape(n), mt, props)
 	}
 	var nav strings.Builder
-	for _, e := range entries {
-		nav.WriteString(`<li><a href="` + xmlAttrEscape(Relative("OEBPS", e.Target)) + `">` + xmlAttrEscape(e.Label) + "</a></li>\n")
+	var list func([]TOCEntry)
+	list = func(entries []TOCEntry) {
+		nav.WriteString("<ol>\n")
+		for _, e := range entries {
+			target, id, linked := strings.Cut(e.Target, "#")
+			target = Relative("OEBPS", target)
+			if linked {
+				target += "#" + id
+			}
+			nav.WriteString(`<li><a href="` + xmlAttrEscape(target) + `">` + xmlAttrEscape(Shorten(e.Label, maxLabel)) + "</a>")
+			if len(e.Children) > 0 {
+				list(e.Children)
+			}
+			nav.WriteString("</li>\n")
+		}
+		nav.WriteString("</ol>")
 	}
+	list(entries)
 	files.Put("OEBPS/nav.xhtml", []byte(`<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head><title>Contents</title></head>
 <body>
-<nav epub:type="toc" id="toc"><h1>Contents</h1><ol>
-`+nav.String()+`</ol></nav>
+<nav epub:type="toc" id="toc"><h1>Contents</h1>`+nav.String()+`</nav>
 </body>
 </html>
 `))
@@ -174,12 +203,7 @@ func Generate(g GenBook) *Files {
 	for _, s := range g.Subjects {
 		meta.WriteString("    <dc:subject>" + xmlAttrEscape(s) + "</dc:subject>\n")
 	}
-	schemes := make([]string, 0, len(g.Identifiers))
-	for s := range g.Identifiers {
-		schemes = append(schemes, s)
-	}
-	sort.Strings(schemes)
-	for _, s := range schemes {
+	for _, s := range slices.Sorted(maps.Keys(g.Identifiers)) {
 		meta.WriteString("    <dc:identifier opf:scheme=\"" + xmlAttrEscape(s) + "\">" + xmlAttrEscape(g.Identifiers[s]) + "</dc:identifier>\n")
 	}
 	if g.CoverImage != "" {
@@ -190,6 +214,13 @@ func Generate(g GenBook) *Files {
 		}
 	}
 	meta.WriteString("    <meta property=\"dcterms:modified\">" + DefaultModified + "</meta>\n")
+	if g.FixedLayout {
+		meta.WriteString("    <meta property=\"rendition:layout\">pre-paginated</meta>\n")
+	}
+	direction := ""
+	if g.RightToLeft {
+		direction = ` page-progression-direction="rtl"`
+	}
 	opf := `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
@@ -197,9 +228,8 @@ func Generate(g GenBook) *Files {
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-    <item id="css" href="style.css" media-type="text/css"/>
 ` + manifest.String() + `  </manifest>
-  <spine toc="ncx">
+  <spine toc="ncx"` + direction + `>
 ` + spine.String() + `  </spine>
 </package>
 `

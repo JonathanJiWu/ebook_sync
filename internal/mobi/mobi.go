@@ -1,6 +1,5 @@
-// Package mobi reads MOBI (Mobipocket 6) books natively and converts them to
-// EPUB 3. KF8-only files (AZW3) are converted with libmobi's mobitool when it
-// is installed.
+// Package mobi reads the formats of Kindle books and converts them to EPUB 3:
+// MOBI 6 (Mobipocket) and KF8, which is also known as AZW3.
 package mobi
 
 import (
@@ -9,14 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/text/encoding/charmap"
 
@@ -41,7 +36,7 @@ const (
 	maxNames   = 100      // authors, and subjects
 )
 
-// Book is a parsed MOBI file.
+// Book is a book in a MOBI file.
 type Book struct {
 	Title       string
 	Authors     []string
@@ -54,9 +49,14 @@ type Book struct {
 	Subjects    []string
 	Text        []byte // decompressed markup in the book's encoding
 	UTF8        bool
-	Images      map[int][]byte // recindex (1-based) -> image bytes
-	CoverIndex  int
+	CoverIndex  int // of the pictures and fonts, from 1
 	Variant     string
+	RightToLeft bool // the pages are turned from left to right
+	FixedLayout bool // each page is laid out like a sheet of paper
+
+	head  []byte   // the record that tells where the parts of the book are
+	newer int      // the first record of the same book in KF8, or 0
+	kf8   *kf8Book // for a KF8 book
 }
 
 type pdb struct {
@@ -104,8 +104,12 @@ func tooLong() error {
 	return model.Rejectf("MOBI-005", model.RejectTooLarge, "This MOBI book's text is larger than %d MB.", MaxText>>20)
 }
 
-// Parse reads a MOBI file.
-func Parse(data []byte) (*Book, error) {
+func tooMany() error {
+	return model.Rejectf("MOBI-011", model.RejectTooLarge, "This MOBI book has too many chapters and pictures (more than %d).", maxParts)
+}
+
+// open finds the records of a MOBI file.
+func open(data []byte) (*pdb, error) {
 	if bytes.HasPrefix(data, []byte("TPZ")) {
 		return nil, model.Rejectf("MOBI-002", model.RejectUnsupported, "This is a Topaz (.azw1/.tpz) book, which cannot be converted.")
 	}
@@ -128,35 +132,30 @@ func Parse(data []byte) (*Book, error) {
 	if n < 2 {
 		return nil, damaged("no text records")
 	}
+	return p, nil
+}
+
+// header reads the first record: the details of the book, and where its
+// parts are.
+func (p *pdb) header() (*Book, error) {
 	rec0 := p.record(0)
 	if len(rec0) < 16 {
 		return nil, damaged("missing header")
 	}
-	compression := be16(rec0, 0)
-	textLen := number(rec0, 4)
-	textRecs := be16(rec0, 8)
 	if enc := be16(rec0, 12); enc != 0 {
 		return nil, model.Rejectf("DRM-010", model.RejectDRM, "This book is DRM-protected (Mobipocket/Kindle). ebook_sync only syncs books you can open freely; remove the protection with software you are entitled to use, or buy a DRM-free copy.")
 	}
 	if string(rec0[16:min(20, len(rec0))]) != "MOBI" {
 		return nil, model.Rejectf("MOBI-004", model.RejectUnsupported, "This is a plain PalmDOC file, which is not supported; convert it to TXT or EPUB.")
 	}
-	b := &Book{Images: map[int][]byte{}, Variant: VariantMOBI6}
+	b := &Book{Variant: VariantMOBI6, head: rec0}
 	hlen := number(rec0, 20)
 	b.UTF8 = be32(rec0, 28) == 65001
-	version := be32(rec0, 36)
-	firstImage := number(rec0, 108)
-	huffRec, huffCount := number(rec0, 112), number(rec0, 116)
 	exthFlags := be32(rec0, 128)
-	extraFlags := 0
-	if hlen >= 0xE4 && version >= 5 && version != 0xFFFFFFFF {
-		extraFlags = be16(rec0, 242)
-	}
 	if off, l := number(rec0, 84), number(rec0, 88); off > 0 && off+l <= len(rec0) && l < 4096 {
 		b.Title = html.UnescapeString(decodeString(rec0[off:off+l], b.UTF8))
 	}
 	b.Language = localeLanguage(be32(rec0, 92))
-	boundary := -1
 	if exthFlags&0x40 != 0 && 16+hlen+12 <= len(rec0) && string(rec0[16+hlen:16+hlen+4]) == "EXTH" {
 		pos := 16 + hlen + 12
 		count := number(rec0, 16+hlen+8)
@@ -196,11 +195,19 @@ func Parse(data []byte) (*Book, error) {
 				if b.ASIN == "" {
 					b.ASIN = s
 				}
+			case 122:
+				b.FixedLayout = s == "true"
+			case 129: // the cover of a KF8 file
+				if m := kindleRE.FindStringSubmatch(s); m != nil && m[1] == "embed" && b.CoverIndex == 0 {
+					b.CoverIndex = base32(m[2])
+				}
+			case 525, 527: // the direction of writing, and that of turning pages
+				if strings.HasSuffix(s, "rl") || s == "rtl" {
+					b.RightToLeft = true
+				}
 			case 121:
-				if len(v) >= 4 {
-					if binary.BigEndian.Uint32(v) != 0xFFFFFFFF {
-						boundary = number(v, 0)
-					}
+				if n := number(v, 0); n > 0 && n < len(p.offsets) {
+					b.newer = n
 				}
 			case 201:
 				if len(v) >= 4 {
@@ -220,20 +227,29 @@ func Parse(data []byte) (*Book, error) {
 			pos += l
 		}
 	}
-	if version == 8 && boundary < 0 {
-		b.Variant = VariantKF8
-		return b, nil
-	}
-	if boundary > 0 {
+	if be32(rec0, 36) == 8 {
+		b.Variant, b.newer = VariantKF8, 0
+	} else if b.newer > 0 {
 		b.Variant = VariantHybrid
 	}
+	return b, nil
+}
+
+// readText unpacks the text of a book, and reads the tables of a KF8 book.
+func (p *pdb) readText(b *Book) error {
+	compression, textLen, textRecs := be16(b.head, 0), number(b.head, 4), be16(b.head, 8)
+	version, extraFlags := be32(b.head, 36), 0
+	if number(b.head, 20) >= 0xE4 && version >= 5 && version != 0xFFFFFFFF {
+		extraFlags = be16(b.head, 242)
+	}
 	if textLen > MaxText {
-		return nil, tooLong()
+		return tooLong()
 	}
 	var huff *huffReader
 	if compression == 17480 {
+		huffRec, huffCount := number(b.head, 112), number(b.head, 116)
 		if huffRec+huffCount > len(p.offsets) {
-			return nil, damaged("its compression tables are missing")
+			return damaged("its compression tables are missing")
 		}
 		recs := make([][]byte, huffCount)
 		for i := range recs {
@@ -241,17 +257,17 @@ func Parse(data []byte) (*Book, error) {
 		}
 		h, err := newHuffReader(recs)
 		if err != nil {
-			return nil, damaged("%v", err)
+			return damaged("%v", err)
 		}
 		huff = h
 	} else if compression != 1 && compression != 2 {
-		return nil, model.Rejectf("MOBI-006", model.RejectUnsupported, "This MOBI book uses an unknown compression (%d).", compression)
+		return model.Rejectf("MOBI-006", model.RejectUnsupported, "This MOBI book uses an unknown compression (%d).", compression)
 	}
 	var text bytes.Buffer
 	for i := 1; i <= textRecs; i++ {
 		r := p.record(i)
 		if r == nil {
-			return nil, damaged("text record %d is missing", i)
+			return damaged("text record %d is missing", i)
 		}
 		r = r[:len(r)-min(len(r), trailingSize(r, extraFlags))]
 		var out []byte
@@ -265,10 +281,10 @@ func Parse(data []byte) (*Book, error) {
 			out, err = huff.unpack(r, 0)
 		}
 		if errors.Is(err, errTooLong) || text.Len()+len(out) > MaxText {
-			return nil, tooLong()
+			return tooLong()
 		}
 		if err != nil {
-			return nil, damaged("text record %d: %v", i, err)
+			return damaged("text record %d: %v", i, err)
 		}
 		text.Write(out)
 	}
@@ -276,19 +292,26 @@ func Parse(data []byte) (*Book, error) {
 	if textLen > 0 && textLen < len(b.Text) {
 		b.Text = b.Text[:textLen]
 	}
-	if firstImage > 0 && firstImage < len(p.offsets) {
-		end := len(p.offsets)
-		if boundary > 0 && boundary < end {
-			end = boundary
-		}
-		for r := firstImage; r < end; r++ {
-			data := p.record(r)
-			if imaging.Sniff(data) != "" && imaging.Sniff(data) != imaging.SVG {
-				b.Images[r-firstImage+1] = data
-			}
-		}
+	if b.Variant == VariantKF8 {
+		var err error
+		b.kf8, err = p.kf8(b.head, b.Text)
+		return err
 	}
-	return b, nil
+	return nil
+}
+
+// resources returns the records with pictures and fonts, and those after
+// them.
+func (p *pdb) resources(b *Book) [][]byte {
+	first, end := number(b.head, 108), len(p.offsets)
+	if b.newer > 0 {
+		end = b.newer
+	}
+	var list [][]byte
+	for r := first; first > 0 && r < end; r++ {
+		list = append(list, p.record(r))
+	}
+	return list
 }
 
 func decodeString(b []byte, utf8 bool) string {
@@ -571,32 +594,83 @@ func noText(piece string) bool {
 }
 
 // Convert turns a MOBI file into an EPUB archive.
-func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding, error) {
-	b, err := Parse(data)
+func Convert(data []byte) (*epub.Files, string, []model.Finding, error) {
+	p, err := open(data)
 	if err != nil {
 		return nil, "", nil, err
 	}
-	if b.Variant == VariantKF8 {
-		files, err := convertKF8(data, mobitool)
-		return files, VariantKF8, nil, err
+	b, err := p.header()
+	if err != nil {
+		return nil, "", nil, err
 	}
-	var findings []model.Finding
-	if b.Variant == VariantHybrid {
-		findings = append(findings, model.NewFinding("MOBI-010", model.SevInfo, "", "This file contains both the old MOBI and the newer KF8 formats; the MOBI part was converted."))
+	var damage []model.Finding
+	if b.newer > 0 {
+		// The file holds the book twice, for older and newer Kindles. The KF8
+		// one looks better. It counts records from its own first one, but its
+		// pictures and fonts are those of the other.
+		half := &pdb{p.data, p.offsets[b.newer:]}
+		if n, err := half.header(); err == nil && n.Variant == VariantKF8 {
+			if files, findings, err := half.convert(n, p.resources(b)); err == nil {
+				return files, VariantHybrid, findings, nil
+			}
+		}
+		damage = append(damage, model.NewFinding("MOBI-010", model.SevInfo, "", "The newer (KF8) half of this file could not be read; the older (MOBI) half was converted."))
 	}
-	text := decodeString(anchors(b.Text, b.UTF8), b.UTF8)
-	text = fileposRE.ReplaceAllString(text, `href="#filepos$1"`)
-	names := map[int]string{}
+	files, findings, err := p.convert(b, p.resources(b))
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return files, b.Variant, append(damage, findings...), nil
+}
+
+// convert makes an EPUB archive of one book in the file.
+func (p *pdb) convert(b *Book, resources [][]byte) (*epub.Files, []model.Finding, error) {
+	if err := p.readText(b); err != nil {
+		return nil, nil, err
+	}
+	names := map[int]string{} // of the pictures, counted from 1 with the fonts
 	images := map[string][]byte{}
-	for idx, img := range b.Images {
-		ext := map[string]string{imaging.JPEG: ".jpg", imaging.PNG: ".png", imaging.GIF: ".gif", imaging.BMP: ".bmp"}[imaging.Sniff(img)]
+	for i, r := range resources {
+		ext := map[string]string{imaging.JPEG: ".jpg", imaging.PNG: ".png", imaging.GIF: ".gif", imaging.BMP: ".bmp"}[imaging.Sniff(r)]
 		if ext == "" {
 			continue
 		}
-		name := fmt.Sprintf("%05d%s", idx, ext)
-		names[idx] = name
-		images[name] = img
+		name := fmt.Sprintf("%05d%s", i+1, ext)
+		names[i+1] = name
+		images[name] = r
 	}
+	g := epub.GenBook{
+		Title: b.Title, Authors: b.Authors, Language: b.Language, Publisher: b.Publisher,
+		Date: b.Date, Description: b.Description, Subjects: b.Subjects, Identifiers: map[string]string{},
+		Images: images, CoverImage: names[b.CoverIndex],
+	}
+	if g.Title == "" {
+		g.Title = "Untitled"
+	}
+	if b.ISBN != "" {
+		g.Identifiers["ISBN"] = b.ISBN
+	}
+	if b.ASIN != "" {
+		g.Identifiers["MOBI-ASIN"] = b.ASIN
+	}
+	var findings []model.Finding
+	var err error
+	if b.kf8 != nil {
+		b.kf8.readFonts(resources)
+		findings, err = b.addPages(&g, names)
+	} else {
+		err = b.addChapters(&g, names)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return epub.Generate(g), findings, nil
+}
+
+// addChapters adds the text of a MOBI 6 file to the book.
+func (b *Book) addChapters(g *epub.GenBook, names map[int]string) error {
+	text := decodeString(anchors(b.Text, b.UTF8), b.UTF8)
+	text = fileposRE.ReplaceAllString(text, `href="#filepos$1"`)
 	text = recindexRE.ReplaceAllStringFunc(text, func(m string) string {
 		sm := recindexRE.FindStringSubmatch(m)
 		idx, _ := strconv.Atoi(sm[1])
@@ -609,7 +683,6 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 		text = text[loc[1]:]
 	}
 	text = bodyCloseRE.ReplaceAllString(text, "")
-	tooMany := model.Rejectf("MOBI-011", model.RejectTooLarge, "This MOBI book has too many chapters and pictures (more than %d).", maxParts)
 	var chapters []epub.GenChapter
 	anchorFile := map[string]string{}
 	// Pieces that show nothing can hold places that links point to. They go
@@ -627,36 +700,23 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 			}
 			continue
 		}
-		if len(chapters)+len(images) >= maxParts {
-			return nil, "", nil, tooMany
+		if len(chapters)+len(g.Images) >= maxParts {
+			return tooMany()
 		}
-		title := ""
-		if m := headingRE.FindStringSubmatch(piece); m != nil {
-			title = tagRE.ReplaceAllString(breakRE.ReplaceAllString(m[1], " "), "")
-			title = strings.Join(strings.Fields(html.UnescapeString(title)), " ")
-		}
-		chapters = append(chapters, epub.GenChapter{Title: title, Body: carry.String() + piece})
+		chapters = append(chapters, epub.GenChapter{Title: heading(piece), Body: carry.String() + piece})
 		carry.Reset()
 	}
 	if len(chapters) == 0 {
-		return nil, "", nil, model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
+		return model.Rejectf("MOBI-007", model.RejectDamaged, "This MOBI book contains no text.")
 	}
 	chapters[len(chapters)-1].Body += carry.String()
-	titled := 0
 	for i := range chapters {
 		chapters[i].ID = fmt.Sprintf("ch%03d", i+1)
 		for _, m := range anchorID.FindAllStringSubmatch(chapters[i].Body, -1) {
 			anchorFile[m[1]] = chapters[i].ID + ".xhtml"
 		}
-		if chapters[i].Title != "" {
-			titled++
-		}
 	}
-	if titled == 0 {
-		for i := range chapters {
-			chapters[i].Title = fmt.Sprintf("Section %d", i+1)
-		}
-	}
+	nameChapters(chapters)
 	for i := range chapters {
 		self := chapters[i].ID + ".xhtml"
 		chapters[i].Body = hrefAnchor.ReplaceAllStringFunc(chapters[i].Body, func(m string) string {
@@ -667,71 +727,30 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 			return m
 		})
 	}
-	cover := ""
-	if b.CoverIndex > 0 {
-		cover = names[b.CoverIndex]
-	}
-	ids := map[string]string{}
-	if b.ISBN != "" {
-		ids["ISBN"] = b.ISBN
-	}
-	if b.ASIN != "" {
-		ids["MOBI-ASIN"] = b.ASIN
-	}
-	title := b.Title
-	if title == "" {
-		title = "Untitled"
-	}
-	files := epub.Generate(epub.GenBook{
-		Title: title, Authors: b.Authors, Language: b.Language, Publisher: b.Publisher,
-		Date: b.Date, Description: b.Description, Subjects: b.Subjects, Identifiers: ids,
-		Chapters: chapters, Images: images, CoverImage: cover,
-		CSS: "img { max-width: 100%; }\n",
-	})
-	return files, b.Variant, findings, nil
+	g.Chapters = chapters
+	g.CSS = "img { max-width: 100%; }\n"
+	return nil
 }
 
-// convertKF8 converts a KF8-only book with libmobi's mobitool, if installed.
-func convertKF8(data []byte, mobitool string) (*epub.Files, error) {
-	if mobitool == "" {
-		if p, err := exec.LookPath("mobitool"); err == nil {
-			mobitool = p
+// heading returns the first heading in a piece of the book, for the list of
+// contents.
+func heading(piece string) string {
+	m := headingRE.FindStringSubmatch(piece)
+	if m == nil {
+		return ""
+	}
+	title := tagRE.ReplaceAllString(breakRE.ReplaceAllString(m[1], " "), "")
+	return strings.Join(strings.Fields(html.UnescapeString(title)), " ")
+}
+
+// nameChapters numbers the chapters of a book that has no headings.
+func nameChapters(chapters []epub.GenChapter) {
+	for _, c := range chapters {
+		if c.Title != "" {
+			return
 		}
 	}
-	if mobitool == "" {
-		return nil, model.Rejectf("MOBI-008", model.RejectUnsupported, "This is a KF8 (AZW3) book. Install libmobi's mobitool so ebook_sync can convert it, or convert it to EPUB with Calibre first.")
+	for i := range chapters {
+		chapters[i].Title = fmt.Sprintf("Section %d", i+1)
 	}
-	dir, err := os.MkdirTemp("", "ebsync-kf8-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	in := filepath.Join(dir, "book.azw3")
-	if err := os.WriteFile(in, data, 0o600); err != nil {
-		return nil, err
-	}
-	cmd := exec.Command(mobitool, "-e", "-o", dir, in)
-	done := make(chan error, 1)
-	if err := cmd.Start(); err != nil {
-		return nil, model.Rejectf("MOBI-009", model.RejectUnsupported, "mobitool could not be started (%v).", err)
-	}
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err = <-done:
-	case <-time.After(2 * time.Minute):
-		_ = cmd.Process.Kill()
-		err = errors.New("timed out")
-	}
-	if err != nil {
-		return nil, model.Rejectf("MOBI-009", model.RejectUnsupported, "mobitool could not convert this KF8 book (%v).", err)
-	}
-	matches, _ := filepath.Glob(filepath.Join(dir, "*.epub"))
-	if len(matches) == 0 {
-		return nil, model.Rejectf("MOBI-009", model.RejectUnsupported, "mobitool produced no EPUB for this KF8 book.")
-	}
-	out, err := os.ReadFile(matches[0])
-	if err != nil {
-		return nil, err
-	}
-	return epub.ReadZip(out, epub.DefaultLimits)
 }

@@ -37,7 +37,6 @@ type Config struct {
 	Upstream      string `json:"upstream"`
 	SocialEnabled bool   `json:"social_enabled"`
 	NewBookCap    int    `json:"new_book_cap"`
-	MobiTool      string `json:"mobitool"`
 	Watch         bool   `json:"watch_folder"`
 	WelcomeBook   bool   `json:"welcome_book"`
 }
@@ -167,7 +166,7 @@ func Open(dir string, log *slog.Logger) (*Hub, error) {
 		return nil, err
 	}
 	l := library.New(s)
-	l.Opt.MobiTool, l.Opt.Log = cfg.MobiTool, log
+	l.Opt.Log = log
 	g, err := gateway.New(l, gateway.Config{Upstream: cfg.Upstream, NewBookCap: cfg.NewBookCap, SocialEnabled: cfg.SocialEnabled, Logger: log})
 	if err != nil {
 		s.Close()

@@ -28,7 +28,7 @@ Nothing is installed on the Kobo. It keeps its normal software, and you use its 
 - **A Windows PC** on the same Wi-Fi as your Kobo, with ebook_sync running while the Kobo syncs.
   Rather not keep a PC on? Use a [home server](#use-it-from-anywhere-with-a-home-server) instead.
   On a Mac or Linux, you can [build it yourself](docs/DEVELOPMENT.md#build-from-source).
-- **Books without copy protection (DRM),** as EPUB, MOBI or TXT files.
+- **Books without copy protection (DRM),** as EPUB, Kindle (MOBI, AZW3) or TXT files.
 
 ## Set it up
 

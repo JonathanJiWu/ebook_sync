@@ -59,10 +59,10 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 ## What it does
 
 - **Formats.** EPUB 2/3, TXT (encoding detection that asks when it is not sure, reflow of
-  hard-wrapped lines, verse, English and Chinese chapter headings) and MOBI 6 are converted to
-  KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
-  KF8-only MOBI/AZW3 needs
-  [libmobi](https://github.com/bfabiszewski/libmobi)'s `mobitool` (set `mobitool` in the config).
+  hard-wrapped lines, verse, English and Chinese chapter headings) and Kindle books are converted
+  to KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
+  Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
+  holds both, the KF8 half is used.
 - **Safety.** DRM-protected files are rejected with a message (Adobe, encrypted content, DRM
   MOBI); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
   traversal), XML parsing without external entities, and a sanitizer that removes scripts, event
@@ -179,7 +179,6 @@ every minute. It adds a new or changed file once that has been the same for two 
 | `upstream` | `https://storeapi.kobo.com` | The Kobo store, for everything that is not a hub book |
 | `new_book_cap` | `5` | New books per Sync |
 | `social_enabled` | `true` | `IsSocialEnabled` in entitlements (plan [H8]) |
-| `mobitool` | `""` | Path to libmobi's `mobitool` for KF8-only files |
 | `watch_folder`, `welcome_book` | `true` | Watch `kobo_folder`; add the welcome book when pairing |
 
 ## Security notes
@@ -236,6 +235,7 @@ go test ./...                        # unit, simulated-device and end-to-end tes
 go test -race ./...                  # the same under the race detector
 go test ./internal/pipeline/ -run '^$' -fuzz FuzzEPUBChapter -fuzztime 10m -fuzzminimizetime 50x
 go test ./internal/pipeline/ -run '^$' -fuzz FuzzAnalyze -fuzztime 10m -fuzzminimizetime 50x
+go test ./internal/mobi/ -run '^$' -fuzz FuzzConvert -fuzztime 10m -fuzzminimizetime 5x
 go test ./internal/pairing/ -run '^$' -fuzz FuzzSetKeys -fuzztime 10m
 ```
 
@@ -320,7 +320,7 @@ the release on github.com and change its tag to `vVERSION`.
 | AT-03 First EPUB | `gateway.TestFirstSync`, `pipeline.TestEPUBPipeline` | Simulated; timings and the kepub renderer need hardware |
 | AT-04 TXT in Windows-1252 | `txt.TestWesternBook`, `pipeline.TestTXT` | Covered, except on a Kobo |
 | AT-05 TXT in GB18030 | `txt.TestChineseBook` | Covered, except on a Kobo |
-| AT-06 MOBI | `pipeline.TestMOBI` | Partial: MOBI 6 with images and a filepos table of contents; KF8 not tested |
+| AT-06 MOBI | `pipeline.TestMOBI`, `pipeline.TestKF8`, `mobi.TestHybrid`, `mobi.TestLinks`, `mobi.TestKF8Links` | Covered, except on a Kobo. Ten KF8 books from Project Gutenberg, compared by hand with their EPUB editions, have the same text, contents and links |
 | AT-07 DRM | `epub.TestRejections`, `pipeline.TestMOBI` | Synthetic DRM files; no real protected files |
 | AT-08 Batch | `gateway.TestNewBookCap` | Simulated |
 | AT-09 Update unopened (U2) | `gateway.TestUpdateUnopenedBook` | Simulated |
@@ -347,6 +347,8 @@ the release on github.com and change its tag to `vVERSION`.
   plan (section 5.6, step 3) merges them into one response.
 - Device HMAC keys are kept in the SQLite database, not the OS keychain (plan section 7.3), and
   the pairing token cannot be shown again: pair again to get a new one.
+- KF8 files are read by ebook_sync itself (`internal/mobi`), not by libmobi in a process of its
+  own (plan section 4.8). A crash in it is caught like one anywhere in the pipeline.
 - Titles that differ only in a number ("Book 1", "Book 2") are never offered as possible
   duplicates.
 - Oversized XHTML files are not split; external links are kept; sort titles use the

@@ -209,7 +209,7 @@ func TestHostileFiles(t *testing.T) {
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
 				start := time.Now()
-				files, _, _, err := Convert(data, "")
+				files, _, _, err := Convert(data)
 				runtime.ReadMemStats(&after)
 				mb := (after.TotalAlloc - before.TotalAlloc) >> 20
 				t.Logf("%.1f MB in %v, %d MB allocated: %v", float64(len(data))/(1<<20), time.Since(start).Round(time.Millisecond), mb, err)
@@ -239,7 +239,7 @@ func TestWrongNumbers(t *testing.T) {
 	good := testbooks.MOBI(testbooks.MOBISpec{Title: "Title", Author: "Ada", HTML: `<html><body><p>One <img recindex="1"/> <a filepos=0000000012>two</a></p></body></html>`, Images: [][]byte{img}, CoverIdx: 1})
 	huff := huffFile("\xff\xfe", huffTable(), phrases("=<p>one ", "=two</p>"))
 	for name, data := range map[string][]byte{"PalmDOC": good, "HUFF": huff} {
-		if _, _, _, err := Convert(data, ""); err != nil {
+		if _, _, _, err := Convert(data); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		// Everything before the text, and the tables after it.
@@ -253,7 +253,7 @@ func TestWrongNumbers(t *testing.T) {
 							t.Errorf("%s: %#x at %d: %v", name, v, off, r)
 						}
 					}()
-					_, _, _, err := Convert(bad, "")
+					_, _, _, err := Convert(bad)
 					var rej *model.Reject
 					if err != nil && !errors.As(err, &rej) {
 						t.Errorf("%s: %#x at %d: not a message for the user: %v", name, v, off, err)
@@ -267,17 +267,30 @@ func TestWrongNumbers(t *testing.T) {
 	}
 }
 
+// readText unpacks the text of the book in a file.
+func readText(data []byte) (*Book, error) {
+	p, err := open(data)
+	if err != nil {
+		return nil, err
+	}
+	b, err := p.header()
+	if err != nil {
+		return nil, err
+	}
+	return b, p.readText(b)
+}
+
 func TestHUFF(t *testing.T) {
 	// "ab" is a finished phrase, the next one is the first phrase twice.
 	data := huffFile("\xfe\xff\xfd", huffTable(), phrases("=ab", "\xff\xff", "=<p>c</p>"))
-	b, err := Parse(data)
+	b, err := readText(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(b.Text) != "ababab<p>c</p>" {
 		t.Fatalf("text: %q", b.Text)
 	}
-	if _, err := Parse(huffFile("\xff", huffTable(), phrases("\xff"))); err == nil {
+	if _, err := readText(huffFile("\xff", huffTable(), phrases("\xff"))); err == nil {
 		t.Error("a phrase that contains itself was accepted")
 	}
 }
@@ -291,7 +304,7 @@ func TestLinks(t *testing.T) {
 	}
 	s := build(0, 0, 0)
 	s = build(strings.Index(s, "<h1>Two"), strings.Index(s, "é olé")+1, strings.Index(s, `class="x"`))
-	files, _, _, err := Convert(textFile(s, nil), "")
+	files, _, _, err := Convert(textFile(s, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +341,7 @@ func TestLinks(t *testing.T) {
 // A chapter's title is plain text in the list of contents.
 func TestChapterTitles(t *testing.T) {
 	files, _, _, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "Small &amp; Large", Author: "Mara &amp; Tom",
-		HTML: "<h2>Tom &amp; Jerry&#8217;s<br/>first&nbsp;<i>day</i></h2><p>Night.</p>"}), "")
+		HTML: "<h2>Tom &amp; Jerry&#8217;s<br/>first&nbsp;<i>day</i></h2><p>Night.</p>"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,8 +362,13 @@ func FuzzConvert(f *testing.F) {
 		HTML: `<html><head><guide><reference type="toc" filepos=0000000100 /></guide></head><body><h1>One</h1><p>Text <img recindex="1"/></p><mbp:pagebreak/><p><a filepos=0000000012>two</a></p></body></html>`}))
 	f.Add(huffFile("\xfe\xff\xfd", huffTable(), phrases("=ab", "\xff\xff", "=<p>c</p>")))
 	f.Add(textFile("<p>x</p><mbp:pagebreak/><p filepos=1>y</p>", nil))
+	f.Add(testbooks.KF8(testbooks.KF8Spec{Title: "Title", Author: "Ada", CoverIdx: 1, Resources: [][]byte{img, testbooks.KindleFont([]byte("OTTO font"))},
+		Flows: []string{"p { src: url(" + testbooks.KindleEmbed(2) + ") }", `<svg><image href="` + testbooks.KindleEmbed(1) + `"/></svg>`},
+		TOC:   []testbooks.KF8Entry{{Label: "One"}, {Label: "Two", Fragment: 1, Offset: 3, Parent: 1}},
+		Pages: []testbooks.KF8Page{page8(`<h1 aid="1">One</h1><a href="` + testbooks.KindlePos(1, 4) + `">two</a>`), page8("<p>Two</p>", `<img src="`+testbooks.KindleFlow(2, "image/svg+xml")+`"/>`)}}))
+	f.Add(testbooks.Hybrid(testbooks.MOBISpec{Title: "Title", HTML: "<p>Older</p>"}, testbooks.KF8Spec{Title: "Title", Resources: [][]byte{img}, Pages: []testbooks.KF8Page{page8(`<p>Newer</p><img src="` + testbooks.KindleEmbed(1) + `"/>`)}}))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		files, _, _, err := Convert(data, "")
+		files, _, _, err := Convert(data)
 		var rej *model.Reject
 		if err != nil {
 			if !errors.As(err, &rej) {
