@@ -720,6 +720,24 @@ describe("ebook_sync app", () => {
     await page.locator("#detail").waitFor({ state: "hidden" });
   });
 
+  it("offers to convert a book again that an older version converted", async () => {
+    await openBook("Salt and Iron");
+    assert.equal(await page.locator("text=Convert again").count(), 0, "this version converted it");
+    await closeBook();
+    await page.route(/\/api\/books\/[^/]+$/, async (r) => {
+      const response = await r.fetch(), json = await response.json();
+      await r.fulfill({ response, json: { ...json, older_converter: true } });
+    });
+    await openBook("Salt and Iron");
+    await accessible(page, "a book of an older version");
+    const [sent] = await Promise.all([page.waitForRequest((r) => r.method() === "POST"), page.locator("text=Convert again").press("Enter")]);
+    assert.match(sent.url(), /\/renderer$/);
+    assert.deepEqual(sent.postDataJSON(), { renderer: "auto" });
+    await page.locator(".toast", { hasText: "This version is already in your library" }).waitFor();
+    await endRoutes();
+    await closeBook();
+  });
+
   it("gives back a book's file", async () => {
     await openBook("Salt and Iron");
     const [d] = await Promise.all([page.waitForEvent("download"), page.click("text=Download the file")]);

@@ -72,13 +72,18 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
   entry rather than a duplicate. Updates that change the chapter you are reading are held (by
   default) until you choose to send them. Every revision is kept; **rollback** republishes an
   earlier one. Ambiguous matches ask you: update this book, or add a separate one?
+- **Better conversions.** Each revision records the version of the converter that made its file
+  (`pipeline.Version`). Raise it with every release that converts a book differently. Books in a
+  library keep their files, so that a new version of ebook_sync never sends a whole library again;
+  the app offers *Convert again* for each book that an earlier version converted, and sends the new
+  file as an update.
 - **Sync.** The hub answers the Kobo's sync API itself and forwards everything else to the Kobo
   store with the Kobo's own credentials. Changes go out in small acknowledged batches, so a lost
   response or an interrupted download is repaired on the next Sync and nothing is announced twice.
   Reading status from the Kobo is mirrored, which is how the hub knows what you are reading.
 - **Delete.** Deleting on the computer removes the book from the Kobo at the next Sync. It can be
-  restored for 30 days; then its files and details are deleted for good. Removing it on the Kobo is respected: it is not sent again unless you
-  choose "Send again".
+  restored for 30 days; then its files and details are deleted for good. Removing it on the Kobo
+  is respected: it is not sent again unless you choose "Send again".
 
 ## Commands
 

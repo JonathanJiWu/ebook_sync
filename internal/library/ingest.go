@@ -585,7 +585,7 @@ func (l *Library) Intake(limit int) ([]IntakeRow, error) {
 }
 
 // idempotencyKey hashes (book_id, source.sha256, metadata_sha256, pipeline.version, artifact.format).
-func idempotencyKey(bookID, srcSHA, metaSHA, format string) string {
-	s, _ := jcs.SHA256([]string{bookID, srcSHA, metaSHA, pipeline.Version, format})
+func idempotencyKey(bookID, srcSHA, metaSHA, version, format string) string {
+	s, _ := jcs.SHA256([]string{bookID, srcSHA, metaSHA, version, format})
 	return s
 }

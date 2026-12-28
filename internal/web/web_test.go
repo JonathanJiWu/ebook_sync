@@ -418,6 +418,24 @@ func TestStateOfLargeLibrary(t *testing.T) {
 	}
 }
 
+// TestOlderConverter: the app learns that a book was converted by an older
+// ebook_sync, to offer to convert it again.
+func TestOlderConverter(t *testing.T) {
+	s := newServer(t)
+	res, err := s.H.L.Ingest(library.IngestRequest{Filename: "a.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "Harbor", Author: "Ada", Language: "en", UniqueID: "urn:harbor", Chapters: testbooks.Prose(1, 2, nil)})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, older := range map[string]string{pipeline.Version: "false", "0.1.0": "true"} {
+		if _, err := s.H.S.DB.Exec(`UPDATE revisions SET record_json = json_set(record_json, '$.pipeline.version', ?)`, version); err != nil {
+			t.Fatal(err)
+		}
+		if got := call(s, "GET", "/api/books/"+res.BookID, nil, signedIn).Body.String(); !strings.Contains(got, `"older_converter":`+older) {
+			t.Errorf("converted by %s: %s", version, got)
+		}
+	}
+}
+
 // TestUploadMemory: a book being uploaded is held in memory once.
 func TestUploadMemory(t *testing.T) {
 	s := newServer(t)

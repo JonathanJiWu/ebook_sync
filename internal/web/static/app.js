@@ -1632,9 +1632,12 @@ function renderDetail(d) {
   const hold = b.user_hold
     ? button("Stop holding updates", () => act(id, "decision", { decision: "release" }).catch(() => {}))
     : button("Hold all updates for now", () => act(id, "decision", { decision: "hold" }).catch(() => {}));
+  // The same renderer once more: the hub converts the original file again.
+  const again = () => act(id, "renderer", { renderer: b.renderer_pref }).then((r) => toast(r.message, "ok")).catch(() => {});
   show($("#detail-updates"),
     el("div", { class: "edit-grid" }, el("label", { for: "f-policy" }, "New versions"), policy, el("label", { for: "f-renderer" }, "Renderer"), renderer),
-    el("div", { class: "row-actions" }, hold));
+    d.older_converter ? el("p", { class: "muted small" }, "An earlier version of ebook_sync converted this book. Converting it again may make it look better. It then goes to your Kobo as an update.") : null,
+    el("div", { class: "row-actions" }, hold, d.older_converter ? button("Convert again", again) : null));
 
   show($("#detail-history"), el("ol", { class: "history", role: "list" }, (d.revisions || []).map((r) => versionRow(id, r, r.rev === b.rev, active))));
 

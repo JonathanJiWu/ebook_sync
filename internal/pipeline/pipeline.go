@@ -19,8 +19,11 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/txt"
 )
 
-// Version identifies this pipeline in revision records.
-const Version = "0.1.0"
+// Version identifies this pipeline in revision records. The same file gives the
+// same book with the same version: raise it with every release that converts a
+// book differently. Books in a library stay as they are; the app then offers to
+// convert them again.
+const Version = "0.2.0"
 
 // Options tune the pipeline.
 type Options struct {

@@ -85,6 +85,56 @@ func TestSwitchRendererThereAndBack(t *testing.T) {
 	}
 }
 
+// TestConvertAgain: a book that an older ebook_sync converted stays as it is,
+// until the user asks to convert it again. Nothing is sent to a Kobo by itself.
+func TestConvertAgain(t *testing.T) {
+	for _, when := range []string{"before the update", "after the update"} { // the details were edited
+		l, clock := newTestLib(t)
+		id := ingest(t, l, epubBook("quiet_harbor_final", uidA, prose(1, 5, nil)), "harbor.epub", OutcomePublished).BookID
+		edit := func() {
+			clock.advance(time.Minute)
+			title := "The Quiet Harbor"
+			if _, err := l.EditMetadata(id, MetadataPatch{Title: &title}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if when == "before the update" {
+			edit()
+		}
+		olderBuild(t, l, id)
+		if when == "after the update" {
+			edit()
+		}
+		addDevice(t, l, aKobo)
+		deliver(t, l, aKobo, id)
+		old := current(t, l, id).Rec
+		file, err := l.S.Blobs.Get(old.Source.SHA256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock.advance(time.Hour)
+		ingest(t, l, file, "harbor.epub", OutcomeDuplicate)
+		if b, e := current(t, l, id), entryFor(t, l, aKobo, id); b.CurrentRev != old.Rev || e.NeedsContent {
+			t.Fatalf("%s: version %d was made by itself (sent: %v)", when, b.CurrentRev, e.NeedsContent)
+		}
+
+		if res, err := l.SetRenderer(id, "auto"); err != nil || res.Outcome != OutcomePublished {
+			t.Fatalf("%s: converting again: %+v %v", when, res, err)
+		}
+		rec := current(t, l, id).Rec
+		if rec.Rev != old.Rev+1 || rec.ContentRev != old.ContentRev+1 || rec.MetadataRev != old.MetadataRev || rec.Metadata.Title != "The Quiet Harbor" ||
+			rec.Pipeline.Version == "0.1.0" || !slices.Equal(rec.ChangeKinds, []string{"pipeline"}) {
+			t.Errorf("%s: version %d (%d, %d) %q, %s, %v", when, rec.Rev, rec.ContentRev, rec.MetadataRev, rec.Metadata.Title, rec.Pipeline.Version, rec.ChangeKinds)
+		}
+		if e := entryFor(t, l, aKobo, id); !e.NeedsContent || e.Policy != PolicyDeliver {
+			t.Errorf("%s: the new conversion is not sent: %v %s", when, e.NeedsContent, e.Policy)
+		}
+		if res, err := l.SetRenderer(id, "auto"); err != nil || res.Outcome != OutcomeDuplicate {
+			t.Errorf("%s: converting a third time: %+v %v", when, res, err)
+		}
+	}
+}
+
 // If a book cannot be rebuilt, the renderer setting stays as it was and
 // the caller is told.
 func TestSwitchRendererFails(t *testing.T) {

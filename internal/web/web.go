@@ -705,7 +705,8 @@ func (s *Server) book(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []library.EventRow{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"book": v, "metadata": b.Rec.Metadata, "revisions": rv, "events": events})
+	writeJSON(w, http.StatusOK, map[string]any{"book": v, "metadata": b.Rec.Metadata, "revisions": rv, "events": events,
+		"older_converter": b.Rec.Pipeline.Version != pipeline.Version})
 }
 
 // bookFile lets the user download the current artifact.

@@ -50,7 +50,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 	if err != nil {
 		return nil, err
 	}
-	idem := idempotencyKey(bookID, r.Source.SHA256, metaSHA, art.Format)
+	idem := idempotencyKey(bookID, r.Source.SHA256, metaSHA, pipeline.Version, art.Format)
 	// Only the current version makes this one a duplicate: an earlier one
 	// is a version the user has asked to have back (by switching the
 	// renderer, or by choosing "update" for its file).
@@ -125,10 +125,11 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		rec.ContentRev, rec.MetadataRev = p.ContentRev, p.MetadataRev
 		if contentChanged {
 			rec.ContentRev++
-			if p.Artifact.Format != rec.Artifact.Format {
+			sameFormat := p.Artifact.Format == rec.Artifact.Format
+			if !sameFormat {
 				rec.ChangeKinds = append(rec.ChangeKinds, "renderer")
 			}
-			if req.CreatedBy == createdByRepair { // the same book, converted anew
+			if sameFormat && p.Source.SHA256 == rec.Source.SHA256 { // the same book, converted anew
 				rec.ChangeKinds = append(rec.ChangeKinds, "pipeline")
 			} else {
 				rec.ChangeKinds = append(rec.ChangeKinds, "content")
@@ -311,7 +312,7 @@ func (l *Library) derive(b *Book, mutate func(rec *model.RevisionRecord) error) 
 		return nil, err
 	}
 	rec.MetadataSHA256 = sha
-	rec.IdempotencyKey = idempotencyKey(b.BookID, rec.Source.SHA256, sha, rec.Artifact.Format)
+	rec.IdempotencyKey = idempotencyKey(b.BookID, rec.Source.SHA256, sha, rec.Pipeline.Version, rec.Artifact.Format)
 	return &rec, nil
 }
 

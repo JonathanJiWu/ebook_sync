@@ -127,8 +127,8 @@ func TestDamagedFiles(t *testing.T) {
 	}
 }
 
-// olderBuild makes the file of a book's current version look as if an older
-// ebook_sync had made it: made again today, it has other bytes.
+// olderBuild makes the file of a book's current version look as if version 1.1.0
+// of ebook_sync had made it: made again today, it has other bytes.
 func olderBuild(t *testing.T, l *Library, id string) *model.RevisionRecord {
 	t.Helper()
 	b := current(t, l, id)
@@ -137,23 +137,30 @@ func olderBuild(t *testing.T, l *Library, id string) *model.RevisionRecord {
 		t.Fatal(err)
 	}
 	data = append(data, 0)
-	was := b.Rec.Artifact.SHA256
-	if b.Rec.Artifact.SHA256, err = l.S.Blobs.Put(data); err != nil {
-		t.Fatal(err)
-	}
-	js, err := json.Marshal(b.Rec)
+	sum, err := l.S.Blobs.Put(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Later versions without a file of their own share it.
-	if _, err := l.S.DB.Exec(`UPDATE revisions SET artifact_sha256 = ?1, artifact_size = ?2,
-		record_json = json_set(record_json, '$.artifact', json_extract(?3, '$.artifact')) WHERE book_id = ?4 AND artifact_sha256 = ?5`,
-		b.Rec.Artifact.SHA256, len(data), string(js), id, was); err != nil {
+	revs, err := l.Revisions(id)
+	if err != nil {
 		t.Fatal(err)
 	}
-	b = current(t, l, id)
-	b.Rec.Artifact.Size = int64(len(data))
-	return b.Rec
+	for _, rec := range revs {
+		if rec.Artifact.SHA256 != b.Rec.Artifact.SHA256 { // later versions without a file of their own share it
+			continue
+		}
+		rec.Artifact.SHA256, rec.Artifact.Size, rec.Pipeline.Version = sum, int64(len(data)), "0.1.0"
+		rec.IdempotencyKey = idempotencyKey(id, rec.Source.SHA256, rec.MetadataSHA256, rec.Pipeline.Version, rec.Artifact.Format)
+		js, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.S.DB.Exec(`UPDATE revisions SET artifact_sha256 = ?, artifact_size = ?, idempotency_key = ?, record_json = ? WHERE book_id = ? AND rev = ?`,
+			sum, len(data), rec.IdempotencyKey, string(js), id, rec.Rev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return current(t, l, id).Rec
 }
 
 // TestDamagedFileOfAnOlderVersion: a file that an older ebook_sync made can
