@@ -349,7 +349,7 @@ func (l *Library) Trash(bookID string, confirm bool) error {
 
 // Expired reports whether a book's time in the Trash is over: CleanUp will
 // delete it.
-func (l *Library) Expired(b *Book) bool {
+func (l *Library) Expired(b *Row) bool {
 	t, err := model.ParseTime(b.Restorable)
 	return b.Status == "trashed" && err == nil && l.now().After(t)
 }
@@ -365,7 +365,7 @@ func (l *Library) Restore(bookID string) error {
 	if b.Status != "trashed" {
 		return nil
 	}
-	if l.Expired(b) {
+	if l.Expired(&b.Row) {
 		return ErrExpired
 	}
 	now := model.FormatTime(l.now())

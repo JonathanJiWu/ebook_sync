@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/cover"
@@ -50,6 +51,9 @@ type Server struct {
 	// one: with the Kobo's endpoint, at a public address, behind a password.
 	Online *Online
 	mux    *http.ServeMux
+
+	listMu sync.Mutex
+	list   map[string]bookView // see bookViews
 }
 
 // New creates the UI server.
@@ -319,14 +323,10 @@ func (s *Server) devices() ([]deviceView, error) {
 
 func authors(m model.Metadata) string { return strings.Join(m.AuthorNames(), ", ") }
 
-func (s *Server) bookView(b *library.Book) bookView {
-	r := b.Rec
-	v := bookView{ID: b.BookID, Title: r.Metadata.Title, Authors: authors(r.Metadata), Rev: r.Rev, ContentRev: r.ContentRev,
-		Format: r.Artifact.Format, Size: r.Artifact.Size, Status: b.Status, UpdatedAt: b.UpdatedAt, Validation: r.Validation.Status,
-		PushPolicy: b.PushPolicy, Renderer: b.RendererPref, UserHold: b.UserHold, Restorable: b.Restorable, Devices: []bookDeviceView{}}
-	if v.PushPolicy == "" {
-		v.PushPolicy = model.PushDeferIfReading
-	}
+// recordView is what a book's record says about it.
+func recordView(r *model.RevisionRecord) bookView {
+	v := bookView{ID: r.BookID, Title: r.Metadata.Title, Authors: authors(r.Metadata), Rev: r.Rev, ContentRev: r.ContentRev,
+		Format: r.Artifact.Format, Size: r.Artifact.Size, Validation: r.Validation.Status}
 	for _, f := range r.Validation.Findings {
 		if f.Severity == model.SevWarn {
 			v.Warnings++
@@ -342,6 +342,43 @@ func (s *Server) bookView(b *library.Book) bookView {
 		v.Cover = "/api/covers/" + r.Cover.SHA256
 	}
 	return v
+}
+
+// withRow adds what the library says about the book.
+func (v bookView) withRow(b *library.Row) bookView {
+	v.Status, v.UpdatedAt, v.PushPolicy = b.Status, b.UpdatedAt, b.PushPolicy
+	v.Renderer, v.UserHold, v.Restorable = b.RendererPref, b.UserHold, b.Restorable
+	v.Devices = []bookDeviceView{}
+	if v.PushPolicy == "" {
+		v.PushPolicy = model.PushDeferIfReading
+	}
+	return v
+}
+
+// bookViews returns what the app shows of these books. It keeps what comes
+// from the record of a book's current version, which never changes: with
+// thousands of books, reading the records takes a second, and the app looks
+// again after every change.
+func (s *Server) bookViews(books []*library.Row) map[string]*bookView {
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	views, list := make(map[string]*bookView, len(books)), make(map[string]bookView, len(books))
+	for _, b := range books {
+		v, ok := s.list[b.BookID]
+		if !ok || v.Rev != b.CurrentRev {
+			read, err := s.H.L.Read(nil, b)
+			if err != nil {
+				s.H.Log.Error("a book cannot be shown", "book", b.BookID, "err", err)
+				continue
+			}
+			v = recordView(read.Rec)
+		}
+		list[b.BookID] = v
+		v = v.withRow(b)
+		views[b.BookID] = &v
+	}
+	s.list = list
+	return views
 }
 
 // maybeFull is how many downloads break off before the app says that the Kobo
@@ -414,9 +451,9 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 					ver = fmt.Sprintf(" (version %d)", led.DeliveredRev)
 				}
 				switch {
-				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev && led.OpenedAt != "":
+				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.ContentRev && led.OpenedAt != "":
 					bd.State, bd.Label = "opened", "Opened on Kobo"+ver
-				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.Rec.ContentRev:
+				case led.DownloadState == "complete" && led.DownloadedContentRev == e.Book.ContentRev:
 					bd.State, bd.Label = "downloaded", "On Kobo"+ver
 				case led.DownloadState == "interrupted" && brokenOff >= maybeFull:
 					bd.State, bd.Label = "interrupted", "On Kobo; the download was interrupted again and again. Your Kobo may be full"
@@ -503,7 +540,7 @@ func (s *Server) activity(limit int) []library.EventRow {
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
-	books, err := s.H.L.Books(nil, "")
+	books, err := s.H.L.Rows(nil)
 	if err != nil {
 		fail(w, err)
 		return
@@ -530,14 +567,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	if out.Addresses == nil {
 		out.Addresses = []string{}
 	}
-	views := map[string]*bookView{}
-	for _, b := range books {
-		if b.Rec == nil {
-			continue
-		}
-		v := s.bookView(b)
-		views[b.BookID] = &v
-	}
+	views := s.bookViews(books)
 	if err := s.deviceStatus(views, devs); err != nil {
 		fail(w, err)
 		return
@@ -641,7 +671,7 @@ func (s *Server) book(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devs, _ := s.devices()
-	v := s.bookView(b)
+	v := recordView(b.Rec).withRow(&b.Row)
 	views := map[string]*bookView{id: &v}
 	_ = s.deviceStatus(views, devs)
 	rv := []revisionView{} // newest first, as Revisions returns them

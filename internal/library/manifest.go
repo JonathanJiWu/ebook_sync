@@ -48,15 +48,13 @@ type ReadingState struct {
 
 // Entry is one book in a device's desired state.
 type Entry struct {
-	Book       *Book
+	Book       *Row
 	ChangeSeq  int64
 	Ledger     *Ledger // nil if never delivered
 	Reading    *ReadingState
 	Policy     string
 	HoldReason string
-	UpdateMode string // none, manual_redownload
-	AnchorRisk string // none, low, high, unknown
-	PlaceSafe  bool   // CR2 applied
+	PlaceSafe  bool // CR2 applied
 	// What the device needs.
 	NeedsNew      bool // never delivered (or delivered and removed): NewEntitlement
 	NeedsContent  bool // content update pending: ChangedEntitlement with a new URL
@@ -68,7 +66,7 @@ type Entry struct {
 type Removal struct {
 	BookID    string
 	Ledger    *Ledger
-	Book      *Book // nil if the book no longer exists
+	Book      *Row // nil if the book no longer exists
 	ChangeSeq int64
 }
 
@@ -136,7 +134,7 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 	if err != nil {
 		return nil, err
 	}
-	books, err := l.Books(q, "")
+	books, err := l.Rows(q)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +153,7 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 	rows.Close()
 	st := &DeviceState{}
 	wanted := map[string]bool{}
-	byID := map[string]*Book{}
+	byID := map[string]*Row{}
 	for _, b := range books {
 		byID[b.BookID] = b
 		if b.Status != "active" {
@@ -166,7 +164,7 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 			continue // CR6: the device's removal wins; "Send again" clears it
 		}
 		wanted[b.BookID] = true
-		e := &Entry{Book: b, ChangeSeq: seqs[b.BookID], Ledger: led, Reading: reading[b.BookID], UpdateMode: "none", AnchorRisk: "none", Policy: PolicyDeliver}
+		e := &Entry{Book: b, ChangeSeq: seqs[b.BookID], Ledger: led, Reading: reading[b.BookID], Policy: PolicyDeliver}
 		l.decide(q, e)
 		st.Entries = append(st.Entries, e)
 	}
@@ -182,7 +180,6 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 // decide applies the conflict rules to one entry.
 func (l *Library) decide(q store.Queryer, e *Entry) {
 	b, led, rs := e.Book, e.Ledger, e.Reading
-	cur := b.Rec
 	if led == nil || led.State != "acked" {
 		e.NeedsNew = true
 		if b.UserHold == "manual" {
@@ -190,10 +187,8 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 		}
 		return
 	}
-	dc := led.DeliveredContentRev
-	e.UpdateMode = "none"
-	if dc >= cur.ContentRev {
-		if led.DeliveredMetadataRev < cur.MetadataRev {
+	if led.DeliveredContentRev >= b.ContentRev {
+		if led.DeliveredMetadataRev < b.MetadataRev {
 			if b.MetadataPush {
 				e.NeedsMetadata = true
 			} else {
@@ -204,14 +199,6 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 	}
 	// A content update is pending.
 	e.NeedsContent = true
-	e.UpdateMode = "manual_redownload"
-	var diff *model.Diff
-	if old, err := l.RevisionByContent(q, b.BookID, dc); err == nil {
-		diff = epub.Diff(old.ContentFingerprint, cur.ContentFingerprint, old.ContentRev, old.Artifact.Format != cur.Artifact.Format, l.blobGetter())
-		e.AnchorRisk = diff.AnchorRisk
-	} else {
-		e.AnchorRisk = "unknown"
-	}
 	reading := rs != nil && l.isReading(rs.Status, rs.ReceivedAt)
 	finished := rs != nil && rs.Status == "Finished"
 	switch {
@@ -240,6 +227,7 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 		e.Policy, e.HoldReason = PolicyHoldReading, "Waiting until you finish the book."
 		return
 	}
+	diff := l.waitingDiff(q, e)
 	if diff != nil && diff.RendererChanged {
 		e.Policy, e.HoldReason = PolicyHoldReading, "You're reading this book, and switching renderer resets your place." // CR10
 		return
@@ -254,6 +242,21 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 	default:
 		e.Policy, e.HoldReason = PolicyHoldReading, fmt.Sprintf("You're reading a chapter this update changes (%s).", chapterName(rs.LocationSource)) // CR3
 	}
+}
+
+// waitingDiff compares the version on the Kobo with the one that waits to be
+// sent; nil if it cannot. It reads every paragraph of both, so it is only for
+// a book that is being read.
+func (l *Library) waitingDiff(q store.Queryer, e *Entry) *model.Diff {
+	cur, err := l.Read(q, e.Book)
+	if err != nil {
+		return nil
+	}
+	old, err := l.RevisionByContent(q, e.Book.BookID, e.Ledger.DeliveredContentRev)
+	if err != nil {
+		return nil
+	}
+	return epub.Diff(old.ContentFingerprint, cur.Rec.ContentFingerprint, old.ContentRev, old.Artifact.Format != cur.Rec.Artifact.Format, l.blobGetter())
 }
 
 func chapterName(src string) string {
@@ -335,8 +338,18 @@ func (l *Library) FullManifest(deviceID string) (*Manifest, error) {
 		GeneratedAt: model.FormatTime(l.now()), Entries: []any{}}
 	_ = l.S.DB.QueryRow(`SELECT COALESCE(MAX(change_seq), 0) FROM changes`).Scan(&m.ManifestSeq)
 	for _, e := range st.Entries {
-		r := e.Book.Rec
-		d := ManifestDeliver{Policy: e.Policy, UpdateMode: e.UpdateMode, AnchorRisk: e.AnchorRisk}
+		b, err := l.Read(nil, e.Book)
+		if err != nil {
+			return nil, err
+		}
+		r := b.Rec
+		d := ManifestDeliver{Policy: e.Policy, UpdateMode: "none", AnchorRisk: "none"}
+		if e.NeedsContent {
+			d.UpdateMode, d.AnchorRisk = "manual_redownload", "unknown"
+			if diff := l.waitingDiff(nil, e); diff != nil {
+				d.AnchorRisk = diff.AnchorRisk
+			}
+		}
 		if e.Policy != PolicyDeliver {
 			h := e.HoldReason
 			d.HoldReason = &h

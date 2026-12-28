@@ -23,6 +23,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 	"github.com/JonathanJiWu/ebook_sync/internal/watch"
 )
@@ -282,6 +283,26 @@ func TestUploadAndActions(t *testing.T) {
 		t.Errorf("after rollback: rev %d %q", st.Books[0].Rev, st.Books[0].Title)
 	}
 
+	// The choices for updates, and how each shows.
+	for _, c := range []struct{ action, body, want string }{
+		{"decision", `{"decision":"hold"}`, "defer_if_reading manual auto kepub"},
+		{"decision", `{"decision":"release"}`, "defer_if_reading  auto kepub"},
+		{"policy", `{"policy":"immediate"}`, "immediate  auto kepub"},
+		{"renderer", `{"renderer":"epub"}`, "immediate  epub epub"},
+		{"renderer", `{"renderer":"auto"}`, "immediate  auto kepub"},
+	} {
+		w := call(s, "POST", "/api/books/"+id+"/"+c.action, []byte(c.body), posting)
+		b := state().Books[0]
+		if got := strings.Join([]string{b.PushPolicy, b.UserHold, b.Renderer, b.Format}, " "); w.Code != 200 || got != c.want {
+			t.Errorf("%s %s: %d %s: %q, want %q", c.action, c.body, w.Code, w.Body, got, c.want)
+		}
+	}
+	for _, c := range [][2]string{{"decision", `{"decision":"maybe"}`}, {"policy", `{"policy":"maybe"}`}, {"renderer", `{"renderer":"maybe"}`}, {"policy", `{`}} {
+		if w := call(s, "POST", "/api/books/"+id+"/"+c[0], []byte(c[1]), posting); w.Code != 400 {
+			t.Errorf("%s %s: %d %s", c[0], c[1], w.Code, w.Body)
+		}
+	}
+
 	if w := call(s, "POST", "/api/books/"+id+"/trash", nil, posting); w.Code != 200 {
 		t.Fatalf("trash: %d %s", w.Code, w.Body)
 	}
@@ -301,6 +322,70 @@ func TestUploadAndActions(t *testing.T) {
 	}
 	if w := call(s, "POST", "/api/books/nope/trash", nil, posting); w.Code != 404 {
 		t.Errorf("trash of an unknown book: %d", w.Code)
+	}
+}
+
+// TestStateOfLargeLibrary: the app looks at everything again after each change.
+// It read the records of all books each time, twice or more, so that a large
+// library kept the computer busy. What it keeps instead must be up to date,
+// also when another program changed the book.
+func TestStateOfLargeLibrary(t *testing.T) {
+	s := newServer(t)
+	res, err := s.H.L.Ingest(library.IngestRequest{Filename: "harbor.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "The Quiet Harbor", Author: "Ada Writer",
+		Language: "en", UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000103", Chapters: testbooks.Prose(103, 8, nil), Cover: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const books = 500
+	if err := testbooks.Copies(s.H.S.DB, res.BookID, books-1); err != nil {
+		t.Fatal(err)
+	}
+	dev, _, err := gateway.NewDevice(s.H.S.DB, time.Now(), "Libra 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.H.S.DB.Exec(`INSERT INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, download_state, downloaded_content_rev)
+		SELECT ?, book_id, 'acked', 1, 1, 1, 'complete', 1 FROM books`, dev); err != nil {
+		t.Fatal(err)
+	}
+	book := func() bookView {
+		t.Helper()
+		var st stateView
+		if err := json.Unmarshal(call(s, "GET", "/api/state", nil, signedIn).Body.Bytes(), &st); err != nil || len(st.Books) != books {
+			t.Fatal(len(st.Books), err)
+		}
+		for _, b := range st.Books {
+			if b.ID == res.BookID {
+				return b
+			}
+		}
+		t.Fatal("the book is gone")
+		return bookView{}
+	}
+	before := book()
+	if before.Title != "The Quiet Harbor" || before.Authors != "Ada Writer" || before.Cover == "" || len(before.Devices) != 1 || before.Devices[0].State != "downloaded" {
+		t.Errorf("%+v", before)
+	}
+	n := testing.AllocsPerRun(2, func() {
+		if w := call(s, "GET", "/api/state", nil, signedIn); w.Code != http.StatusOK {
+			t.Fatal(w.Code)
+		}
+	})
+	if n > 150*books {
+		t.Errorf("looking again takes %.0f allocations for each book", n/books)
+	}
+
+	st, err := store.Open(s.H.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	title := "The Loud Harbor"
+	if _, err := library.New(st).EditMetadata(res.BookID, library.MetadataPatch{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	if after := book(); after.Title != title || after.Rev != 2 || after.Cover != before.Cover {
+		t.Errorf("after another program changed the title: %+v", after)
 	}
 }
 

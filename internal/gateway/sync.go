@@ -235,19 +235,21 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 }
 
 type pickItem struct {
-	kind  string
-	seq   int64
-	entry *library.Entry
-	rm    *library.Removal
+	kind string
+	seq  int64
+	id   string
+	row  *library.Row  // nil for a removal of a book that no longer exists
+	book *library.Book // read once the item is chosen
 }
 
 // pick chooses the next hub batch: removals, then content updates, then
 // metadata updates, then new books, oldest change first, at most
-// MaxEnvelopes, with new books limited per session.
+// MaxEnvelopes, with new books limited per session. A book whose record
+// cannot be read is passed over: the others need not wait for it.
 func (g *Gateway) pick(st *library.DeviceState, newIn int) ([]pickItem, int) {
 	var rem, con, met, nw []pickItem
 	for _, r := range st.Removals {
-		rem = append(rem, pickItem{kind: library.EnvRemove, seq: r.ChangeSeq, rm: r})
+		rem = append(rem, pickItem{kind: library.EnvRemove, seq: r.ChangeSeq, id: r.BookID, row: r.Book})
 	}
 	for _, e := range st.Entries {
 		if e.Policy != library.PolicyDeliver {
@@ -255,11 +257,11 @@ func (g *Gateway) pick(st *library.DeviceState, newIn int) ([]pickItem, int) {
 		}
 		switch {
 		case e.NeedsNew:
-			nw = append(nw, pickItem{kind: library.EnvNew, seq: e.ChangeSeq, entry: e})
+			nw = append(nw, pickItem{kind: library.EnvNew, seq: e.ChangeSeq, id: e.Book.BookID, row: e.Book})
 		case e.NeedsContent:
-			con = append(con, pickItem{kind: library.EnvContent, seq: e.ChangeSeq, entry: e})
+			con = append(con, pickItem{kind: library.EnvContent, seq: e.ChangeSeq, id: e.Book.BookID, row: e.Book})
 		case e.NeedsMetadata:
-			met = append(met, pickItem{kind: library.EnvMetadata, seq: e.ChangeSeq, entry: e})
+			met = append(met, pickItem{kind: library.EnvMetadata, seq: e.ChangeSeq, id: e.Book.BookID, row: e.Book})
 		}
 	}
 	var out []pickItem
@@ -269,16 +271,30 @@ func (g *Gateway) pick(st *library.DeviceState, newIn int) ([]pickItem, int) {
 			if list[i].seq != list[j].seq {
 				return list[i].seq < list[j].seq
 			}
-			return list[i].bookID() < list[j].bookID()
+			return list[i].id < list[j].id
 		})
 		for _, it := range list {
 			if len(out) >= g.cfg.MaxEnvelopes {
 				return out, newCount
 			}
-			if it.kind == library.EnvNew {
-				if newIn+newCount >= g.NewBookCap() {
-					break
+			if it.kind == library.EnvNew && newIn+newCount >= g.NewBookCap() {
+				break
+			}
+			if it.row != nil {
+				b, err := g.L.Read(nil, it.row)
+				if err != nil {
+					g.log.Error("sync: a book cannot be read", "book", it.id, "err", err)
 				}
+				it.book = b
+			}
+			switch {
+			case it.book != nil:
+			case it.kind == library.EnvRemove:
+				it.book = deletedBook(it.id, g.nowString())
+			default:
+				continue
+			}
+			if it.kind == library.EnvNew {
 				newCount++
 			}
 			out = append(out, it)
@@ -287,29 +303,18 @@ func (g *Gateway) pick(st *library.DeviceState, newIn int) ([]pickItem, int) {
 	return out, newCount
 }
 
-func (p pickItem) bookID() string {
-	if p.rm != nil {
-		return p.rm.BookID
-	}
-	return p.entry.Book.BookID
-}
-
 // envelopes renders a batch as Kobo sync envelopes, and as the ledger
 // changes its acknowledgment will apply.
 func (g *Gateway) envelopes(picks []pickItem, dev *Device) ([]any, []library.LedgerEnvelope) {
 	envs := make([]any, 0, len(picks))
 	led := make([]library.LedgerEnvelope, 0, len(picks))
 	for _, p := range picks {
+		b := p.book
 		if p.kind == library.EnvRemove {
-			led = append(led, library.LedgerEnvelope{BookID: p.rm.BookID, Kind: library.EnvRemove})
-			b := p.rm.Book
-			if b == nil {
-				b = deletedBook(p.rm.BookID, g.nowString())
-			}
+			led = append(led, library.LedgerEnvelope{BookID: b.BookID, Kind: library.EnvRemove})
 			envs = append(envs, changedEntitlement{koboBook{BookEntitlement: entitlement(b, true), BookMetadata: g.metadata(b, dev.Base)}})
 			continue
 		}
-		b := p.entry.Book
 		kb := koboBook{BookEntitlement: entitlement(b, false), BookMetadata: g.metadata(b, dev.Base)}
 		if p.kind == library.EnvNew {
 			envs = append(envs, newEntitlement{kb})

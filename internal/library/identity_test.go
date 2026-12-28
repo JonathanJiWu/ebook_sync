@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 // TestAddToLargeLibrary: adding a book costs little for each book that is
@@ -23,19 +24,45 @@ func TestAddToLargeLibrary(t *testing.T) {
 	}
 	few := testing.AllocsPerRun(3, add)
 	const more = 1000
-	for _, table := range []string{
-		`books(book_id, status, current_rev, created_at, updated_at, title, sort_title, authors)
-			SELECT printf('%08x-0000-4000-8000-000000000000', i), status, current_rev, created_at, updated_at, title, sort_title, authors FROM books, n`,
-		`revisions(book_id, rev, content_rev, metadata_rev, state, source_sha256, artifact_sha256, artifact_size, artifact_format, text_sha256, text_chars, minhash, idempotency_key, created_at, record_json)
-			SELECT printf('%08x-0000-4000-8000-000000000000', i), rev, content_rev, metadata_rev, state, 'none', 'none', 0, artifact_format, 'none', 0, '', '', created_at, record_json FROM revisions, n`,
-	} {
-		if _, err := l.S.DB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) INSERT INTO `+table+` WHERE book_id = ?`, more, first.BookID); err != nil {
-			t.Fatal(err)
-		}
+	if err := testbooks.Copies(l.S.DB, first.BookID, more); err != nil {
+		t.Fatal(err)
 	}
 	many := testing.AllocsPerRun(3, add) // it adds one before it counts
 	if per := (many - few) / more; per > 20 {
 		t.Errorf("adding a book takes %.0f allocations for each one that is already there", per)
+	}
+}
+
+// TestStateOfLargeLibrary: what a Kobo should have is worked out for every page
+// of a Sync, and each time the app looks. That took the records of all books,
+// and a comparison of every waiting update with the version on the Kobo: a
+// large library kept the Kobo waiting.
+func TestStateOfLargeLibrary(t *testing.T) {
+	l, _ := newTestLib(t)
+	addDevice(t, l, aKobo)
+	id := ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(1, 8, nil)), "harbor.epub", OutcomePublished).BookID
+	ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(1, 8, map[int]int{2: 1})), "harbor.epub", OutcomePublished)
+	const books = 500
+	if err := testbooks.Copies(l.S.DB, id, books-1); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []struct {
+		name string
+		rev  int
+	}{{"the Kobo has every book", 2}, {"every book has an update", 1}} {
+		if _, err := l.S.DB.Exec(`INSERT OR REPLACE INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, download_state, downloaded_content_rev)
+			SELECT ?, book_id, 'acked', ?, ?, 1, 'complete', ? FROM books`, aKobo, on.rev, on.rev, on.rev); err != nil {
+			t.Fatal(err)
+		}
+		n := testing.AllocsPerRun(2, func() {
+			st, err := l.DeviceState(nil, aKobo)
+			if err != nil || len(st.Entries) != books || st.Entries[7].NeedsContent != (on.rev == 1) || st.Entries[7].Policy != PolicyDeliver {
+				t.Fatal(st, err)
+			}
+		})
+		if n > 100*books {
+			t.Errorf("%s: %.0f allocations for each", on.name, n/books)
+		}
 	}
 }
 

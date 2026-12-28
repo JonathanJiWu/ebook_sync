@@ -344,8 +344,11 @@ func TestDeliveryPolicies(t *testing.T) {
 	clock.advance(time.Hour)
 	ingest(t, l, epubBook("Policy Book", uidA, prose(7, 5, map[int]int{5: 2})), "p2.epub", OutcomePublished)
 	e := entryFor(t, l, dev, id)
-	if !e.NeedsContent || e.Policy != PolicyDeliver || !e.PlaceSafe || e.AnchorRisk != "low" {
+	if !e.NeedsContent || e.Policy != PolicyDeliver || !e.PlaceSafe {
 		t.Fatalf("CR2: %+v", e)
+	}
+	if m, err := l.FullManifest(dev); err != nil || m.Entries[0].(ManifestEntry).Delivery.AnchorRisk != "low" || m.Entries[0].(ManifestEntry).Delivery.UpdateMode != "manual_redownload" {
+		t.Fatalf("CR2: %+v %v", m, err)
 	}
 	deliver(t, l, dev, id)
 

@@ -128,7 +128,7 @@ func entitlement(b *library.Book, removed bool) koboEntitlement {
 // deletedBook stands for a deleted book of which only the ID is kept, so
 // that the Kobo is told to remove it in the form it knows from other books.
 func deletedBook(id, now string) *library.Book {
-	return &library.Book{BookID: id, CreatedAt: now, Rec: &model.RevisionRecord{BookID: id, CreatedAt: now,
+	return &library.Book{Row: library.Row{BookID: id, CreatedAt: now}, Rec: &model.RevisionRecord{BookID: id, CreatedAt: now,
 		Metadata: model.Metadata{Title: "Deleted book", Language: "en"}}}
 }
 

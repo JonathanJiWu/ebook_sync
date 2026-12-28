@@ -115,11 +115,15 @@ func SeriesID(name string) string {
 	return UUID5("series:" + strings.ToLower(strings.Join(strings.Fields(name), " ")))
 }
 
-// Book is a library row with its current revision.
-type Book struct {
+// Row is a book as the library's tables have it. Reading the record of its
+// current version as well takes many times longer: with thousands of books,
+// what needs no more than this must not wait for the records.
+type Row struct {
 	BookID       string
 	Status       string
 	CurrentRev   int
+	ContentRev   int // of the current version, like MetadataRev
+	MetadataRev  int
 	CreatedAt    string
 	UpdatedAt    string
 	OriginPath   string
@@ -131,22 +135,33 @@ type Book struct {
 	ForceRev     int
 	TrashedAt    string
 	Restorable   string
-	Rec          *model.RevisionRecord
 }
 
-const bookCols = `b.book_id, b.status, b.current_rev, b.created_at, b.updated_at, COALESCE(b.origin_path,''), COALESCE(b.merged_into,''),
-	b.renderer_pref, COALESCE(b.push_policy,''), COALESCE(b.user_hold,''), b.metadata_push, COALESCE(b.force_rev,0),
-	COALESCE(b.trashed_at,''), COALESCE(b.restorable_until,''), r.record_json`
+// Book is a book with the record of its current version.
+type Book struct {
+	Row
+	Rec *model.RevisionRecord
+}
+
+const (
+	rowCols = `b.book_id, b.status, b.current_rev, r.content_rev, r.metadata_rev, b.created_at, b.updated_at, COALESCE(b.origin_path,''),
+	COALESCE(b.merged_into,''), b.renderer_pref, COALESCE(b.push_policy,''), COALESCE(b.user_hold,''), b.metadata_push, COALESCE(b.force_rev,0),
+	COALESCE(b.trashed_at,''), COALESCE(b.restorable_until,'')`
+	fromBooks = ` FROM books b JOIN revisions r ON r.book_id = b.book_id AND r.rev = b.current_rev`
+)
+
+// scan reads rowCols, and what follows them.
+func (r *Row) scan(sc interface{ Scan(...any) error }, more ...any) error {
+	return sc.Scan(append([]any{&r.BookID, &r.Status, &r.CurrentRev, &r.ContentRev, &r.MetadataRev, &r.CreatedAt, &r.UpdatedAt, &r.OriginPath,
+		&r.MergedInto, &r.RendererPref, &r.PushPolicy, &r.UserHold, &r.MetadataPush, &r.ForceRev, &r.TrashedAt, &r.Restorable}, more...)...)
+}
 
 func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	var b Book
 	var rec string
-	var mp int
-	if err := sc.Scan(&b.BookID, &b.Status, &b.CurrentRev, &b.CreatedAt, &b.UpdatedAt, &b.OriginPath, &b.MergedInto,
-		&b.RendererPref, &b.PushPolicy, &b.UserHold, &mp, &b.ForceRev, &b.TrashedAt, &b.Restorable, &rec); err != nil {
+	if err := b.scan(sc, &rec); err != nil {
 		return nil, err
 	}
-	b.MetadataPush = mp != 0
 	b.Rec = &model.RevisionRecord{}
 	if err := json.Unmarshal([]byte(rec), b.Rec); err != nil {
 		return nil, fmt.Errorf("revision record of %s: %w", b.BookID, err)
@@ -159,12 +174,45 @@ func (l *Library) Book(q store.Queryer, bookID string) (*Book, error) {
 	if q == nil {
 		q = l.S.DB
 	}
-	row := q.QueryRow(`SELECT `+bookCols+` FROM books b JOIN revisions r ON r.book_id = b.book_id AND r.rev = b.current_rev WHERE b.book_id = ?`, bookID)
+	row := q.QueryRow(`SELECT `+rowCols+`, r.record_json`+fromBooks+` WHERE b.book_id = ?`, bookID)
 	b, err := scanBook(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return b, err
+}
+
+const newestFirst = ` ORDER BY b.updated_at DESC, b.book_id`
+
+// Rows lists all books, most recent first, without their records.
+func (l *Library) Rows(q store.Queryer) ([]*Row, error) {
+	if q == nil {
+		q = l.S.DB
+	}
+	rows, err := q.Query(`SELECT ` + rowCols + fromBooks + newestFirst)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Row
+	for rows.Next() {
+		var r Row
+		if err := r.scan(rows); err != nil {
+			return nil, err
+		}
+		out = append(out, &r)
+	}
+	return out, rows.Err()
+}
+
+// Read reads the record of the version that a row names, which stays as it is
+// when the book changes meanwhile.
+func (l *Library) Read(q store.Queryer, r *Row) (*Book, error) {
+	rec, err := l.Revision(q, r.BookID, r.CurrentRev)
+	if err != nil {
+		return nil, fmt.Errorf("revision record of %s: %w", r.BookID, err)
+	}
+	return &Book{Row: *r, Rec: rec}, nil
 }
 
 // Books lists books with the given status ("" for all), most recent first.
@@ -177,8 +225,7 @@ func (l *Library) booksWhere(q store.Queryer, condition string, args ...any) ([]
 	if q == nil {
 		q = l.S.DB
 	}
-	rows, err := q.Query(`SELECT `+bookCols+` FROM books b JOIN revisions r ON r.book_id = b.book_id AND r.rev = b.current_rev
-		WHERE `+condition+` ORDER BY b.updated_at DESC, b.book_id`, args...)
+	rows, err := q.Query(`SELECT `+rowCols+`, r.record_json`+fromBooks+` WHERE `+condition+newestFirst, args...)
 	if err != nil {
 		return nil, err
 	}

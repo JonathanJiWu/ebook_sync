@@ -949,6 +949,32 @@ func TestDamagedFileOfAnOlderVersion(t *testing.T) {
 	e.checkConsistent()
 }
 
+// TestUnreadableRecord: a book whose record cannot be read does not keep the
+// others from the Kobo, and a deleted one still leaves it.
+func TestUnreadableRecord(t *testing.T) {
+	e := setup(t, nil)
+	first, second, third := e.add("Harbor", 1, nil), e.add("Lighthouse", 2, nil), e.add("Tide", 3, nil)
+	spoil := func(id string) {
+		t.Helper()
+		if _, err := e.lib.S.DB.Exec(`UPDATE revisions SET record_json = '{' WHERE book_id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spoil(first)
+	e.sync()
+	if v := e.hubVisible(); len(v) != 2 || v[second] == nil || v[third] == nil {
+		t.Fatalf("on the Kobo: %v", v)
+	}
+	if err := e.lib.Trash(second, true); err != nil {
+		t.Fatal(err)
+	}
+	spoil(second)
+	e.sync()
+	if v := e.hubVisible(); len(v) != 1 || v[third] == nil {
+		t.Fatalf("on the Kobo after deleting one: %v", v)
+	}
+}
+
 func TestRequestHygiene(t *testing.T) {
 	e := setup(t, nil)
 	id := e.add("Guarded", 91, nil)
