@@ -521,6 +521,9 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := h.endPairings(v.Serial, devID); err != nil {
+		return nil, err
+	}
 	h.L.Event(devID, "", "usb_paired", "endpoint set to %s", out.Endpoint)
 	if cfg.WelcomeBook {
 		if err := h.AddWelcomeBook(); err != nil {
@@ -529,6 +532,16 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	}
 	h.L.Changed()
 	return out, nil
+}
+
+// endPairings ends the pairings of a Kobo, except one: their tokens stop
+// working.
+func (h *Hub) endPairings(serial, except string) error {
+	_, err := h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ? AND device_id != ?`, serial, except)
+	if err != nil {
+		return fmt.Errorf("the Kobo's settings are changed, but its old pairing could not be ended here; try again: %w", err)
+	}
+	return nil
 }
 
 func tail(s string, n int) string {
@@ -545,7 +558,9 @@ func (h *Hub) Unpair(v *pairing.Volume) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, _ = h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ?`, v.Serial)
+	if err := h.endPairings(v.Serial, ""); err != nil {
+		return from, err
+	}
 	if from == "" {
 		h.L.Event("", "", "usb_unpaired", "no backup was on the Kobo; set its endpoint back to %s", pairing.StoreEndpoint)
 	} else {

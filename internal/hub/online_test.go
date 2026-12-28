@@ -387,6 +387,34 @@ func TestManualPair(t *testing.T) {
 	}
 }
 
+// TestOldPairingNotEnded: if the pairing that a Kobo had before cannot be
+// ended, as when the disk is full, the person is told: its token still works.
+func TestOldPairingNotEnded(t *testing.T) {
+	v := testVolume(t, "4.38.21908")
+	h, _ := onlineHub(t, "http://127.0.0.1:1")
+	pair := func() error { _, err := h.Pair(v, "192.168.1.20", false); return err }
+	if err := pair(); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := h.PlanBrowserPair(browserKobo(t, v), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.S.DB.Exec(`CREATE TRIGGER full BEFORE UPDATE OF revoked ON devices BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func() error{
+		"pair":                  pair,
+		"pair in the browser":   func() error { _, err := h.FinishBrowserPair(plan.DeviceID, ""); return err },
+		"unpair":                func() error { _, err := h.Unpair(v); return err },
+		"unpair in the browser": func() error { return h.FinishBrowserUnpair(v.Serial, "") },
+	} {
+		if err := f(); err == nil || !strings.Contains(err.Error(), "the disk is full") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // TestServeOnline runs an online hub: it listens, answers on one address,
 // checks its own public address soon after it starts, and stops.
 func TestServeOnline(t *testing.T) {

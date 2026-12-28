@@ -4,8 +4,10 @@
 package gateway
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -258,23 +260,31 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 	switch {
 	case bound == "":
 		if t, err := model.ParseTime(deadline); err == nil && now.After(t) {
-			g.L.Event(d.ID, "", "bind_expired", "the pairing token expired before the Kobo used it")
+			g.trouble(d.ID, "bind_expired", "the pairing token expired before the Kobo used it")
 			return nil, http.StatusForbidden
 		}
-		if _, err := g.S.DB.Exec(`UPDATE devices SET bound_at = ?, kobo_device_id = NULLIF(?, '') WHERE device_id = ? AND bound_at IS NULL`,
-			nowS, hdrID, d.ID); err != nil {
+		err := g.S.Tx(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE devices SET bound_at = ?, kobo_device_id = NULLIF(?, '') WHERE device_id = ? AND bound_at IS NULL`, nowS, hdrID, d.ID)
+			// A pairing made in the browser that the browser could not confirm
+			// is confirmed now; an earlier pairing of the same Kobo is replaced.
+			if err == nil {
+				_, err = tx.Exec(`UPDATE devices SET revoked = 1 WHERE serial != '' AND device_id != ? AND revoked = 0
+					AND serial = (SELECT serial FROM devices WHERE device_id = ?)`, d.ID, d.ID)
+			}
+			if err == nil {
+				_, err = tx.Exec(`DELETE FROM kv WHERE key = ?`, "pending_pair:"+d.ID)
+			}
+			return err
+		})
+		if err != nil {
+			g.log.Error("a Kobo's first contact could not be saved", "device", d.ID, "err", err)
 			return nil, http.StatusInternalServerError
 		}
 		d.KoboDeviceID = hdrID
-		// A pairing made in the browser that the browser could not confirm
-		// is confirmed now; an earlier pairing of the same Kobo is replaced.
-		_, _ = g.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial != '' AND device_id != ? AND revoked = 0
-			AND serial = (SELECT serial FROM devices WHERE device_id = ?)`, d.ID, d.ID)
-		_, _ = g.S.DB.Exec(`DELETE FROM kv WHERE key = ?`, "pending_pair:"+d.ID)
 		g.L.Event(d.ID, "", "paired", "first contact from the Kobo")
 		g.L.Changed()
 	case d.KoboDeviceID != "" && hdrID != "" && hdrID != d.KoboDeviceID:
-		g.L.Event(d.ID, "", "foreign_device", "a different device presented this Kobo's token")
+		g.trouble(d.ID, "foreign_device", "a different device presented this Kobo's token")
 		return nil, http.StatusForbidden
 	case d.KoboDeviceID == "" && hdrID != "":
 		_, _ = g.S.DB.Exec(`UPDATE devices SET kobo_device_id = ? WHERE device_id = ?`, hdrID, d.ID)
@@ -313,6 +323,18 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 	return &d, 0
 }
 
+// trouble tells in the Activity list what is wrong with a device's requests,
+// once an hour at most: a Kobo asks for many things in one Sync, and often
+// tries again.
+func (g *Gateway) trouble(deviceID, kind, detail string) {
+	var told bool
+	err := g.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM events WHERE device_id = ? AND kind = ? AND at > ?)`,
+		deviceID, kind, model.FormatTime(time.Now().Add(-time.Hour))).Scan(&told)
+	if err == nil && !told {
+		g.L.Event(deviceID, "", kind, "%s", detail)
+	}
+}
+
 func truncate(s string, n int) string {
 	if len(s) > n {
 		return s[:n]
@@ -332,6 +354,10 @@ func (g *Gateway) route(w http.ResponseWriter, r *http.Request, dev *Device, sub
 			return
 		}
 		g.sync(w, r, dev)
+	case sub == "/v1/library/sync":
+		// Not for the store either: the request can carry the hub's own token.
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"Error": "method not allowed"})
 	case seg[0] == "dl":
 		g.download(w, r, dev, seg[1:])
 	case seg[0] == "img":

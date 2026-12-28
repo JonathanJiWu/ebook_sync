@@ -146,7 +146,9 @@ func (h *Hub) FinishBrowserPair(deviceID, backupName string) (*BrowserPairDone, 
 	}
 	// Re-pairing the same Kobo replaces its old token.
 	if serial != "" {
-		_, _ = h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ? AND device_id != ?`, serial, deviceID)
+		if err := h.endPairings(serial, deviceID); err != nil {
+			return nil, err
+		}
 	}
 	_, _ = h.S.DB.Exec(`DELETE FROM kv WHERE key = ?`, pendingKey(deviceID))
 	var ep string
@@ -291,7 +293,9 @@ func (h *Hub) FinishBrowserUnpair(serial, restoredFrom string) error {
 	if restoredFrom != "" && (len(restoredFrom) > 200 || !strings.HasPrefix(restoredFrom, pairing.ConfName+".ebsync-used-")) {
 		return fmt.Errorf("%q is not the name of a used pairing backup", restoredFrom)
 	}
-	_, _ = h.S.DB.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ?`, serial)
+	if err := h.endPairings(serial, ""); err != nil {
+		return err
+	}
 	if restoredFrom == "" {
 		h.L.Event("", "", "usb_unpaired", "no backup was on the Kobo; set its endpoint back to %s", pairing.StoreEndpoint)
 	} else {

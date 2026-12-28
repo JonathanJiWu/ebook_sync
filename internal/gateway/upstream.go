@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -56,7 +57,12 @@ var uuidRE = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0
 // forwardFiltered forwards analytics and collection requests with every
 // item that names a hub book removed: the store never learns about them.
 func (g *Gateway) forwardFiltered(w http.ResponseWriter, r *http.Request, dev *Device, sub string) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) { // a Kobo sends a few kilobytes
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"Error": "request too large"})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"Error": "bad request"})
 		return
@@ -132,7 +138,7 @@ func (g *Gateway) stripHubIDs(body []byte) ([]byte, bool) {
 func (g *Gateway) initialization(w http.ResponseWriter, r *http.Request, dev *Device) {
 	res := g.fetchResources(r)
 	if res == nil {
-		g.L.Event(dev.ID, "", "store_unreachable", "the Kobo store could not be reached; it is needed once before the first Sync")
+		g.trouble(dev.ID, "store_unreachable", "the Kobo store could not be reached; it is needed once before the first Sync")
 		g.L.Changed()
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"Error": "The Kobo store could not be reached."})
 		return

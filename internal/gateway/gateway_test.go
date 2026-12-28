@@ -1013,11 +1013,112 @@ func TestRequestHygiene(t *testing.T) {
 	}
 }
 
+// told counts the events of one kind in the Activity list.
+func (e *env) told(kind string) int {
+	e.t.Helper()
+	list, err := e.lib.Events("", 1000)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range list {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
 func TestBindWindow(t *testing.T) {
 	e := setup(t, nil)
 	e.clock.advance(gateway.BindWindow + time.Hour)
-	if _, err := e.dev.Sync(); err == nil {
-		t.Fatal("a token unused for longer than the bind window still works")
+	for range 5 {
+		if _, err := e.dev.Sync(); err == nil {
+			t.Fatal("a token unused for longer than the bind window still works")
+		}
+	}
+	if n := e.told("bind_expired"); n != 1 {
+		t.Errorf("the Activity list says %d times that the pairing expired, want once", n)
+	}
+}
+
+// TestFirstContactEndsOldPairing: when a Kobo first uses a new pairing, the
+// one it had before ends. If that fails, it is done at the next contact.
+func TestFirstContactEndsOldPairing(t *testing.T) {
+	e := setup(t, nil)
+	db := e.lib.S.DB
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, _, err := gateway.NewDevice(db, e.clock.now(), "Libra 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(`UPDATE devices SET serial = 'N418000000042'`)
+	run(`CREATE TRIGGER full BEFORE UPDATE OF revoked ON devices BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
+	if err := e.dev.Init(); err == nil {
+		t.Error("the Kobo was answered as if all was well")
+	}
+	run(`DROP TRIGGER full`)
+	if err := e.dev.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := gateway.DeviceIDs(db); err != nil || len(ids) != 1 || ids[0] != e.devID {
+		t.Errorf("paired: %v (%v), want only %s and not %s", ids, err, e.devID, old)
+	}
+}
+
+// TestTroubleToldOnce: a Kobo asks for many things in one Sync, and tries
+// again and again. What is wrong is told once, not every time.
+func TestTroubleToldOnce(t *testing.T) {
+	e := setup(t, nil)
+	e.store.SetDown(true)
+	for range 5 {
+		_ = e.dev.Init()
+	}
+	if n := e.told("store_unreachable"); n != 1 {
+		t.Errorf("the Activity list says %d times that the store could not be reached, want once", n)
+	}
+	thief := kobosim.New(e.dev.Base)
+	thief.KoboID = "N418999999999"
+	for range 5 {
+		_, _ = thief.Sync()
+	}
+	if n := e.told("foreign_device"); n != 1 {
+		t.Errorf("the Activity list says %d times that another device was refused, want once", n)
+	}
+	// An hour later it is worth telling again.
+	if _, err := e.lib.S.DB.Exec(`UPDATE events SET at = '2026-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.dev.Init()
+	if n := e.told("store_unreachable"); n != 2 {
+		t.Errorf("trouble that is still there later is told %d times, want twice", n)
+	}
+}
+
+// TestNotForTheStore: the store gets neither the hub's own sync token nor
+// half a request.
+func TestNotForTheStore(t *testing.T) {
+	e := setup(t, nil)
+	e.add("Guarded", 91, nil)
+	e.sync()
+	before := len(e.store.Requests())
+	for _, method := range []string{http.MethodPost, http.MethodHead, http.MethodPut} {
+		resp, _, err := e.dev.Do(method, "/v1/library/sync", nil, map[string]string{"X-Kobo-Synctoken": "the hub's"})
+		if err != nil || resp.StatusCode != http.StatusMethodNotAllowed || resp.Header.Get("Allow") != "GET" {
+			t.Errorf("%s of the sync address: %v, %v", method, resp, err)
+		}
+	}
+	long := []byte(`{"Events":["` + strings.Repeat("x", 8<<20) + `"]}`)
+	if resp, _, err := e.dev.Do(http.MethodPost, "/v1/analytics/event", long, nil); err != nil || resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("more than eight megabytes of statistics: %v, %v", resp, err)
+	}
+	if got := e.store.Requests()[before:]; len(got) != 0 {
+		t.Errorf("the store got %v", got)
 	}
 }
 
