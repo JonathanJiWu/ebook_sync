@@ -3,6 +3,7 @@ package epub
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -43,8 +44,32 @@ hr.scene::after { content: "* * *"; }
 img { max-width: 100%; }
 `
 
+// maxLabel is the length of a title that is written into every page or shown
+// in the list of contents, in characters. A book's own title can be longer.
+const maxLabel = 300
+
+var languageRE = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8}){0,4}$`)
+
+// Shorten cuts s to at most n characters.
+func Shorten(s string, n int) string {
+	runes, cut := 0, 0
+	for i := range s {
+		if runes == n-1 {
+			cut = i
+		}
+		if runes++; runes > n {
+			return strings.TrimSpace(s[:cut]) + "…"
+		}
+	}
+	return s
+}
+
 // Generate writes the book as an in-memory EPUB 3 archive (with nav and NCX).
 func Generate(g GenBook) *Files {
+	if !languageRE.MatchString(g.Language) {
+		g.Language = ""
+	}
+	bookTitle := Shorten(g.Title, maxLabel)
 	files := &Files{Data: map[string][]byte{}}
 	files.Put("mimetype", []byte("application/epub+zip"))
 	files.Put("META-INF/container.xml", containerXML("OEBPS/content.opf"))
@@ -61,9 +86,9 @@ func Generate(g GenBook) *Files {
 			stem = fmt.Sprintf("ch%03d", i+1)
 		}
 		zp := "OEBPS/text/" + stem + ".xhtml"
-		title := ch.Title
+		title := Shorten(ch.Title, maxLabel)
 		if title == "" {
-			title = g.Title
+			title = bookTitle
 		}
 		langAttrs := ""
 		if g.Language != "" {
@@ -85,11 +110,11 @@ func Generate(g GenBook) *Files {
 		fmt.Fprintf(&manifest, "    <item id=\"%s\" href=\"text/%s.xhtml\" media-type=\"application/xhtml+xml\"/>\n", stem, stem)
 		fmt.Fprintf(&spine, "    <itemref idref=\"%s\"/>\n", stem)
 		if ch.Title != "" {
-			entries = append(entries, tocEntry{Label: ch.Title, Target: zp})
+			entries = append(entries, tocEntry{Label: title, Target: zp})
 		}
 	}
 	if len(entries) == 0 && len(g.Chapters) > 0 {
-		entries = append(entries, tocEntry{Label: g.Title, Target: "OEBPS/text/" + firstNonEmpty(g.Chapters[0].ID, "ch001") + ".xhtml"})
+		entries = append(entries, tocEntry{Label: bookTitle, Target: "OEBPS/text/" + firstNonEmpty(g.Chapters[0].ID, "ch001") + ".xhtml"})
 	}
 	names := make([]string, 0, len(g.Images))
 	for n := range g.Images {
@@ -126,7 +151,7 @@ func Generate(g GenBook) *Files {
 	if uid == "" {
 		uid = "urn:ebook-sync:generated"
 	}
-	files.Put("OEBPS/toc.ncx", buildNCX(uid, g.Title, "OEBPS", entries))
+	files.Put("OEBPS/toc.ncx", buildNCX(uid, bookTitle, "OEBPS", entries))
 	var meta strings.Builder
 	meta.WriteString("    <dc:identifier id=\"uid\">" + xmlAttrEscape(uid) + "</dc:identifier>\n")
 	meta.WriteString("    <dc:title>" + xmlAttrEscape(g.Title) + "</dc:title>\n")

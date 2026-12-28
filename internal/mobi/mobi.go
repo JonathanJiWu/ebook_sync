@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,7 +153,7 @@ func Parse(data []byte) (*Book, error) {
 		extraFlags = be16(rec0, 242)
 	}
 	if off, l := number(rec0, 84), number(rec0, 88); off > 0 && off+l <= len(rec0) && l < 4096 {
-		b.Title = decodeString(rec0[off:off+l], b.UTF8)
+		b.Title = html.UnescapeString(decodeString(rec0[off:off+l], b.UTF8))
 	}
 	b.Language = localeLanguage(be32(rec0, 92))
 	boundary := -1
@@ -171,6 +172,9 @@ func Parse(data []byte) (*Book, error) {
 				limit = 64 << 10
 			}
 			s := strings.TrimSpace(decodeString(v[:min(len(v), limit)], b.UTF8))
+			if t != 103 {
+				s = html.UnescapeString(s) // many programs write "Tom &amp; Jerry"
+			}
 			switch t {
 			case 100:
 				if s != "" && len(b.Authors) < maxNames {
@@ -517,6 +521,7 @@ var (
 	bodyCloseRE = regexp.MustCompile(`(?is)</body>.*$`)
 	headingRE   = regexp.MustCompile(`(?is)<h[1-3][^>]*>(.*?)</h[1-3]>`)
 	tagRE       = regexp.MustCompile(`<[^>]*>`)
+	breakRE     = regexp.MustCompile(`(?i)</?(?:br|p|div|h[1-6]|hr|img|td|li)\b[^>]*>`)
 	hrefAnchor  = regexp.MustCompile(`href="#(filepos[0-9]+)"`)
 	anchorID    = regexp.MustCompile(`id="(filepos[0-9]+)"`)
 )
@@ -627,7 +632,8 @@ func Convert(data []byte, mobitool string) (*epub.Files, string, []model.Finding
 		}
 		title := ""
 		if m := headingRE.FindStringSubmatch(piece); m != nil {
-			title = strings.Join(strings.Fields(tagRE.ReplaceAllString(m[1], "")), " ")
+			title = tagRE.ReplaceAllString(breakRE.ReplaceAllString(m[1], " "), "")
+			title = strings.Join(strings.Fields(html.UnescapeString(title)), " ")
 		}
 		chapters = append(chapters, epub.GenChapter{Title: title, Body: carry.String() + piece})
 		carry.Reset()

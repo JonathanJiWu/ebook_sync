@@ -736,7 +736,11 @@ func buildNCX(uid, title, ncxDir string, entries []tocEntry) []byte {
 			b.WriteString(indent + `<navPoint id="navpoint-` + itoa(order) + `" playOrder="` + itoa(order) + `">` + "\n")
 			b.WriteString(indent + `  <navLabel><text>` + xmlAttrEscape(e.Label) + `</text></navLabel>` + "\n")
 			b.WriteString(indent + `  <content src="` + xmlAttrEscape(Relative(ncxDir, target)+frag) + `"/>` + "\n")
-			write(e.Children, indent+"  ")
+			inner := indent
+			if len(inner) < 20 { // it is only for people who look at the file
+				inner += "  "
+			}
+			write(e.Children, inner)
 			b.WriteString(indent + `</navPoint>` + "\n")
 		}
 	}

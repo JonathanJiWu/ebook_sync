@@ -325,6 +325,24 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+// A chapter's title is plain text in the list of contents.
+func TestChapterTitles(t *testing.T) {
+	files, _, _, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "Small &amp; Large", Author: "Mara &amp; Tom",
+		HTML: "<h2>Tom &amp; Jerry&#8217;s<br/>first&nbsp;<i>day</i></h2><p>Night.</p>"}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := string(files.Get("OEBPS/text/ch001.xhtml")); !strings.Contains(page, "<title>Tom &amp; Jerry’s first day</title>") {
+		t.Errorf("the page is %s", page)
+	}
+	if nav := string(files.Get("OEBPS/nav.xhtml")); !strings.Contains(nav, ">Tom &amp; Jerry’s first day</a>") {
+		t.Errorf("the contents are %s", nav)
+	}
+	if opf := string(files.Get("OEBPS/content.opf")); !strings.Contains(opf, "<dc:title>Small &amp; Large</dc:title>") || !strings.Contains(opf, ">Mara &amp; Tom</dc:creator>") {
+		t.Errorf("the package document is %s", opf)
+	}
+}
+
 func FuzzConvert(f *testing.F) {
 	img := []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;")
 	f.Add(testbooks.MOBI(testbooks.MOBISpec{Title: "Title", Author: "Ada", ASIN: "B000000001", CoverIdx: 1, Images: [][]byte{img},

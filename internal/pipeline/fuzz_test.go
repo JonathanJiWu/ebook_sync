@@ -105,6 +105,7 @@ func FuzzAnalyze(f *testing.F) {
 	f.Add([]byte("PK\x03\x04garbage"), "broken.epub")
 	f.Add([]byte{}, "empty.txt")
 	f.Add([]byte("%PDF-1.4"), "x.pdf")
+	f.Add([]byte("0"), "\xcd.a")
 	f.Fuzz(func(t *testing.T, data []byte, name string) {
 		if len(data) > 1<<20 {
 			return

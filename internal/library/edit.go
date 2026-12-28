@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/cover"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
@@ -17,10 +18,66 @@ type MetadataPatch struct {
 	Authors     *[]string `json:"authors,omitempty"`
 	SeriesName  *string   `json:"series_name,omitempty"`
 	SeriesIndex *float64  `json:"series_index,omitempty"`
-	Description *string   `json:"description,omitempty"`
-	Tags        *[]string `json:"tags,omitempty"`
-	Language    *string   `json:"language,omitempty"`
 	CoverImage  []byte    `json:"-"`
+}
+
+// apply changes m as the user asked. Unlike the details in a file, the user's
+// words are not cut when they are too long: the user hears about it.
+func (p MetadataPatch) apply(m *model.Metadata) error {
+	line := func(what, s string, limit int) (string, error) {
+		s = pipeline.Line(s)
+		if n := utf8.RuneCountInString(s); n > limit {
+			return "", fmt.Errorf("the %s is too long: it has %d characters, and the limit is %d", what, n, limit)
+		}
+		return s, nil
+	}
+	if p.Title != nil {
+		t, err := line("title", *p.Title, pipeline.MaxTitle)
+		if err != nil {
+			return err
+		}
+		if t == "" {
+			return errors.New("the title cannot be empty")
+		}
+		m.Title, m.SortTitle = t, pipeline.SortTitle(t)
+	}
+	if p.Authors != nil {
+		var people []model.Person
+		seen := map[string]bool{}
+		for _, a := range *p.Authors {
+			a, err := line("name of an author", a, pipeline.MaxName)
+			if err != nil {
+				return err
+			}
+			if k := strings.ToLower(a); a != "" && !seen[k] {
+				seen[k] = true
+				people = append(people, model.Person{Name: a, Role: "author"})
+			}
+		}
+		if len(people) == 0 {
+			return errors.New("a book needs at least one author")
+		}
+		if len(people) > pipeline.MaxAuthors {
+			return fmt.Errorf("a book can have at most %d authors", pipeline.MaxAuthors)
+		}
+		m.Authors = people
+	}
+	if p.SeriesIndex != nil && !(*p.SeriesIndex >= 0 && *p.SeriesIndex <= pipeline.MaxSeriesIndex) {
+		return fmt.Errorf("the number in the series must be between 0 and %d", pipeline.MaxSeriesIndex)
+	}
+	if p.SeriesName != nil {
+		s, err := line("name of the series", *p.SeriesName, pipeline.MaxName)
+		if err != nil {
+			return err
+		}
+		m.Series = nil
+		if s != "" {
+			m.Series = &model.Series{Name: s, Index: p.SeriesIndex}
+		}
+	} else if p.SeriesIndex != nil && m.Series != nil {
+		m.Series = &model.Series{Name: m.Series.Name, Index: p.SeriesIndex}
+	}
+	return nil
 }
 
 // EditMetadata publishes a metadata-only revision (no artifact rebuild).
@@ -41,56 +98,8 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 	var newCover *cover.Image
 	rec, err := l.derive(b, func(rec *model.RevisionRecord) error {
 		m := &rec.Metadata
-		if p.Title != nil {
-			t := strings.Join(strings.Fields(*p.Title), " ")
-			if t == "" {
-				return errors.New("the title cannot be empty")
-			}
-			m.Title = t
-			m.SortTitle = pipeline.SortTitle(t)
-		}
-		if p.Authors != nil {
-			var people []model.Person
-			for _, a := range *p.Authors {
-				if a = strings.Join(strings.Fields(a), " "); a != "" {
-					people = append(people, model.Person{Name: a, Role: "author"})
-				}
-			}
-			if len(people) == 0 {
-				return errors.New("a book needs at least one author")
-			}
-			m.Authors = people
-		}
-		if p.SeriesName != nil {
-			if s := strings.TrimSpace(*p.SeriesName); s == "" {
-				m.Series = nil
-			} else {
-				m.Series = &model.Series{Name: s, Index: p.SeriesIndex}
-			}
-		} else if p.SeriesIndex != nil && m.Series != nil {
-			m.Series.Index = p.SeriesIndex
-		}
-		if p.Description != nil {
-			if d := pipeline.SanitizeDescription(*p.Description); d != "" {
-				m.DescriptionHTML = &d
-			} else {
-				m.DescriptionHTML = nil
-			}
-		}
-		if p.Tags != nil {
-			m.Tags = []string{}
-			for _, t := range *p.Tags {
-				if t = strings.TrimSpace(t); t != "" && len(m.Tags) < 30 {
-					m.Tags = append(m.Tags, t)
-				}
-			}
-		}
-		if p.Language != nil {
-			lang := pipeline.NormalizeLanguage(*p.Language)
-			if lang == "" {
-				return fmt.Errorf("unknown language %q", *p.Language)
-			}
-			m.Language = lang
+		if err := p.apply(m); err != nil {
+			return err
 		}
 		// Only what changed counts as set by the user: the app's form sends
 		// every field.
@@ -106,7 +115,7 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 			newCover = c
 			rec.UserEdits = union(rec.UserEdits, []string{model.EditCover})
 			rec.CreatedBy = "cover_edit"
-			if p.Title == nil && p.Authors == nil && p.SeriesName == nil && p.Description == nil && p.Tags == nil && p.Language == nil {
+			if p.Title == nil && p.Authors == nil && p.SeriesName == nil {
 				rec.ChangeKinds = []string{"cover"}
 			} else {
 				rec.ChangeKinds = []string{"metadata", "cover"}

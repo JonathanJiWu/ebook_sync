@@ -64,6 +64,16 @@ type IngestResult struct {
 	Code      string         `json:"code,omitempty"`
 }
 
+// problem records why a file did not become a book.
+func (r *IngestResult) problem(err error, what string) {
+	var rej *model.Reject
+	if errors.As(err, &rej) { // it is about the book, and explains itself
+		r.Outcome, r.Message, r.Code = OutcomeRejected, rej.Message, rej.Code
+		return
+	}
+	r.Outcome, r.Message = OutcomeFailed, what+": "+err.Error()
+}
+
 // Ingest runs identity resolution and the pipeline, and publishes.
 func (l *Library) Ingest(req IngestRequest) (*IngestResult, error) {
 	l.mu.Lock()
@@ -76,6 +86,7 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	if req.CreatedBy == "" {
 		req.CreatedBy = "drop"
 	}
+	req.Filename = pipeline.FileName(req.Filename)
 	srcSHA := store.SHA256Hex(req.Data)
 	res := &IngestResult{}
 	finish := func() (*IngestResult, error) {
@@ -109,13 +120,8 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	opt := l.Opt
 	opt.TxtEncoding = req.TxtEncoding
 	r, err := pipeline.Analyze(req.Data, req.Filename, opt)
-	var rej *model.Reject
-	if errors.As(err, &rej) {
-		res.Outcome, res.Message, res.Code = OutcomeRejected, rej.Message, rej.Code
-		return finish()
-	}
 	if err != nil {
-		res.Outcome, res.Message = OutcomeFailed, "The book could not be processed: "+err.Error()
+		res.problem(err, "The book could not be processed")
 		return finish()
 	}
 	if r.NeedsConfirm != "" {
@@ -168,7 +174,7 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 	}
 	pub, err := l.publishBuild(r, req, bookID, target != "")
 	if err != nil {
-		res.Outcome, res.Message = OutcomeFailed, "The book could not be published: "+err.Error()
+		res.problem(err, "The book could not be published")
 		return finish()
 	}
 	*res = *pub
@@ -448,6 +454,9 @@ func (l *Library) ResolveIntake(id int64, decision string) (*IngestResult, error
 	res, err := l.ingest(req)
 	if err != nil {
 		return nil, err
+	}
+	if res.Outcome == OutcomeRejected || res.Outcome == OutcomeFailed {
+		return res, nil // the question stays, since another answer may work
 	}
 	_, _ = l.S.DB.Exec(`UPDATE intake SET outcome = ?, message = ? WHERE id = ?`, OutcomeResolved, "Resolved: "+res.Message, id)
 	l.Changed()

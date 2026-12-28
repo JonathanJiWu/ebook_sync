@@ -137,6 +137,7 @@ func looksLikeText(b []byte) bool {
 
 // Analyze runs the format-specific front end and the shared EPUB stages.
 func Analyze(data []byte, filename string, opt Options) (*Result, error) {
+	filename = FileName(filename)
 	return guarded(opt.Log, filename, errCrashed, func() (*Result, error) { return analyze(data, filename, opt) })
 }
 
@@ -152,7 +153,7 @@ func analyze(data []byte, filename string, opt Options) (*Result, error) {
 	r.Source = model.Source{
 		SHA256:              sha(data),
 		Size:                int64(len(data)),
-		OriginalFilename:    truncate(filepath.Base(filename), 1024),
+		OriginalFilename:    filename,
 		EmbeddedIdentifiers: []model.EmbeddedID{},
 		DRM:                 "none",
 	}
@@ -353,9 +354,9 @@ func capFindings(in []model.Finding) []model.Finding {
 		if len(out) >= 200 {
 			break
 		}
-		f.Message = truncate(f.Message, 1024)
+		f.Message = epub.Shorten(f.Message, 1024)
 		if f.Path != nil {
-			p := truncate(*f.Path, 1024)
+			p := epub.Shorten(*f.Path, 1024)
 			f.Path = &p
 		}
 		out = append(out, f)

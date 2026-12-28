@@ -6,14 +6,68 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 )
+
+// Limits of the details of a book, in characters (docs/schemas).
+const (
+	MaxTitle       = 512
+	MaxName        = 256 // of a person, a series or a publisher
+	MaxTag         = 64
+	MaxAuthors     = 32
+	MaxTags        = 64
+	MaxSeriesIndex = 99999
+	maxLanguage    = 35
+	maxDescription = 8000
+	maxIdentifiers = 16
+)
+
+// Line makes one line of readable text of s: every space is a plain one, and
+// control characters go. Text with nothing to see in it becomes "".
+func Line(s string) string {
+	s = strings.Join(strings.Fields(readable(s)), " ")
+	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsGraphic(r) && r != ' ' }) {
+		return ""
+	}
+	return norm.NFC.String(s)
+}
+
+// readable leaves out what is no text: control characters other than spaces,
+// and the two characters that XML does not allow.
+func readable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) || r == 0xFEFF || r == 0xFFFE || r == 0xFFFF {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, "\uFFFD"))
+}
+
+// FileName makes the name of a file fit to be recorded and shown. It can hold
+// anything: it may come from a browser, a phone or a damaged disk.
+func FileName(name string) string {
+	const limit = 255
+	name = Line(name[strings.LastIndexAny(name, `/\`)+1:])
+	if name == "" {
+		return "Untitled"
+	}
+	if utf8.RuneCountInString(name) > limit {
+		ext := filepath.Ext(name)
+		if len(ext) > 12 {
+			ext = ""
+		}
+		name = epub.Shorten(strings.TrimSuffix(name, ext), limit-len(ext)) + ext
+	}
+	return name
+}
 
 var langNames = map[string]string{
 	"english": "en", "eng": "en", "french": "fr", "fre": "fr", "fra": "fr", "francais": "fr", "français": "fr",
@@ -40,7 +94,7 @@ func NormalizeLanguage(s string) string {
 		return ""
 	}
 	tag := strings.Join(parts, "-")
-	if langRE.MatchString(tag) {
+	if len(tag) <= maxLanguage && langRE.MatchString(tag) {
 		return tag
 	}
 	if langRE.MatchString(parts[0]) {
@@ -58,8 +112,7 @@ var suffixRE = regexp.MustCompile(`(?i)^(jr\.?|sr\.?|ii|iii|iv|phd|md)$`)
 
 // normalizePerson turns "Last, First" into "First Last" (keeping file-as).
 func normalizePerson(c epub.RawCreator) model.Person {
-	name := strings.Join(strings.Fields(c.Name), " ")
-	fileAs := strings.TrimSpace(c.FileAs)
+	name, fileAs := Line(c.Name), Line(c.FileAs)
 	if parts := strings.Split(name, ","); len(parts) == 2 && (fileAs == "" || fileAs == name) {
 		last, first := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
 		if last != "" && first != "" && !suffixRE.MatchString(first) {
@@ -71,15 +124,7 @@ func normalizePerson(c epub.RawCreator) model.Person {
 	if !ok {
 		role = "contributor"
 	}
-	return model.Person{Name: truncate(name, 256), FileAs: truncate(fileAs, 256), Role: role}
-}
-
-func truncate(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return strings.TrimSpace(string(r[:n-1])) + "…"
+	return model.Person{Name: epub.Shorten(name, MaxName), FileAs: epub.Shorten(fileAs, MaxName), Role: role}
 }
 
 var dateRE = regexp.MustCompile(`^\s*(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?`)
@@ -181,9 +226,9 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 	var f []model.Finding
 	m := model.Metadata{Tags: []string{}, Authors: []model.Person{}}
 	fileTitle, fileAuthor := TitleFromFilename(filename)
-	m.Title = truncate(strings.Join(strings.Fields(raw.Title), " "), 512)
+	m.Title = epub.Shorten(Line(raw.Title), MaxTitle)
 	if m.Title == "" {
-		m.Title = truncate(fileTitle, 512)
+		m.Title = epub.Shorten(Line(fileTitle), MaxTitle)
 		if m.Title == "" {
 			m.Title = "Untitled"
 		}
@@ -209,22 +254,22 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 		m.Authors = all
 	}
 	if len(m.Authors) == 0 {
-		name := fileAuthor
+		name := epub.Shorten(Line(fileAuthor), MaxName)
 		if name == "" {
 			name = "Unknown"
 		}
 		m.Authors = []model.Person{{Name: name, Role: "author"}}
 		f = append(f, model.NewFinding("META-002", model.SevInfo, "", "The book names no author; using %q.", name))
 	}
-	if len(m.Authors) > 20 {
-		m.Authors = m.Authors[:20]
+	if len(m.Authors) > MaxAuthors {
+		m.Authors = m.Authors[:MaxAuthors]
 	}
 	m.Language = NormalizeLanguage(raw.Language)
 	if m.Language == "" {
 		m.Language = "en"
 		f = append(f, model.NewFinding("META-003", model.SevInfo, "", "The book does not state its language; assuming English."))
 	}
-	if p := truncate(strings.TrimSpace(raw.Publisher), 256); p != "" {
+	if p := epub.Shorten(Line(raw.Publisher), MaxName); p != "" {
 		m.Publisher = &p
 	}
 	m.Published = NormalizeDate(raw.Date)
@@ -233,16 +278,16 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 	}
 	tagSeen := map[string]bool{}
 	for _, t := range raw.Subjects {
-		t = truncate(strings.TrimSpace(t), 64)
-		if t == "" || tagSeen[strings.ToLower(t)] || len(m.Tags) >= 30 {
+		t = epub.Shorten(Line(t), MaxTag)
+		if t == "" || tagSeen[strings.ToLower(t)] || len(m.Tags) >= MaxTags {
 			continue
 		}
 		tagSeen[strings.ToLower(t)] = true
 		m.Tags = append(m.Tags, t)
 	}
-	if raw.SeriesName != "" {
-		s := &model.Series{Name: truncate(strings.TrimSpace(raw.SeriesName), 256)}
-		if v, err := strconv.ParseFloat(strings.TrimSpace(raw.SeriesIndex), 64); err == nil && v >= 0 && v <= 99999 {
+	if name := epub.Shorten(Line(raw.SeriesName), MaxName); name != "" {
+		s := &model.Series{Name: name}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(raw.SeriesIndex), 64); err == nil && v >= 0 && v <= MaxSeriesIndex {
 			s.Index = &v
 		}
 		m.Series = s
@@ -263,8 +308,8 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 			}
 		}
 	}
-	if raw.UniqueID != "" {
-		m.Identifiers.EPUBUniqueID = truncate(raw.UniqueID, 512)
+	if id := epub.Shorten(Line(raw.UniqueID), MaxTitle); id != "" {
+		m.Identifiers.EPUBUniqueID = id
 		if m.Identifiers.ISBN13 == "" && strings.Contains(strings.ToLower(raw.UniqueID), "isbn") {
 			m.Identifiers.ISBN13 = NormalizeISBN(raw.UniqueID)
 		}
@@ -279,7 +324,7 @@ func sortTitle(t string) string {
 	lt := strings.ToLower(t)
 	for _, a := range []string{"the ", "a ", "an "} {
 		if strings.HasPrefix(lt, a) && len(t) > len(a) {
-			return truncate(strings.TrimSpace(t[len(a):])+", "+strings.TrimSpace(t[:len(a)]), 512)
+			return epub.Shorten(strings.TrimSpace(t[len(a):])+", "+strings.TrimSpace(t[:len(a)]), MaxTitle)
 		}
 	}
 	return t
@@ -287,33 +332,43 @@ func sortTitle(t string) string {
 
 var descAllowed = map[string]bool{"p": true, "br": true, "b": true, "strong": true, "i": true, "em": true, "ul": true, "ol": true, "li": true, "blockquote": true}
 
+var (
+	blankLineRE = regexp.MustCompile(`\n\s*\n`)
+	tagRE       = regexp.MustCompile(`<[^>]*>`)
+)
+
 // SanitizeDescription keeps a description's basic formatting only.
 func SanitizeDescription(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
+	const enough = 32 * maxDescription // to have that much left without the markup
+	s = strings.ToValidUTF8(s[:min(len(s), enough)], "")
 	if !strings.Contains(s, "<") {
-		var b strings.Builder
-		for _, para := range regexp.MustCompile(`\n\s*\n`).Split(s, -1) {
+		s = html.UnescapeString(s) // written for a web page, if without a tag
+	}
+	var nodes []*html.Node
+	marked := strings.Contains(s, "<")
+	if marked {
+		var err error
+		if nodes, err = html.ParseFragment(strings.NewReader(s), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}); err != nil {
+			s, marked = tagRE.ReplaceAllString(s, " "), false // nested hundreds of levels deep
+		}
+	}
+	var b strings.Builder
+	if !marked {
+		for _, para := range blankLineRE.Split(readable(s), -1) {
 			if p := strings.Join(strings.Fields(para), " "); p != "" {
 				b.WriteString("<p>" + html.EscapeString(p) + "</p>")
 			}
 		}
-		return limitDescription(b.String(), s)
+		return limitDescription(b.String(), readable(s))
 	}
-	nodes, err := html.ParseFragment(strings.NewReader(s), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body})
-	if err != nil {
-		return limitDescription("<p>"+html.EscapeString(s)+"</p>", s)
-	}
-	var b strings.Builder
 	var plain strings.Builder
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		switch n.Type {
 		case html.TextNode:
-			b.WriteString(html.EscapeString(n.Data))
-			plain.WriteString(n.Data)
+			text := readable(n.Data)
+			b.WriteString(html.EscapeString(text))
+			plain.WriteString(text)
 		case html.ElementNode:
 			tag := strings.ToLower(n.Data)
 			if tag == "script" || tag == "style" {
@@ -345,12 +400,24 @@ func SanitizeDescription(s string) string {
 	return limitDescription(strings.TrimSpace(b.String()), plain.String())
 }
 
+// limitDescription returns htmlText, or as much of the plain text as fits.
 func limitDescription(htmlText, plain string) string {
-	if utf8.RuneCountInString(htmlText) <= 8000 {
+	if Line(plain) == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(htmlText) <= maxDescription {
 		return htmlText
 	}
-	p := truncate(strings.Join(strings.Fields(plain), " "), 7900)
-	return "<p>" + html.EscapeString(p) + "</p>"
+	var b strings.Builder
+	left := maxDescription - len("<p>…</p>")
+	for _, r := range strings.Join(strings.Fields(plain), " ") {
+		c := html.EscapeString(string(r))
+		if left -= utf8.RuneCountInString(c); left < 0 {
+			break
+		}
+		b.WriteString(c)
+	}
+	return "<p>" + strings.TrimSpace(b.String()) + "…</p>"
 }
 
 // EmbeddedIDs filters raw identifiers to the schema's schemes and limits.
@@ -363,9 +430,9 @@ func EmbeddedIDs(ids []model.EmbeddedID) []model.EmbeddedID {
 		default:
 			id.Scheme = "other"
 		}
-		id.Value = truncate(strings.TrimSpace(id.Value), 512)
+		id.Value = epub.Shorten(Line(id.Value), MaxTitle)
 		k := id.Scheme + "\x00" + id.Value
-		if id.Value == "" || seen[k] {
+		if id.Value == "" || seen[k] || len(out) == maxIdentifiers {
 			continue
 		}
 		seen[k] = true

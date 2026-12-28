@@ -108,6 +108,11 @@ func TestHostilePackages(t *testing.T) {
 			opf:   opfOf("", chapter+`<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>`, ref),
 			files: map[string]string{"c.xhtml": page, "toc.ncx": `<ncx><navMap>` + repeat(2500000, func(i int) string { return fmt.Sprintf(`<navPoint id="%08x"/>`, r.Uint32()) }) + `</navMap></ncx>`},
 		},
+		"a list of contents 120 levels deep": {
+			opf: opfOf("", chapter+`<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>`, ref),
+			files: map[string]string{"c.xhtml": page, "nav.xhtml": `<html><body><nav>` + strings.Repeat(`<ol><li><a href="c.xhtml">x</a>`, 120) +
+				`<ol>` + repeat(80000, func(int) string { return `<li><a href="c.xhtml">` + fmt.Sprintf("%04x", r.IntN(1<<16)) + `</a></li>` }) + `</ol>` + strings.Repeat(`</li></ol>`, 120) + `</nav></body></html>`},
+		},
 		"a drawing of 60 MB": {
 			opf:   opfOf("", chapter+`<item id="s" href="s.svg" media-type="image/svg+xml"/>`, ref),
 			files: map[string]string{"c.xhtml": page, "s.svg": `<svg xmlns="http://www.w3.org/2000/svg">` + repeat(3000000, func(i int) string { return fmt.Sprintf(`<g id="%08x"/>`, r.Uint32()) }) + `</svg>`},

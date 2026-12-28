@@ -139,9 +139,11 @@ func containerXML(opfPath string) []byte {
 `)
 }
 
+var attrEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+
+// xmlAttrEscape makes any text fit to be written into an XML document.
 func xmlAttrEscape(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
-	return r.Replace(s)
+	return attrEscaper.Replace(xmlText(strings.ToValidUTF8(s, "\uFFFD")))
 }
 
 // Resolve turns an href relative to base (a zip path of a document) into a zip path.
