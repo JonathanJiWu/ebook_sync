@@ -238,12 +238,9 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 ## Verification
 
 ```sh
-go test ./...                        # unit, simulated-device and end-to-end tests
-go test -race ./...                  # the same under the race detector
-go test ./internal/pipeline/ -run '^$' -fuzz FuzzEPUBChapter -fuzztime 10m -fuzzminimizetime 50x
-go test ./internal/pipeline/ -run '^$' -fuzz FuzzAnalyze -fuzztime 10m -fuzzminimizetime 50x
-go test ./internal/mobi/ -run '^$' -fuzz FuzzConvert -fuzztime 10m -fuzzminimizetime 5x
-go test ./internal/pairing/ -run '^$' -fuzz FuzzSetKeys -fuzztime 10m
+go test ./...                  # unit, simulated-device and end-to-end tests
+go test -race ./...            # the same under the race detector
+GOARCH=386 go test ./...       # the same as a 32-bit program, on an x86-64 computer
 ```
 
 The simulated Kobo (`internal/kobosim`) behaves the way the plan assumes Nickel does: it upserts
@@ -252,28 +249,64 @@ marked `IsRemoved`. It is also as strict as Nickel is reported to be: it refuses
 `Content-Length`, and a download whose length is not the size it was told. A test passing
 therefore shows that the hub keeps its side of the protocol consistent. It does not show that a
 real Kobo behaves this way; that is what the plan's Phase 0 is for. Records and manifests are
-validated against the JSON Schemas in the tests. When the MVP was committed, the fuzz targets ran
-for 1–2 minutes each without a failure.
+validated against the JSON Schemas in the tests.
+
+**Hostile and damaged files.** A book comes from anywhere, and ebook_sync reads each file in the
+Kobo folder by itself. So every reader has tests with files made to break it (`TestHostile…` in
+`epub`, `mobi`, `txt` and `pipeline`): bombs, loops, wrong sizes, deep nesting, a million of
+everything. They check that a file is converted or refused with a reason, in little time and
+memory (`testbooks.Within`, `testbooks.PeakMB`). Should a reader fail all the same, only that book
+is refused (`pipeline.guarded`), and a file that ends the program is left alone at the third start
+([the Kobo folder](#the-kobo-folder)).
+
+Fuzzing looks for what nobody thought of. CI does not do it: after changing a reader, run its
+target for ten minutes or more.
+
+```sh
+fuzz() { go test "./internal/$1/" -run '^$' -fuzz "^$2\$" -fuzztime "${3:-10m}" -fuzzminimizetime 5x; }
+fuzz epub FuzzSanitizeDoc        # the cleaning of a chapter
+fuzz pipeline FuzzEPUBChapter    # a whole book around a chapter
+fuzz pipeline FuzzAnalyze        # any file
+fuzz mobi FuzzConvert            # Kindle files
+fuzz mobi FuzzPages              # the pages of a KF8 (AZW3) book
+fuzz txt FuzzConvert             # text files
+fuzz pairing FuzzSetKeys         # the Kobo's settings file
+```
+
+An input that fails is kept in `testdata/fuzz`. Make it a case of the tests, next to the others of
+its kind, and delete the file. A run that ends with "context deadline exceeded" and no such file
+was only cut off by its end.
 
 The settings-file editor (`internal/pairing`) is checked against `qt521_test.go`, a
 statement-by-statement port of how Qt 5.2.1's `QSettings`, which the Kobo uses, reads an INI file.
 `TestQtReading` runs both on files that are easy to read wrong. `FuzzSetKeys` checks, on generated
 files, that ebook_sync reads every file it accepts as Qt does, and that an edit it would write
 changes on the Kobo only the keys it means to. It ran for 15 minutes (21 million files) without a
-failure after the last change to the editor. The tests in `cmd/ebsync` run the program itself: the
-library commands, pairing, a start as by double-clicking, a second start, and a port in use.
+failure after the last change to the editor.
+
+The tests in `cmd/ebsync` run the program itself: the library commands, pairing, a start as by
+double-clicking, a second start, a port in use, and the recovery of a damaged library.
+`TestKilled` kills it again and again while it adds books and a Kobo syncs. `TestUpgrade` opens a
+library that 1.1.0 made: keep it passing, and add a library of each version that changes the
+database (`internal/store`).
 
 **Browser tests.** `e2e/ui.test.js` builds `ebsync`, starts it the way double-clicking does, and
 drives the app in Chromium while `kobosim` plays the Kobo and a stand-in plays the store: setup
 and pairing over USB, a first Sync while the store is unreachable, the first Sync, adding books
-(file chooser, drag and drop, the watched folder), batches, editing, held updates, questions about
-a book, delete and restore, a book removed on the Kobo, settings, light, dark and narrow windows, a
-hub that stops and comes back, a second start, and unpairing, after which the Kobo's settings file
+(file chooser, drag and drop, the watched folder), files that cannot be added, batches, editing,
+converting again, held updates, questions about a book, delete and restore, a book removed on the
+Kobo, settings, many changes at once, the keyboard alone, light, dark and narrow windows, a hub
+that stops and comes back, a second start, and unpairing, after which the Kobo's settings file
 must be byte for byte what it was. `e2e/online.test.js` does the same for `ebsync host`: the
 password, pairing from the browser (with the browser's private file system standing in for the
 Kobo's drive), a Sync through the public address, adding a book, installing the app (Chrome's own
 check) and sharing books to it (posted as Android posts them, including while signed out and with
-no service worker), the check of the address, unpairing, and a phone-sized window. They need
+no service worker), the check of the address, unpairing, and a phone-sized window.
+
+Both look at each page they reach for barriers (`e2e/accessible.js`): axe-core's rules for WCAG
+2.2, A and AA, in light and in dark, and what those leave out: the contrast of fields, that the
+focus is always visible, and that nothing is cut in a window 320 pixels wide or with wide text
+spacing. How the app sounds in a screen reader takes a person; nobody has tried yet. They need
 Node 22:
 
 ```sh
@@ -284,11 +317,18 @@ cd e2e && npm ci && npx playwright install chromium && npm test
 tests use. Run it from the repository root after changing how the app looks:
 `node scripts/readme-shots.js`.
 
-**CI** (`.github/workflows/ci.yml`) runs `go vet` and the tests on Linux, Windows and macOS, the
-race detector on Linux, and the browser tests on Linux and Windows. It builds the container
-image and starts it as a host would, and builds the Windows release zip and runs it on Windows
-with `scripts/smoke-windows.ps1`. The tests also pass on 64-bit and 32-bit ARM, run under
-emulation (`GOARCH=arm64 go test ./...` with QEMU), though CI does not run them there.
+**CI** (`.github/workflows/ci.yml`) runs `go vet` and the tests on Linux, Windows and macOS (on an
+ARM processor), the race detector and a 32-bit build on Linux, and the browser tests on Linux and
+Windows. It builds the container image and starts it as a host would, and builds the Windows
+release zip and runs it on Windows with `scripts/smoke-windows.ps1`. The tests of 1.1.0 also passed
+on 64-bit and 32-bit ARM Linux, under emulation (`GOARCH=arm64 go test ./...` with QEMU); CI does
+not run them there.
+
+**Known vulnerabilities** (`.github/workflows/vulnerabilities.yml`) asks every Monday, and when a
+version in `go.mod` changes, whether ebook_sync uses code with a published security hole. If it
+fails, update Go (the `go` line in `go.mod`) or the library. GitHub switches such weekly runs off
+when a public repository has had no activity for 60 days, so look at the workflow's page before a
+release: it can start a run, and switch the weekly ones on again.
 
 **Licenses of what is inside.** `THIRD-PARTY-NOTICES.txt` has the licenses of the components that
 are part of the program; it goes into the Windows zip and the container image. `TestNotices` fails
@@ -361,6 +401,16 @@ the release on github.com and change its tag to `vVERSION`.
   the pairing token cannot be shown again: pair again to get a new one.
 - KF8 files are read by ebook_sync itself (`internal/mobi`), not by libmobi in a process of its
   own (plan section 4.8). A crash in it is caught like one anywhere in the pipeline.
+- Some limits are not those of the plan (section 4.3): a Kindle file may have 300 MB instead of
+  100, a description 8,000 characters instead of 4,000, and a chapter 250,000 elements instead of
+  50,000. A server with little memory takes smaller files ([ONLINE.md](ONLINE.md#on-flyio)).
+- A server with 512 MB of memory can still run out of it: on a progressive JPEG of some 40
+  megapixels, or when two books near its limit are added at once. It starts again, and only what
+  was being added is missing.
+- A text file's language is not detected (section 4.7): the book says English, and the app has no
+  field for it. Project Gutenberg's license stays where the file has it.
+- A drawing whose elements all have a prefix (`<svg:svg>`) can lose its proportions, because
+  kepubify's parser writes `viewBox` in small letters there.
 - Titles that differ only in a number ("Book 1", "Book 2") are never offered as possible
   duplicates.
 - Oversized XHTML files are not split; external links are kept; sort titles use the
@@ -372,6 +422,10 @@ the release on github.com and change its tag to `vVERSION`.
   while the store is down.
 - Every version of a book in the library is kept, with its files. (The plan keeps the last 5, or
   90 days of them.)
+- No version is withdrawn by itself (section 5.4) when its downloads keep breaking off. The app
+  says so, and an earlier version can be restored by hand.
+- Requests with a wrong token are refused, but neither counted nor slowed down (section 7.2, T5
+  and T6): a token has 256 bits. Wrong passwords for the online app are.
 - Online, pairing from the browser needs Chrome or Edge (other browsers show the line to type
   in), and a library cannot yet be moved into a volume on Fly.io or Railway.
 - Sharing books to the installed app works on Android, not on an iPhone or iPad (iOS does not

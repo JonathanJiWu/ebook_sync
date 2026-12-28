@@ -98,10 +98,10 @@ its address starts with `https://books-1.`: change `EBSYNC_PUBLIC_URL` to match,
 machine in the admin console and start the project again.
 
 The library is in the `data` folder next to docker-compose.yml: back it up with the NAS's own
-backup, which may run while ebook_sync does. To update ebook_sync, pull the image again and restart: `docker compose pull`, then
-`docker compose up -d`, in the folder (or your NAS app's way to update an image). The Kobo can
-sync only while the NAS is on: while it is off, Sync fails, store purchases included, and works
-again with the next Sync once the NAS is back.
+backup, which may run while ebook_sync does. To update ebook_sync, pull the image again and
+restart: `docker compose pull`, then `docker compose up -d`, in the folder (or your NAS app's way
+to update an image). The Kobo can sync only while the NAS is on: while it is off, Sync fails,
+store purchases included, and works again with the next Sync once the NAS is back.
 
 Funnel is a beta feature, and Tailscale limits its bandwidth by an amount it does not publish.
 Your tailnet's name and the machine's name appear in the public logs of certificates.
@@ -149,8 +149,9 @@ large_client_header_buffers 4 16k;
 ```
 
 ebook_sync marks its replies to the Kobo `Cache-Control: no-transform`, which Cloudflare's proxy
-honors by not compressing them. The server [checks its own address](#check-that-a-kobo-can-reach-the-server)
-through whatever proxy is in front of it.
+honors by not compressing them. The server
+[checks its own address](#check-that-a-kobo-can-reach-the-server) through whatever proxy is in
+front of it.
 
 ## On Fly.io
 

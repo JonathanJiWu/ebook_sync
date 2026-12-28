@@ -2,7 +2,7 @@ name: Known vulnerabilities
 
 # Does ebook_sync use code with a published security hole? Asked every Monday,
 # and whenever a version changes. A failure means that Go or a library needs an
-# update; GitHub sends an e-mail about it. It holds up neither CI nor a release.
+# update. It holds up neither CI nor a release.
 on:
   schedule:
     - cron: "17 6 * * 1"
