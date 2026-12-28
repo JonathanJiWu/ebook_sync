@@ -492,6 +492,13 @@ func (p *Package) ExtractMetadata() RawMeta {
 		}
 		scheme := strings.ToLower(id.GetNS(NSOPF, "scheme"))
 		lv := strings.ToLower(v)
+		// EPUB 3 has no such attribute, and calibre writes "mobi-asin:B00…".
+		if kind, rest, ok := strings.Cut(v, ":"); ok && scheme == "" {
+			switch kind = strings.ToLower(kind); kind {
+			case "calibre", "mobi-asin", "amazon", "asin":
+				scheme, v, lv = kind, rest, strings.ToLower(rest)
+			}
+		}
 		switch {
 		case id == uid:
 			m.UniqueID = v

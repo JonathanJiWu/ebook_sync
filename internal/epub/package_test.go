@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -293,6 +294,32 @@ func TestFindingsTellTheInternetApart(t *testing.T) {
 			if !slices.ContainsFunc(b.Findings, func(f model.Finding) bool { return strings.HasPrefix(f.Code, "SAN-") }) {
 				t.Errorf("%s (in the chapter: %v): nothing is said", css, inside)
 			}
+		}
+	}
+}
+
+// The kind of an identifier is an attribute in EPUB 2. EPUB 3 has none, and
+// calibre writes the kind in front of the identifier there.
+func TestIdentifiers(t *testing.T) {
+	const uuid = "4e5ae5ae-0c5a-4d35-9a5e-3b6ed0b2c111"
+	want := map[string]string{"isbn": "9780141439761", "mobi_asin": "B00ABCDEFG", "calibre_uuid": uuid}
+	for name, metadata := range map[string]string{
+		"EPUB 2":           `<dc:identifier opf:scheme="ISBN">9780141439761</dc:identifier><dc:identifier opf:scheme="MOBI-ASIN">B00ABCDEFG</dc:identifier><dc:identifier opf:scheme="calibre">` + uuid + `</dc:identifier>`,
+		"EPUB 3":           `<dc:identifier>isbn:9780141439761</dc:identifier><dc:identifier>mobi-asin:B00ABCDEFG</dc:identifier><dc:identifier>calibre:` + uuid + `</dc:identifier><dc:identifier>http://www.gutenberg.org/11</dc:identifier>`,
+		"a store's number": `<dc:identifier>urn:isbn:9780141439761</dc:identifier><dc:identifier>amazon:B00ABCDEFG</dc:identifier><dc:identifier id="calibre_id">urn:uuid:` + uuid + `</dc:identifier>`,
+	} {
+		b, err := Open(bookOf(t, opfOf(metadata, "", ""), nil), DefaultLimits)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := map[string]string{}
+		for _, id := range b.Pkg.ExtractMetadata().Identifiers {
+			if id.Scheme != "epub_unique_id" {
+				got[id.Scheme] = strings.TrimPrefix(strings.TrimPrefix(id.Value, "urn:"), "isbn:")
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: read as %v, want %v", name, got, want)
 		}
 	}
 }

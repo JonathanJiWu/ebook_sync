@@ -278,6 +278,18 @@ An input that fails is kept in `testdata/fuzz`. Make it a case of the tests, nex
 its kind, and delete the file. A run that ends with "context deadline exceeded" and no such file
 was only cut off by its end.
 
+**Valid EPUBs.** Books made from text and Kindle files become EPUB 3. EPUBCheck, the checker of the
+W3C, finds nothing wrong with those made from text files and hardly anything with those from KF8
+files. After changing how a book is written (`epub.Generate`) or a reader, look again at a few:
+
+```sh
+ebsync convert --epub -o book.epub book.txt && epubcheck book.epub
+```
+
+Two kinds of complaints are meant to stay: old markup such as `align` and `font` in books from
+older Kindle files, which is how those books were written, and the `properties` of an EPUB 2 book's
+cover, by which a Kobo finds it.
+
 The settings-file editor (`internal/pairing`) is checked against `qt521_test.go`, a
 statement-by-statement port of how Qt 5.2.1's `QSettings`, which the Kobo uses, reads an INI file.
 `TestQtReading` runs both on files that are easy to read wrong. `FuzzSetKeys` checks, on generated

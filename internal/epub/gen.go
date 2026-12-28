@@ -1,6 +1,7 @@
 package epub
 
 import (
+	"bytes"
 	"cmp"
 	"fmt"
 	"maps"
@@ -97,7 +98,11 @@ func Generate(g GenBook) *Files {
 		if title == "" {
 			title = bookTitle
 		}
-		fmt.Fprintf(&manifest, "    <item id=\"%s\" href=\"text/%s.xhtml\" media-type=\"application/xhtml+xml\"/>\n", stem, stem)
+		props := ""
+		if bytes.Contains(ch.Page, []byte("<svg")) {
+			props = ` properties="svg"`
+		}
+		fmt.Fprintf(&manifest, "    <item id=\"%s\" href=\"text/%s.xhtml\" media-type=\"application/xhtml+xml\"%s/>\n", stem, stem, props)
 		fmt.Fprintf(&spine, "    <itemref idref=\"%s\"/>\n", stem)
 		if ch.Title != "" && g.TOC == nil {
 			entries = append(entries, TOCEntry{Label: title, Target: zp})
@@ -204,7 +209,7 @@ func Generate(g GenBook) *Files {
 		meta.WriteString("    <dc:subject>" + xmlAttrEscape(s) + "</dc:subject>\n")
 	}
 	for _, s := range slices.Sorted(maps.Keys(g.Identifiers)) {
-		meta.WriteString("    <dc:identifier opf:scheme=\"" + xmlAttrEscape(s) + "\">" + xmlAttrEscape(g.Identifiers[s]) + "</dc:identifier>\n")
+		meta.WriteString("    <dc:identifier>" + xmlAttrEscape(strings.ToLower(s)+":"+g.Identifiers[s]) + "</dc:identifier>\n")
 	}
 	if g.CoverImage != "" {
 		for i, n := range names {
@@ -223,7 +228,7 @@ func Generate(g GenBook) *Files {
 	}
 	opf := `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 ` + meta.String() + `  </metadata>
   <manifest>
     <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
