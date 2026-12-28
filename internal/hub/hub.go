@@ -162,7 +162,7 @@ func Open(dir string, log *slog.Logger) (*Hub, error) {
 		return nil, err
 	}
 	l := library.New(s)
-	l.Opt.MobiTool = cfg.MobiTool
+	l.Opt.MobiTool, l.Opt.Log = cfg.MobiTool, log
 	g, err := gateway.New(l, gateway.Config{Upstream: cfg.Upstream, NewBookCap: cfg.NewBookCap, SocialEnabled: cfg.SocialEnabled, Logger: log})
 	if err != nil {
 		s.Close()
@@ -574,7 +574,7 @@ func (h *Hub) AddWelcomeBook() error {
 // Convert runs the pipeline on one file without the library (the CLI's
 // convert command).
 func Convert(data []byte, name string, preferEPUB bool, mobitool string) (*pipeline.Artifact, *pipeline.Result, error) {
-	r, err := pipeline.Analyze(data, name, pipeline.Options{MobiTool: mobitool})
+	r, err := pipeline.Analyze(data, name, pipeline.Options{MobiTool: mobitool, Log: slog.Default()})
 	if err != nil {
 		return nil, nil, err
 	}

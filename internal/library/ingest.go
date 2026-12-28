@@ -105,7 +105,9 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 			return finish()
 		}
 	}
-	r, err := pipeline.Analyze(req.Data, req.Filename, pipeline.Options{TxtEncoding: req.TxtEncoding, MobiTool: l.Opt.MobiTool})
+	opt := l.Opt
+	opt.TxtEncoding = req.TxtEncoding
+	r, err := pipeline.Analyze(req.Data, req.Filename, opt)
 	var rej *model.Reject
 	if errors.As(err, &rej) {
 		res.Outcome, res.Message, res.Code = OutcomeRejected, rej.Message, rej.Code

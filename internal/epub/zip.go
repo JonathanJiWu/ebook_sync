@@ -35,6 +35,7 @@ var DefaultLimits = Limits{
 type Files struct {
 	Data  map[string][]byte
 	Order []string
+	lower map[string]string // lower-case name -> name, once Lookup needs it
 }
 
 // Get returns a file's bytes (nil if absent).
@@ -47,6 +48,9 @@ func (f *Files) Has(name string) bool { _, ok := f.Data[name]; return ok }
 func (f *Files) Put(name string, data []byte) {
 	if _, ok := f.Data[name]; !ok {
 		f.Order = append(f.Order, name)
+		if f.lower != nil {
+			f.lower[strings.ToLower(name)] = name
+		}
 	}
 	f.Data[name] = data
 }
@@ -57,6 +61,9 @@ func (f *Files) Delete(name string) {
 		return
 	}
 	delete(f.Data, name)
+	if l := strings.ToLower(name); f.lower[l] == name {
+		delete(f.lower, l)
+	}
 	for i, n := range f.Order {
 		if n == name {
 			f.Order = append(f.Order[:i], f.Order[i+1:]...)
@@ -70,14 +77,19 @@ func (f *Files) Lookup(name string) (string, bool) {
 	if _, ok := f.Data[name]; ok {
 		return name, true
 	}
-	lower := strings.ToLower(name)
-	for _, n := range f.Order {
-		if strings.ToLower(n) == lower {
-			return n, true
+	if f.lower == nil {
+		f.lower = map[string]string{}
+		for _, n := range f.Order {
+			f.lower[strings.ToLower(n)] = n
 		}
 	}
-	return "", false
+	n, ok := f.lower[strings.ToLower(name)]
+	return n, ok
 }
+
+// Taken reports whether a new file cannot have this name: an archive with two
+// names that differ only by letter case is refused.
+func (f *Files) Taken(name string) bool { _, ok := f.Lookup(name); return ok }
 
 // TotalSize is the sum of all file sizes.
 func (f *Files) TotalSize() int64 {

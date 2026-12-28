@@ -5,7 +5,9 @@ package pipeline
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,8 +27,9 @@ const MaxSourceBytes = 300 << 20
 
 // Options tune the pipeline.
 type Options struct {
-	TxtEncoding string // encoding the user confirmed for a TXT file
-	MobiTool    string // path to libmobi's mobitool ("" = search PATH)
+	TxtEncoding string       // encoding the user confirmed for a TXT file
+	MobiTool    string       // path to libmobi's mobitool ("" = search PATH)
+	Log         *slog.Logger // where a crash in the pipeline is reported (nil: nowhere)
 }
 
 // Result is an analyzed book, ready for identity resolution and Build.
@@ -40,6 +43,7 @@ type Result struct {
 	Steps        []model.Step
 	NeedsConfirm string   // non-empty: hold for the user (reason code)
 	Encodings    []string // TXT: the detected encoding and alternatives
+	log          *slog.Logger
 }
 
 // Artifact is a built, linted deliverable.
@@ -66,6 +70,27 @@ func (s *stepper) run(name string, fn func() (string, error)) error {
 	}
 	s.steps = append(s.steps, model.Step{Step: name, Status: status, DurationMS: time.Since(start).Milliseconds()})
 	return err
+}
+
+// errCrashed refuses a book that the pipeline crashed on.
+var errCrashed = model.Rejectf("FMT-006", model.RejectDamaged, "Something in this book made the conversion fail, so it was not added. Your other books are not affected.")
+
+// guarded runs a stage of the pipeline on a book. If the book brings a bug to
+// light and the code panics, the stage fails with the error crashed, and the
+// program goes on.
+func guarded[T any](log *slog.Logger, filename string, crashed error, stage func() (T, error)) (out T, err error) {
+	defer func() {
+		p := recover()
+		if p == nil {
+			return
+		}
+		if log != nil {
+			log.Error("a book made the conversion crash; this is a bug in ebook_sync", "file", filename, "panic", p, "stack", string(debug.Stack()))
+		}
+		var none T
+		out, err = none, crashed
+	}()
+	return stage()
 }
 
 // bookExtensions name binary book formats. A file named like one that holds
@@ -112,13 +137,17 @@ func looksLikeText(b []byte) bool {
 
 // Analyze runs the format-specific front end and the shared EPUB stages.
 func Analyze(data []byte, filename string, opt Options) (*Result, error) {
+	return guarded(opt.Log, filename, errCrashed, func() (*Result, error) { return analyze(data, filename, opt) })
+}
+
+func analyze(data []byte, filename string, opt Options) (*Result, error) {
 	if len(data) == 0 {
 		return nil, model.Rejectf("FMT-003", model.RejectDamaged, "The file is empty.")
 	}
 	if len(data) > MaxSourceBytes {
 		return nil, model.Rejectf("FMT-004", model.RejectTooLarge, "The file is larger than 300 MB.")
 	}
-	r := &Result{}
+	r := &Result{log: opt.Log}
 	st := &stepper{}
 	r.Source = model.Source{
 		SHA256:              sha(data),
@@ -251,6 +280,10 @@ func Analyze(data []byte, filename string, opt Options) (*Result, error) {
 // Build packages the analyzed book for a book_id. KEPUB is used unless the
 // book is fixed-layout, the user chose EPUB, or kepubify fails.
 func (r *Result) Build(bookID string, preferEPUB bool) (*Artifact, error) {
+	return guarded(r.log, r.Source.OriginalFilename, errCrashed, func() (*Artifact, error) { return r.build(bookID, preferEPUB) })
+}
+
+func (r *Result) build(bookID string, preferEPUB bool) (*Artifact, error) {
 	st := &stepper{}
 	a := &Artifact{}
 	var findings []model.Finding
@@ -260,7 +293,7 @@ func (r *Result) Build(bookID string, preferEPUB bool) (*Artifact, error) {
 	if wantKEPUB {
 		err := st.run("kepubify", func() (string, error) {
 			opts.KEPUB = true
-			d, err := r.Book.Package(opts)
+			d, err := guarded(r.log, r.Source.OriginalFilename, errors.New("the converter crashed"), func() ([]byte, error) { return r.Book.Package(opts) })
 			data = d
 			return "", err
 		})

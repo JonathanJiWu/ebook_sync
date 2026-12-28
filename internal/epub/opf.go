@@ -19,7 +19,12 @@ type Package struct {
 	Manifest *XNode
 	Spine    *XNode
 	Version  string
+	ids      map[string]int // every id in use -> the last number put after it (UniqueID)
 }
+
+// MaxPackageItems is the most files a book may list, and the most chapters in
+// its reading order. An archive has at most half as many (DefaultLimits).
+const MaxPackageItems = 20000
 
 // Item is a manifest item.
 type Item struct {
@@ -112,6 +117,9 @@ func FindPackage(files *Files) (*Package, []model.Finding, error) {
 	}
 	if p.Manifest == nil || p.Spine == nil {
 		return nil, nil, model.Rejectf("EPUB-004", model.RejectDamaged, "This book's package document has no manifest or spine.")
+	}
+	if n := max(len(p.Manifest.Elements()), len(p.Spine.Elements())); n > MaxPackageItems {
+		return nil, nil, model.Rejectf("EPUB-006", model.RejectTooLarge, "This book lists %d files or chapters; the limit is %d.", n, MaxPackageItems)
 	}
 	return p, findings, nil
 }
@@ -253,14 +261,48 @@ func (p *Package) AddItem(id, zpath, mediaType, properties string) *Item {
 	return &Item{Node: n, ID: id, Href: n.Get("href"), MediaType: mediaType, Properties: properties, Path: zpath}
 }
 
-// UniqueID returns a free manifest id based on base.
+// UniqueID returns an id based on base that nothing in the package has. It
+// is taken from then on.
 func (p *Package) UniqueID(base string) string {
-	used := map[string]bool{}
+	if p.ids == nil {
+		p.ids = map[string]int{}
+		var walk func(*XNode)
+		walk = func(n *XNode) {
+			if id := n.Get("id"); id != "" {
+				p.ids[id] = 1
+			}
+			for _, c := range n.Children {
+				walk(c)
+			}
+		}
+		walk(p.Root)
+	}
+	id := base
+	for p.ids[id] > 0 {
+		p.ids[base]++
+		id = base + "-" + itoa(p.ids[base])
+	}
+	p.ids[id] = 1
+	return id
+}
+
+// redirect points the references to manifest items at other ones: old id ->
+// new id.
+func (p *Package) redirect(ids map[string]string) {
 	var walk func(*XNode)
 	walk = func(n *XNode) {
-		if n.Kind == XElement {
-			if id := n.Get("id"); id != "" {
-				used[id] = true
+		for i, a := range n.Attr {
+			switch a.Name.Local {
+			case "idref", "toc", "fallback", "media-overlay":
+			case "content":
+				if !strings.EqualFold(n.Get("name"), "cover") {
+					continue
+				}
+			default:
+				continue
+			}
+			if to, ok := ids[a.Value]; ok {
+				n.Attr[i].Value = to
 			}
 		}
 		for _, c := range n.Children {
@@ -268,15 +310,6 @@ func (p *Package) UniqueID(base string) string {
 		}
 	}
 	walk(p.Root)
-	if !used[base] {
-		return base
-	}
-	for i := 2; ; i++ {
-		id := base + "-" + itoa(i)
-		if !used[id] {
-			return id
-		}
-	}
 }
 
 // childPrefix is the prefix used by OPF elements ("" or "opf:").
@@ -328,17 +361,20 @@ func (p *Package) MetaProperty(prop string) string {
 	return ""
 }
 
-// Refines returns the EPUB 3 refinements of the element with the given id.
-func (p *Package) Refines(id string) map[string]string {
-	out := map[string]string{}
-	if id == "" {
-		return out
-	}
+// refinements returns the EPUB 3 refinements of every element: id ->
+// property -> value. The first value of a property counts.
+func (p *Package) refinements() map[string]map[string]string {
+	out := map[string]map[string]string{}
 	for _, m := range p.Metas() {
-		if m.Get("refines") == "#"+id {
-			if _, ok := out[m.Get("property")]; !ok {
-				out[m.Get("property")] = strings.TrimSpace(m.Text())
-			}
+		id, ok := strings.CutPrefix(m.Get("refines"), "#")
+		if !ok || id == "" {
+			continue
+		}
+		if out[id] == nil {
+			out[id] = map[string]string{}
+		}
+		if _, ok := out[id][m.Get("property")]; !ok {
+			out[id][m.Get("property")] = strings.TrimSpace(m.Text())
 		}
 	}
 	return out
@@ -389,10 +425,11 @@ type RawMeta struct {
 // ExtractMetadata reads the OPF metadata (EPUB 2 and EPUB 3 conventions).
 func (p *Package) ExtractMetadata() RawMeta {
 	var m RawMeta
+	refines := p.refinements()
 	// Title: prefer title-type main, else the first.
 	titles := p.DC("title")
 	for _, t := range titles {
-		if p.Refines(t.Get("id"))["title-type"] == "main" {
+		if refines[t.Get("id")]["title-type"] == "main" {
 			m.Title = cleanText(t.Text())
 			break
 		}
@@ -401,7 +438,7 @@ func (p *Package) ExtractMetadata() RawMeta {
 		m.Title = cleanText(titles[0].Text())
 	}
 	for _, c := range p.DC("creator") {
-		ref := p.Refines(c.Get("id"))
+		ref := refines[c.Get("id")]
 		rc := RawCreator{Name: cleanText(c.Text())}
 		rc.Role = firstNonEmpty(c.GetNS(NSOPF, "role"), ref["role"])
 		rc.FileAs = firstNonEmpty(c.GetNS(NSOPF, "file-as"), ref["file-as"])
@@ -462,7 +499,7 @@ func (p *Package) ExtractMetadata() RawMeta {
 			if meta.Get("property") != "belongs-to-collection" {
 				continue
 			}
-			ref := p.Refines(meta.Get("id"))
+			ref := refines[meta.Get("id")]
 			if ct := ref["collection-type"]; ct == "" || ct == "series" {
 				m.SeriesName = cleanText(meta.Text())
 				m.SeriesIndex = ref["group-position"]
@@ -501,11 +538,7 @@ func (p *Package) SetModified(ts string) {
 
 // SetSimpleDC replaces all dc:<local> elements with one element per value.
 func (p *Package) SetSimpleDC(local string, values ...string) {
-	for _, n := range p.DC(local) {
-		if n.Parent != nil {
-			n.Parent.Remove(n)
-		}
-	}
+	p.removeMetadata(p.DC(local))
 	for _, v := range values {
 		n := Elem(p.dcPrefix() + ":" + local)
 		n.SetText(v)
@@ -513,72 +546,55 @@ func (p *Package) SetSimpleDC(local string, values ...string) {
 	}
 }
 
-// SetCreators replaces the dc:creator elements (and their refinements).
-func (p *Package) SetCreators(people []model.Person) {
-	for _, n := range p.DC("creator") {
-		if id := n.Get("id"); id != "" {
-			for _, m := range p.Metas() {
-				if m.Get("refines") == "#"+id && m.Parent != nil {
-					m.Parent.Remove(m)
-				}
-			}
-		}
-		if n.Parent != nil {
-			n.Parent.Remove(n)
-		}
-	}
-	for i, person := range people {
-		id := "creator" + itoa(i+1)
-		n := Elem(p.dcPrefix()+":creator", "id", id)
-		n.SetText(person.Name)
-		if strings.HasPrefix(p.Version, "2") {
-			if person.FileAs != "" {
-				n.Attr = append(n.Attr, Elem("x", "opf:file-as", person.FileAs).Attr...)
-			}
-			n.Attr = append(n.Attr, Elem("x", "opf:role", "aut").Attr...)
-			p.ensureOPFPrefix()
-			p.Metadata.Append(n)
-			continue
-		}
-		p.Metadata.Append(n)
-		role := Elem(p.childPrefix()+"meta", "refines", "#"+id, "property", "role", "scheme", "marc:relators")
-		role.SetText("aut")
-		p.Metadata.Append(role)
-		if person.FileAs != "" {
-			fa := Elem(p.childPrefix()+"meta", "refines", "#"+id, "property", "file-as")
-			fa.SetText(person.FileAs)
-			p.Metadata.Append(fa)
-		}
-	}
-}
-
-func (p *Package) ensureOPFPrefix() {
-	if pre, ok := p.Metadata.PrefixFor(NSOPF); ok && pre == "opf" {
-		return
-	}
-	p.Root.Attr = append(p.Root.Attr, Elem("x", "xmlns:opf", NSOPF).Attr...)
-}
-
 // SetMetaName sets (or removes, if value is "") an EPUB 2 named meta.
 func (p *Package) SetMetaName(name, value string) {
+	var old []*XNode
 	for _, m := range p.Metas() {
-		if strings.EqualFold(m.Get("name"), name) && m.Parent != nil {
-			m.Parent.Remove(m)
+		if strings.EqualFold(m.Get("name"), name) {
+			old = append(old, m)
 		}
 	}
+	p.removeMetadata(old)
 	if value != "" {
 		p.Metadata.Append(Elem(p.childPrefix()+"meta", "name", name, "content", value))
 	}
 }
 
-// RemoveItem removes a manifest item and every spine/guide reference to it.
-func (p *Package) RemoveItem(it *Item) {
-	p.Manifest.Remove(it.Node)
-	for _, ref := range p.Spine.Elements() {
-		if ref.Is("", "itemref") && ref.Get("idref") == it.ID {
-			p.Spine.Remove(ref)
+// dropCalibreNotes removes what Calibre writes about itself.
+func (p *Package) dropCalibreNotes() {
+	var old []*XNode
+	for _, m := range p.Metas() {
+		if m.Get("name") == "calibre:timestamp" {
+			old = append(old, m)
 		}
 	}
+	for _, c := range p.DC("contributor") {
+		if firstNonEmpty(c.GetNS(NSOPF, "role"), c.Get("role")) == "bkp" {
+			old = append(old, c)
+		}
+	}
+	p.removeMetadata(old)
+}
+
+// removeMetadata detaches metadata elements from their parents, which are
+// <metadata> or, in some old books, an element inside it.
+func (p *Package) removeMetadata(nodes []*XNode) {
+	gone := map[*XNode]bool{}
+	parents := map[*XNode]bool{}
+	for _, n := range nodes {
+		if n.Parent != nil {
+			gone[n], parents[n.Parent] = true, true
+		}
+	}
+	for parent := range parents {
+		parent.RemoveAll(func(c *XNode) bool { return gone[c] })
+	}
+}
+
+// RemoveItem removes a manifest item and every spine reference to it.
+func (p *Package) RemoveItem(it *Item) {
+	p.Manifest.Remove(it.Node)
+	p.Spine.RemoveAll(func(ref *XNode) bool { return ref.Is("", "itemref") && ref.Get("idref") == it.ID })
 }
 
 func cleanText(s string) string { return strings.Join(strings.Fields(s), " ") }

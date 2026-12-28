@@ -40,6 +40,12 @@ func DetectDRM(files *Files, pkg *Package) (DRMResult, error) {
 		if err != nil {
 			return res, model.Rejectf("DRM-004", model.RejectDRM, drmMessage, "unreadable encryption manifest")
 		}
+		fonts := map[string]bool{}
+		for _, it := range pkg.Items() {
+			if isFontType(it.MediaType) {
+				fonts[it.Path] = true
+			}
+		}
 		for _, ed := range doc.FindAll("", "EncryptedData") {
 			alg := ""
 			if m := ed.Find("", "EncryptionMethod"); m != nil {
@@ -50,7 +56,7 @@ func DetectDRM(files *Files, pkg *Package) (DRMResult, error) {
 				uri = cr.Get("URI")
 			}
 			target := Resolve("", uri)
-			if (alg == algIDPFObfuscation || alg == algAdobeObfuscation) && isFontPath(target, pkg) {
+			if (alg == algIDPFObfuscation || alg == algAdobeObfuscation) && (fonts[target] || hasFontExt(target)) {
 				res.ObfuscatedFonts[target] = true
 				continue
 			}
@@ -72,19 +78,6 @@ func DetectDRM(files *Files, pkg *Package) (DRMResult, error) {
 		break
 	}
 	return res, nil
-}
-
-func isFontPath(p string, pkg *Package) bool {
-	if it := pkg.ItemByPath(p); it != nil {
-		if isFontType(it.MediaType) {
-			return true
-		}
-	}
-	switch strings.ToLower(path.Ext(p)) {
-	case ".ttf", ".otf", ".woff", ".woff2", ".ttc":
-		return true
-	}
-	return false
 }
 
 func isFontType(mt string) bool {

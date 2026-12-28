@@ -26,6 +26,7 @@ type Spec struct {
 	ExtraHead   string            // markup inserted in every chapter's <head>
 	ExtraFiles  map[string][]byte // additional zip entries
 	ExtraItems  string            // additional manifest XML
+	ExtraMeta   string            // additional metadata XML
 	Series      string
 	SeriesIdx   string
 	FixedLayout bool
@@ -164,6 +165,7 @@ func EPUB(s Spec) []byte {
 	if s.Version != "2.0" {
 		meta += `    <meta property="dcterms:modified">2024-01-01T00:00:00Z</meta>` + "\n"
 	}
+	meta += s.ExtraMeta
 	opf := `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="` + s.Version + `" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">

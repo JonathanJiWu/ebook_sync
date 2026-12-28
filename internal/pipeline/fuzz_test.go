@@ -1,7 +1,9 @@
 package pipeline
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -20,6 +22,15 @@ var fuzzOpt = Options{MobiTool: "/nonexistent/mobitool"}
 func checkPipeline(t *testing.T, data []byte, name string) {
 	t.Helper()
 	var rej *model.Reject
+	// A panic is caught and logged; nothing else is logged.
+	var log bytes.Buffer
+	fuzzOpt := fuzzOpt
+	fuzzOpt.Log = slog.New(slog.NewTextHandler(&log, nil))
+	defer func() {
+		if log.Len() > 0 {
+			t.Fatalf("the pipeline panicked: %s", log.String())
+		}
+	}()
 	r, err := Analyze(data, name, fuzzOpt)
 	if err != nil {
 		if !errors.As(err, &rej) {

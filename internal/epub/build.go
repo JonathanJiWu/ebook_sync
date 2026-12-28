@@ -57,14 +57,12 @@ func (b *Book) Package(o PackageOptions) ([]byte, error) {
 		}
 		out[name] = b.Files.Data[name]
 	}
-	opf := p.Doc.Bytes()
 	if o.KEPUB {
+		// kepubify only gets the chapters. In the package document it marks
+		// the cover, which findCover has done, and drops Calibre's notes; it
+		// panics if the ID of the cover has a quote or bracket in it.
+		p.dropCalibreNotes()
 		c := kepub.NewConverter()
-		var buf bytes.Buffer
-		if err := c.TransformOPF(&buf, bytes.NewReader(opf)); err != nil {
-			return nil, fmt.Errorf("kepubify: package document: %w", err)
-		}
-		opf = buf.Bytes()
 		for _, it := range p.Items() {
 			if !isContentType(it) {
 				continue
@@ -80,7 +78,7 @@ func (b *Book) Package(o PackageOptions) ([]byte, error) {
 			out[it.Path] = w.Bytes()
 		}
 	}
-	out[p.Path] = opf
+	out[p.Path] = p.Doc.Bytes()
 	data, err := WriteZip(out)
 	if err != nil {
 		return nil, err

@@ -89,6 +89,12 @@ func (b *Book) Normalize() error {
 
 // removeJunk deletes operating-system and tool litter.
 func (b *Book) removeJunk() {
+	listed := map[string]*Item{}
+	for _, it := range b.Pkg.Items() {
+		if listed[it.Path] == nil {
+			listed[it.Path] = it
+		}
+	}
 	for _, name := range append([]string(nil), b.Files.Order...) {
 		base := path.Base(name)
 		lb := strings.ToLower(base)
@@ -99,7 +105,7 @@ func (b *Book) removeJunk() {
 			continue
 		}
 		b.Files.Delete(name)
-		if it := b.Pkg.ItemByPath(name); it != nil {
+		if it := listed[name]; it != nil {
 			b.Pkg.RemoveItem(it)
 		}
 	}
@@ -127,22 +133,37 @@ var extTypes = map[string]string{
 
 // cleanManifest removes broken and remote items and repairs media types and the spine.
 func (b *Book) cleanManifest() error {
+	gone := map[*XNode]bool{}
+	first := map[string]*Item{}  // zip path -> the item that lists it
+	again := map[string]string{} // id of a second listing -> id of the first
 	for _, it := range b.Pkg.Items() {
 		if it.Path == "" {
 			b.warn("EPUB-020", it.Href, "Removed a resource that lives on the internet (%s).", it.Href)
-			b.Pkg.RemoveItem(it)
+			gone[it.Node] = true
 			continue
 		}
 		real, ok := b.Files.Lookup(it.Path)
 		if !ok {
 			b.warn("EPUB-021", it.Path, "The book lists %s but does not contain it; removed the reference.", it.Path)
-			b.Pkg.RemoveItem(it)
+			gone[it.Node] = true
 			continue
 		}
 		if real != it.Path {
 			it.Node.Set("href", Relative(b.Pkg.Dir, real))
 			it.Path = real
 		}
+		if f := first[real]; f != nil {
+			for _, p := range strings.Fields(it.Properties) {
+				if !f.HasProperty(p) {
+					f.Properties = strings.TrimSpace(f.Properties + " " + p)
+					f.Node.Set("properties", f.Properties)
+				}
+			}
+			again[it.ID] = f.ID
+			gone[it.Node] = true
+			continue
+		}
+		first[real] = it
 		mt := it.MediaType
 		if mt == "" || mt == "application/octet-stream" || mt == "text/plain" {
 			if t := extTypes[strings.ToLower(path.Ext(real))]; t != "" {
@@ -155,37 +176,42 @@ func (b *Book) cleanManifest() error {
 		}
 		if mt == "application/javascript" || mt == "text/javascript" || mt == "application/x-javascript" {
 			b.Files.Delete(real)
-			b.Pkg.RemoveItem(it)
+			gone[it.Node] = true
 			b.info("EPUB-022", real, "Removed a script file.")
 		}
+	}
+	b.Pkg.Manifest.RemoveAll(func(n *XNode) bool { return gone[n] })
+	if len(again) > 0 {
+		b.Pkg.redirect(again)
 	}
 	items := map[string]*Item{}
 	for _, it := range b.Pkg.Items() {
 		items[it.ID] = it
 	}
 	n := 0
-	for _, ref := range b.Pkg.Spine.Elements() {
+	pages := map[string]*Item{} // image id -> the page made for it
+	b.Pkg.Spine.RemoveAll(func(ref *XNode) bool {
 		if !ref.Is("", "itemref") {
-			continue
+			return false
 		}
 		it, ok := items[ref.Get("idref")]
-		if !ok {
-			b.Pkg.Spine.Remove(ref)
-			continue
-		}
-		if isContentType(it) {
+		switch {
+		case !ok:
+			return true
+		case isContentType(it):
 			n++
-			continue
-		}
-		if strings.HasPrefix(it.MediaType, "image/") {
-			wrapper := b.wrapImage(it)
-			ref.Set("idref", wrapper.ID)
+			return false
+		case strings.HasPrefix(it.MediaType, "image/"):
+			if pages[it.ID] == nil {
+				pages[it.ID] = b.wrapImage(it)
+			}
+			ref.Set("idref", pages[it.ID].ID)
 			n++
-			continue
+			return false
 		}
 		b.warn("EPUB-023", it.Path, "Removed %s from the reading order: the reader cannot display %s.", it.Path, it.MediaType)
-		b.Pkg.Spine.Remove(ref)
-	}
+		return true
+	})
 	if n == 0 {
 		return model.Rejectf("EPUB-005", model.RejectDamaged, "This book has no readable chapters.")
 	}
@@ -197,7 +223,7 @@ func (b *Book) wrapImage(it *Item) *Item {
 	dir := dirOf(it.Path)
 	name := strings.TrimSuffix(path.Base(it.Path), path.Ext(it.Path))
 	zp := path.Join(dir, "ebsync-page-"+name+".xhtml")
-	for i := 2; b.Files.Has(zp); i++ {
+	for i := 2; b.Files.Taken(zp); i++ {
 		zp = path.Join(dir, "ebsync-page-"+name+"-"+itoa(i)+".xhtml")
 	}
 	page := `<?xml version="1.0" encoding="utf-8"?>
@@ -289,7 +315,7 @@ func (b *Book) processImages() error {
 		if nf != f {
 			stem := strings.TrimSuffix(it.Path, path.Ext(it.Path))
 			np = stem + ext
-			for i := 2; b.Files.Has(np); i++ {
+			for i := 2; b.Files.Taken(np); i++ {
 				np = stem + "-" + itoa(i) + ext
 			}
 			b.info("IMG-006", it.Path, "Converted %s to %s so the reader can display it.", it.Path, strings.ToUpper(nf))
@@ -430,14 +456,17 @@ func (b *Book) processDocs() error {
 	return nil
 }
 
-// SpineTexts returns the text of each spine item for fingerprinting.
+// SpineTexts returns the text of each chapter for fingerprinting. A chapter
+// that the reading order repeats counts once.
 func (b *Book) SpineTexts() []SpineText {
 	var out []SpineText
+	seen := map[string]bool{}
 	for _, it := range b.Pkg.SpineItems() {
 		d := b.Docs[it.Path]
-		if d == nil {
+		if d == nil || seen[it.Path] {
 			continue
 		}
+		seen[it.Path] = true
 		out = append(out, SpineText{Href: Relative(b.Pkg.Dir, it.Path), Paragraphs: d.Paragraphs, Markup: d.Bytes})
 	}
 	return out
@@ -492,7 +521,7 @@ func (b *Book) ensureNCX() {
 	if ncx != nil {
 		zp = ncx.Path
 	} else {
-		for i := 2; b.Files.Has(zp); i++ {
+		for i := 2; b.Files.Taken(zp); i++ {
 			zp = path.Join(b.Pkg.Dir, "toc-"+itoa(i)+".ncx")
 		}
 	}
@@ -706,10 +735,7 @@ func (b *Book) findCover() {
 		return
 	}
 	b.CoverPath = cover.Path
-	if !cover.HasProperty("cover-image") {
-		props := strings.TrimSpace(cover.Properties + " cover-image")
-		cover.Node.Set("properties", props)
-	}
+	cover.Node.Set("properties", "cover-image")
 	if b.Pkg.MetaName("cover") != cover.ID {
 		b.Pkg.SetMetaName("cover", cover.ID)
 	}

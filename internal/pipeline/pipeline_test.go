@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -196,4 +197,56 @@ func TestISBN(t *testing.T) {
 			t.Errorf("%s: %q want %q", in, got, want)
 		}
 	}
+}
+
+// A bug that a strange book brings to light must not stop the program: that
+// one book is refused, or delivered in the other format, and the log says why.
+func TestPanicStaysWithTheBook(t *testing.T) {
+	var log bytes.Buffer
+	opt := Options{Log: slog.New(slog.NewTextHandler(&log, nil))}
+	refused := func(what string, err error) {
+		t.Helper()
+		var rej *model.Reject
+		if !errors.As(err, &rej) || rej.Code != "FMT-006" {
+			t.Errorf("%s: %v, want rejection FMT-006", what, err)
+		}
+		if s := log.String(); !strings.Contains(s, "pipeline_test.go") && !strings.Contains(s, "pipeline.go") {
+			t.Errorf("%s: the log does not say where it happened: %q", what, s)
+		}
+		log.Reset()
+	}
+	r, err := guarded(opt.Log, "book.epub", errCrashed, func() (*Result, error) { panic("boom") })
+	refused("a stage", err)
+	if r != nil {
+		t.Error("a result came with the error")
+	}
+	_, err = (&Result{log: opt.Log}).Build(bookID, false)
+	refused("Build", err)
+
+	// kepubify expects every chapter to have a body.
+	data := testbooks.EPUB(testbooks.Spec{Title: "Frames", Author: "A", Cover: true, Chapters: []string{"<p>One.</p>"}})
+	r, err = Analyze(data, "frames.epub", opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Book.Files.Put("OEBPS/text/ch1.xhtml", []byte("<html><head></head><frameset></frameset></html>"))
+	a, err := r.Build(bookID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Format != model.FormatEPUB || !hasFinding(a.Validation.Findings, "KEP-001") {
+		t.Errorf("%s with %+v, want an EPUB and a note", a.Format, a.Validation)
+	}
+	if !strings.Contains(log.String(), "transform.go") {
+		t.Errorf("the log does not say where it happened: %q", log.String())
+	}
+}
+
+func hasFinding(fs []model.Finding, code string) bool {
+	for _, f := range fs {
+		if f.Code == code {
+			return true
+		}
+	}
+	return false
 }

@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"encoding/xml"
 	"io"
+	"slices"
 	"strings"
-
-	"golang.org/x/net/html/charset"
 )
 
 // XKind is the kind of an XML node.
@@ -48,17 +47,51 @@ const (
 	NSXML       = "http://www.w3.org/XML/1998/namespace"
 )
 
-// ParseXML parses an XML document leniently (HTML entities allowed, non-UTF-8
-// encodings converted). External entities and DTD-defined entities are never
+// Limits of an XML document: a package document, a table of contents, a list
+// of encrypted files or an SVG image. Real ones stay far below them.
+const (
+	MaxXMLBytes = 16 << 20
+	maxXMLNodes = 1_000_000
+	maxXMLDepth = 256
+)
+
+// ParseXML parses an XML document leniently: HTML entities are allowed, other
+// encodings are converted to UTF-8, and characters that XML does not allow
+// are left out. External entities and DTD-defined entities are never
 // expanded.
 func ParseXML(data []byte) (*XNode, error) {
-	d := xml.NewDecoder(bytes.NewReader(data))
+	if len(data) > MaxXMLBytes {
+		return nil, errXMLTooLarge
+	}
+	data, _, err := ToUTF8(data)
+	if err != nil {
+		return nil, err
+	}
+	d := xml.NewDecoder(strings.NewReader(tidyComments(xmlText(string(data)))))
 	d.Strict = false
 	d.Entity = xml.HTMLEntity
-	d.CharsetReader = charset.NewReaderLabel
+	// It is UTF-8 by now, whatever the declaration says.
+	d.CharsetReader = func(_ string, r io.Reader) (io.Reader, error) { return r, nil }
 	doc := &XNode{Kind: XDocument}
 	cur := doc
-	depth := 0
+	depth, nodes := 0, 0
+	add := func(n *XNode) error {
+		if nodes++; nodes > maxXMLNodes {
+			return errXMLTooLarge
+		}
+		n.Parent = cur
+		cur.Children = append(cur.Children, n)
+		return nil
+	}
+	// Text can come in pieces (CDATA sections): they are joined once all are there.
+	var text *XNode
+	var pieces []byte
+	endText := func() {
+		if text != nil {
+			text.Data = string(pieces)
+			text, pieces = nil, pieces[:0]
+		}
+	}
 	for {
 		tok, err := d.RawToken()
 		if err == io.EOF {
@@ -67,16 +100,32 @@ func ParseXML(data []byte) (*XNode, error) {
 		if err != nil {
 			return nil, err
 		}
+		if t, ok := tok.(xml.CharData); ok {
+			if cur == doc && strings.TrimSpace(string(t)) == "" {
+				continue
+			}
+			if text == nil {
+				text = &XNode{Kind: XText}
+				if err := add(text); err != nil {
+					return nil, err
+				}
+			}
+			pieces = append(pieces, t...)
+			continue
+		}
+		endText()
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			if depth > 256 {
+			if depth > maxXMLDepth {
 				return nil, errTooDeep
 			}
 			attrs := make([]xml.Attr, len(t.Attr))
 			copy(attrs, t.Attr)
-			n := &XNode{Kind: XElement, Prefix: t.Name.Space, Local: t.Name.Local, Attr: attrs, Parent: cur}
-			cur.Children = append(cur.Children, n)
+			n := &XNode{Kind: XElement, Prefix: t.Name.Space, Local: t.Name.Local, Attr: attrs}
+			if err := add(n); err != nil {
+				return nil, err
+			}
 			cur = n
 		case xml.EndElement:
 			for p := cur; p != nil && p.Kind == XElement; p = p.Parent {
@@ -86,34 +135,91 @@ func ParseXML(data []byte) (*XNode, error) {
 					break
 				}
 			}
-		case xml.CharData:
-			if cur == doc && strings.TrimSpace(string(t)) == "" {
-				continue
-			}
-			if k := len(cur.Children); k > 0 && cur.Children[k-1].Kind == XText {
-				cur.Children[k-1].Data += string(t)
-			} else {
-				cur.Children = append(cur.Children, &XNode{Kind: XText, Data: string(t), Parent: cur})
-			}
 		case xml.Comment:
-			cur.Children = append(cur.Children, &XNode{Kind: XComment, Data: string(t), Parent: cur})
+			err = add(&XNode{Kind: XComment, Data: string(t)})
 		case xml.ProcInst:
 			if t.Target == "xml" {
 				continue // we always write our own UTF-8 declaration
 			}
-			cur.Children = append(cur.Children, &XNode{Kind: XProcInst, Target: t.Target, Data: string(t.Inst), Parent: cur})
+			err = add(&XNode{Kind: XProcInst, Target: t.Target, Data: string(t.Inst)})
 		case xml.Directive:
 			// DOCTYPE and friends are dropped: nothing is ever loaded from a DTD.
 		}
+		if err != nil {
+			return nil, err
+		}
 	}
+	endText()
 	return doc, nil
+}
+
+// xmlText leaves out the characters that XML does not allow. Form feeds and
+// vertical tabs separate words, so they become spaces.
+func xmlText(s string) string {
+	odd := false
+	for i := 0; i < len(s) && !odd; i++ {
+		c := s[i]
+		odd = c < 0x20 && c != '\t' && c != '\n' && c != '\r' || c == 0xEF && i+2 < len(s) && s[i+1] == 0xBF && s[i+2] >= 0xBE
+	}
+	if !odd {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\f' || r == '\v':
+			return ' '
+		case r < 0x20 && r != '\t' && r != '\n' && r != '\r', r == 0xFFFE, r == 0xFFFF:
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// xmlComment makes a string fit for a comment: XML allows no "--" in it, nor
+// a "-" at its end.
+func xmlComment(s string) string {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "--", "- -"), "--", "- -")
+	if strings.HasSuffix(s, "-") {
+		s += " "
+	}
+	return s
+}
+
+// tidyComments repairs comments that XML does not allow, such as
+// "<!-- one -- two --->". Reading would stop there.
+func tidyComments(s string) string {
+	var b strings.Builder
+	done := 0
+	for from := 0; ; {
+		i := strings.Index(s[from:], "<!--")
+		if i < 0 {
+			break
+		}
+		start := from + i + len("<!--")
+		n := strings.Index(s[start:], "-->")
+		if n < 0 {
+			break
+		}
+		if old := s[start : start+n]; xmlComment(old) != old {
+			b.WriteString(s[done:start] + xmlComment(old))
+			done = start + n
+		}
+		from = start + n
+	}
+	if done == 0 {
+		return s
+	}
+	return b.String() + s[done:]
 }
 
 type xmlError string
 
 func (e xmlError) Error() string { return string(e) }
 
-const errTooDeep = xmlError("XML nesting deeper than 256 levels")
+const (
+	errTooDeep     = xmlError("XML nesting deeper than 256 levels")
+	errXMLTooLarge = xmlError("larger than ebook_sync reads")
+)
 
 // Bytes renders a document with a UTF-8 XML declaration.
 func (n *XNode) Bytes() []byte {
@@ -165,9 +271,7 @@ func (n *XNode) render(b *bytes.Buffer) {
 	case XText:
 		escapeXML(b, n.Data, false)
 	case XComment:
-		b.WriteString("<!--")
-		b.WriteString(strings.ReplaceAll(n.Data, "--", "- -"))
-		b.WriteString("-->")
+		b.WriteString("<!--" + xmlComment(n.Data) + "-->")
 	case XProcInst:
 		b.WriteString("<?")
 		b.WriteString(n.Target)
@@ -390,6 +494,17 @@ func (n *XNode) Remove(child *XNode) {
 			return
 		}
 	}
+}
+
+// RemoveAll detaches the children for which gone is true.
+func (n *XNode) RemoveAll(gone func(*XNode) bool) {
+	n.Children = slices.DeleteFunc(n.Children, func(c *XNode) bool {
+		if !gone(c) {
+			return false
+		}
+		c.Parent = nil
+		return true
+	})
 }
 
 // Append adds a child element (with a newline before it for readability).
