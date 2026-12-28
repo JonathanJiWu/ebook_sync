@@ -25,12 +25,15 @@ const ROOT = path.resolve(__dirname, "..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ebsync-e2e-"));
 const OUT = process.env.E2E_SCREENSHOTS || path.join(tmp, "screenshots");
 const exe = (n) => path.join(tmp, process.platform === "win32" ? `${n}.exe` : n);
+// A long name, which no line can be broken in: on Windows whole paths are like
+// that.
+const deep = path.join(tmp, "a_folder_with_a_long_name_that_does_not_fit_in_a_narrow_window");
 const dirs = {
   data: path.join(tmp, "data"),
-  kobo: path.join(tmp, "Kobo folder"),
-  kobo2: path.join(tmp, "Kobo folder 2"),
+  kobo: path.join(deep, "Kobo folder"),
+  kobo2: path.join(deep, "Kobo folder 2"),
   books: path.join(tmp, "books"),
-  vol: path.join(tmp, "KOBOeReader"),
+  vol: path.join(deep, "KOBOeReader"),
 };
 const LAN = "192.168.1.20"; // what the hub offers the Kobo (EBSYNC_ADDRESS)
 // The app writes paths on the Kobo as this computer writes them (\ on Windows).
@@ -379,7 +382,7 @@ describe("ebook_sync app", () => {
 
   it("refuses a settings value it cannot use", async () => {
     const wrong = (sel) => page.$eval(sel, (n) => [n === document.activeElement, n.getAttribute("aria-invalid"), document.getElementById(n.getAttribute("aria-describedby") || "none")?.id]);
-    await settings({ folder: "Books/Kobo" });
+    await settings({ folder: path.basename(deep) });
     await waitText("#set-error", "not a full path");
     assert.deepEqual(await wrong("#set-folder"), [true, "true", "set-error"]);
     await accessible(page, "settings with an error");

@@ -64,6 +64,8 @@ h1, h2, h3, h4 { line-height: 1.25; }
 h2 { font-size: 1.12rem; margin: 0 0 .8rem; }
 h3 { font-size: .98rem; margin: 0 0 .35rem; }
 p { margin: .35rem 0; }
+/* A path, an address or a name can be longer than the window is wide. */
+p, .small, .toast, .banner { overflow-wrap: anywhere; }
 code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: .05rem .35rem; overflow-wrap: anywhere; }
 a { color: var(--accent); }
 .muted { color: var(--muted); }
