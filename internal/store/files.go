@@ -69,9 +69,12 @@ func Why(err error) string {
 	if Full(err) {
 		return "the disk is full"
 	}
+	var db *sqlite.Error
 	var path *fs.PathError
 	var link *os.LinkError
 	switch {
+	case errors.As(err, &db) && db.Code()&0xff == sqlite3.SQLITE_BUSY:
+		return "another program is using the library"
 	case errors.As(err, &path):
 		err = path.Err
 	case errors.As(err, &link):

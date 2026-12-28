@@ -328,7 +328,7 @@ func OriginHint(p string) *string {
 
 // Event records an audit event.
 func (l *Library) Event(deviceID, bookID, kind, format string, args ...any) {
-	store.Event(l.S.DB, deviceID, bookID, kind, fmt.Sprintf(format, args...))
+	store.Event(l.S.Notes, deviceID, bookID, kind, fmt.Sprintf(format, args...))
 }
 
 // EventRow is one audit log entry.

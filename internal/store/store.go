@@ -31,7 +31,11 @@ const schemaVersion = 1
 
 // Store is the hub's persistent state: one SQLite database plus blobs.
 type Store struct {
-	DB    *sql.DB
+	DB *sql.DB
+	// Notes is the same database, for what nobody misses when the power goes
+	// a moment later: when a Kobo last called, the lines of the Activity list.
+	// Writing it does not wait for the disk.
+	Notes *sql.DB
 	Blobs *Blobs
 	Dir   string
 }
@@ -50,26 +54,25 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	q := url.Values{}
 	// FULL, not NORMAL: a book that a power cut takes out of the library again
 	// may be on a Kobo already, and would be there twice once it is added again.
-	for _, p := range []string{"journal_mode(WAL)", "foreign_keys(1)", "busy_timeout(10000)", "synchronous(FULL)"} {
-		q.Add("_pragma", p)
-	}
-	q.Set("_txlock", "immediate")
-	db, err := sql.Open("sqlite", FileURI(path)+"?"+q.Encode())
+	db, err := connect(path, "FULL", 4)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
-	s := &Store{DB: db, Blobs: blobs, Dir: dir}
+	notes, err := connect(path, "NORMAL", 1)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{DB: db, Notes: notes, Blobs: blobs, Dir: dir}
 	// Nothing is written before the check.
 	_, err = check(db)
 	if err == nil {
 		err = s.create()
 	}
 	if err != nil {
-		db.Close()
+		s.Close()
 		if d := damageOf(err); d != "" {
 			return nil, &Broken{path, d.Error(), copied}
 		}
@@ -81,6 +84,25 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
+// connect prepares connections to a library's database.
+func connect(path, synchronous string, most int) (*sql.DB, error) {
+	q := url.Values{}
+	for _, p := range []string{"journal_mode(WAL)", "foreign_keys(1)", fmt.Sprintf("busy_timeout(%d)", patience.Milliseconds()), "synchronous(" + synchronous + ")"} {
+		q.Add("_pragma", p)
+	}
+	q.Set("_txlock", "immediate")
+	db, err := sql.Open("sqlite", FileURI(path)+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(most)
+	return db, nil
+}
+
+// patience is how long a change waits for its turn. One of them can write at a
+// time, of all programs that have the library open, and SQLite keeps no queue.
+const patience = time.Minute
+
 // FileURI names a file for SQLite, to which "%", "?" and "#" in a name mean
 // something.
 func FileURI(path string) string {
@@ -88,7 +110,7 @@ func FileURI(path string) string {
 }
 
 // Close closes the database.
-func (s *Store) Close() error { return s.DB.Close() }
+func (s *Store) Close() error { return errors.Join(s.Notes.Close(), s.DB.Close()) }
 
 // errDamaged is what is wrong with a database that is not whole.
 type errDamaged string

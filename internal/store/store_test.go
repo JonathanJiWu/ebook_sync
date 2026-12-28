@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -127,22 +128,52 @@ func TestDamagedLibrary(t *testing.T) {
 }
 
 // TestSavedForGood: a power cut takes back what the disk was not made to
-// write, so each of the database's connections has to wait for the disk.
+// write, so each of the database's connections has to wait for the disk, but
+// for the one that writes notes. And each waits for its turn for long enough:
+// ten seconds were not enough on a slow disk that others kept busy.
 func TestSavedForGood(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	for i := range s.DB.Stats().MaxOpenConnections {
-		c, err := s.DB.Conn(context.Background())
-		if err != nil {
-			t.Fatal(err)
+	for _, d := range []struct {
+		name  string
+		db    *sql.DB
+		level int // 2 is FULL, 1 is NORMAL
+	}{{"DB", s.DB, 2}, {"Notes", s.Notes, 1}} {
+		for i := range d.db.Stats().MaxOpenConnections {
+			c, err := d.db.Conn(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close() // held, so that the next one is another
+			var level, wait int
+			if err := c.QueryRowContext(context.Background(), `PRAGMA synchronous`).Scan(&level); err != nil || level != d.level {
+				t.Errorf("%s, connection %d: synchronous is %d (%v), want %d", d.name, i+1, level, err, d.level)
+			}
+			if err := c.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&wait); err != nil || wait != 60000 {
+				t.Errorf("%s, connection %d: waits %d ms for its turn (%v)", d.name, i+1, wait, err)
+			}
 		}
-		defer c.Close() // held, so that the next one is another
-		var level int
-		if err := c.QueryRowContext(context.Background(), `PRAGMA synchronous`).Scan(&level); err != nil || level != 2 {
-			t.Errorf("connection %d: synchronous is %d (%v), want 2, FULL", i+1, level, err)
-		}
+	}
+}
+
+// TestInUse: that another program does not let go of the library is told in
+// plain words.
+func TestInUse(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	hasty, err := sql.Open("sqlite", FileURI(filepath.Join(s.Dir, "library.db"))) // does not wait at all
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hasty.Close()
+	err = s.Tx(context.Background(), func(*sql.Tx) error { return KVSet(hasty, "key", "value") })
+	if err == nil || Why(err) != "another program is using the library" {
+		t.Errorf("%v: %q", err, Why(err))
 	}
 }

@@ -62,6 +62,8 @@ func TestKilled(t *testing.T) {
 	for i := 0; i <= kills; i++ {
 		serve := startServe(t, data, cfg)
 		adding := command(nil, add...)
+		var said output
+		adding.Stdout, adding.Stderr = &said, &said
 		added := make(chan error, 1)
 		if err := adding.Start(); err != nil {
 			t.Fatal(err)
@@ -91,7 +93,7 @@ func TestKilled(t *testing.T) {
 
 		if i == kills { // the last time it may finish
 			if err := <-added; err != nil {
-				t.Fatalf("adding the books: %v", err)
+				t.Fatalf("adding the books: %v\n%s", err, said.String())
 			}
 			all.Store(true)
 			select {

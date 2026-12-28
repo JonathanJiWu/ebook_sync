@@ -192,7 +192,7 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 	if newSession {
 		sess, newIn = randomID(), 0
 	}
-	_, _ = g.S.DB.Exec(`UPDATE devices SET last_sync_at = ? WHERE device_id = ?`, now, dev.ID)
+	_, _ = g.S.Notes.Exec(`UPDATE devices SET last_sync_at = ? WHERE device_id = ?`, now, dev.ID)
 
 	st, err := g.L.DeviceState(nil, dev.ID)
 	if err != nil {

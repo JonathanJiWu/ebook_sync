@@ -488,6 +488,46 @@ func TestLostResponses(t *testing.T) {
 	e.checkConsistent()
 }
 
+// TestSlowDisk: a change that has to outlast a power cut waits for the disk,
+// and on a slow one it keeps every other program waiting, too. A Sync with
+// nothing new makes no such change. Turning a page makes one: of the place in
+// the book, and that it was opened.
+func TestSlowDisk(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Harbor", 1, nil)
+	e.sync()
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	e.quiesce()
+	e.lib.S.DB.SetMaxOpenConns(1) // whose changes can be counted
+	changes := func(do func()) int {
+		t.Helper()
+		var before, after int
+		for i, n := range []*int{&before, &after} {
+			if i == 1 {
+				do()
+				e.quiesce()
+			}
+			if err := e.lib.S.DB.QueryRow(`SELECT total_changes()`).Scan(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return after - before
+	}
+	if n := changes(func() { e.clock.advance(time.Minute); e.sync() }); n != 0 {
+		t.Errorf("a Sync with nothing new changed %d rows that wait for the disk", n)
+	}
+	if n := changes(func() {
+		if err := e.dev.PutState(id, "Reading", "OEBPS/text/ch2.xhtml", 40); err != nil {
+			t.Error(err)
+		}
+	}); n != 2 {
+		t.Errorf("turning a page changed %d rows that wait for the disk, want 2", n)
+	}
+}
+
 func TestDeleteAndRestore(t *testing.T) {
 	e := setup(t, nil)
 	keep, gone := e.add("Keep", 21, nil), e.add("Gone", 22, nil)

@@ -309,7 +309,7 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 	}
 	slices.Sort(names)
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	_, _ = g.S.DB.Exec(`UPDATE devices SET last_contact_at = ?, last_ip = ?, last_user_agent = ?, last_headers = ?,
+	_, _ = g.S.Notes.Exec(`UPDATE devices SET last_contact_at = ?, last_ip = ?, last_user_agent = ?, last_headers = ?,
 		model = CASE WHEN ? != '' THEN ? ELSE model END, firmware = CASE WHEN ? != '' THEN ? ELSE firmware END WHERE device_id = ?`,
 		nowS, ip, truncate(ua, 300), strings.Join(names, ","), devModel, truncate(devModel, 64), firmware, truncate(firmware, 64), d.ID)
 	d.Origin = g.origin
