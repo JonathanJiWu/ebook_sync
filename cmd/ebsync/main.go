@@ -448,7 +448,7 @@ func unpair(data string, args []string) error {
 
 func add(data string, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ebsync add FILE...")
+		return errors.New("usage: ebsync add FILE [FILE ...]")
 	}
 	h, err := open(data)
 	if err != nil {

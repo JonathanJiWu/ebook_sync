@@ -145,6 +145,13 @@ func sentences(chapter []byte) int {
 // dosEpoch is 1980-01-01 00:00 in MS-DOS date format.
 const dosEpoch = (0 << 9) | (1 << 5) | 1
 
+// entry is the header of a file in the container. The date is set in its old
+// form: Modified would add an extra field, which the mimetype must not have.
+func entry(name string, method uint16) *zip.FileHeader {
+	//lint:ignore SA1019 see above
+	return &zip.FileHeader{Name: name, Method: method, ModifiedDate: dosEpoch}
+}
+
 // WriteZip writes an EPUB container deterministically: mimetype first and
 // stored without extra fields or data descriptor, then every other file in
 // byte order with a fixed timestamp.
@@ -157,14 +164,9 @@ func WriteZip(files map[string][]byte) ([]byte, error) {
 	buf.Grow(size) // pictures hardly pack; growing step by step takes twice the memory
 	zw := zip.NewWriter(&buf)
 	mt := []byte("application/epub+zip")
-	hdr := &zip.FileHeader{
-		Name:               "mimetype",
-		Method:             zip.Store,
-		CRC32:              crc32.ChecksumIEEE(mt),
-		CompressedSize64:   uint64(len(mt)),
-		UncompressedSize64: uint64(len(mt)),
-		ModifiedDate:       dosEpoch,
-	}
+	hdr := entry("mimetype", zip.Store)
+	hdr.CRC32 = crc32.ChecksumIEEE(mt)
+	hdr.CompressedSize64, hdr.UncompressedSize64 = uint64(len(mt)), uint64(len(mt))
 	w, err := zw.CreateRaw(hdr)
 	if err != nil {
 		return nil, err
@@ -180,7 +182,7 @@ func WriteZip(files map[string][]byte) ([]byte, error) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		w, err := zw.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Deflate, ModifiedDate: dosEpoch})
+		w, err := zw.CreateHeader(entry(n, zip.Deflate))
 		if err != nil {
 			return nil, err
 		}

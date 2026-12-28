@@ -368,7 +368,7 @@ func weakIdentifier(v string) bool {
 	case "", "bookid", "uuid", "isbn", "unknown", "id", "pub-id", "urn:uuid:", "urn:ebook-sync:generated":
 		return true
 	}
-	return strings.Trim(lv, "urn:uid-0") == "" || len(lv) < 6
+	return strings.Trim(lv, "urn:id-0") == "" || len(lv) < 6
 }
 
 // titleKey normalizes title and first author for fuzzy matching. With
