@@ -2,14 +2,10 @@ package gateway
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,22 +62,15 @@ func (g *Gateway) download(w http.ResponseWriter, r *http.Request, dev *Device, 
 		writeJSON(w, http.StatusNotFound, map[string]string{"Error": "Not found"})
 		return
 	}
-	sum := rec.Artifact.SHA256
-	f, err := g.S.Blobs.Open(sum)
+	f, err := g.L.OpenFile(rec, dev.ID)
 	if err != nil {
-		g.log.Error("download: artifact missing", "book", bookID, "sha256", sum, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "The book file is missing on the computer."})
-		return
-	}
-	defer f.Close()
-	if !g.verifyBlob(sum, f) {
-		g.quarantine(sum)
-		g.L.Event(dev.ID, bookID, "artifact_corrupt", "content_rev %d failed its hash check and was quarantined", crev)
+		g.log.Error("download: the book's file cannot be sent", "book", bookID, "content_rev", crev, "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "The book file is damaged on the computer."})
 		return
 	}
+	defer f.Close()
 	h := w.Header()
-	h.Set("ETag", `"sha256:`+sum+`"`)
+	h.Set("ETag", `"sha256:`+rec.Artifact.SHA256+`"`)
 	h.Set("Accept-Ranges", "bytes")
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	h.Set("Content-Type", "application/epub+zip")
@@ -90,31 +79,6 @@ func (g *Gateway) download(w http.ResponseWriter, r *http.Request, dev *Device, 
 	if r.Method == http.MethodGet {
 		g.recordDownload(dev, bookID, crev, rec.Artifact.Size, cw)
 	}
-}
-
-// verifyBlob checks a blob's hash once per process before serving it, so a
-// damaged file is never sent.
-func (g *Gateway) verifyBlob(sum string, f *os.File) bool {
-	if _, ok := g.verified.Load(sum); ok {
-		return true
-	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false
-	}
-	if hex.EncodeToString(h.Sum(nil)) != sum {
-		return false
-	}
-	g.verified.Store(sum, struct{}{})
-	return true
-}
-
-func (g *Gateway) quarantine(sum string) {
-	p := g.S.Blobs.Path(sum)
-	_ = os.Rename(p, p+".corrupt")
 }
 
 // recordDownload tracks which byte ranges of an artifact a device fetched:

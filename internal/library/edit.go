@@ -137,12 +137,16 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 	if err != nil {
 		return nil, err
 	}
-	if rec.MetadataSHA256 == b.Rec.MetadataSHA256 && coverSHA(rec.Cover) == coverSHA(b.Rec.Cover) {
-		return b.Rec, nil
-	}
 	files := map[string][]byte{}
 	if newCover != nil {
-		files[newCover.SHA256] = newCover.JPEG // stored when it is published
+		files[newCover.SHA256] = newCover.JPEG
+		// The same picture again repairs a damaged cover.
+		if _, err := l.S.Blobs.Put(newCover.JPEG); err != nil {
+			return nil, err
+		}
+	}
+	if rec.MetadataSHA256 == b.Rec.MetadataSHA256 && coverSHA(rec.Cover) == coverSHA(b.Rec.Cover) {
+		return b.Rec, nil
 	}
 	if err := l.commitDerived(rec, b.CurrentRev, files); err != nil {
 		return nil, err
@@ -171,8 +175,10 @@ func (l *Library) Rollback(bookID string, toRev int) (*model.RevisionRecord, err
 	if err != nil {
 		return nil, err
 	}
-	if !l.S.Blobs.Has(old.Artifact.SHA256) {
-		return nil, fmt.Errorf("the file of version %d is no longer stored", toRev)
+	if l.S.Blobs.Verify(old.Artifact.SHA256) != nil {
+		if err := l.tryRepair(old); err != nil {
+			return nil, fmt.Errorf("version %d cannot be restored: %w", toRev, err)
+		}
 	}
 	edits, err := l.userEdits(old)
 	if err != nil {
@@ -225,16 +231,12 @@ func (l *Library) SetRenderer(bookID, pref string) (*IngestResult, error) {
 	if b.Status != "active" {
 		return nil, fmt.Errorf("the book is not in the library")
 	}
-	data, err := l.S.Blobs.Get(b.Rec.Source.SHA256)
+	req, err := l.original(b.Rec)
 	if err != nil {
-		return nil, fmt.Errorf("the original file is no longer stored: %w", err)
+		return nil, err
 	}
-	enc := ""
-	if b.Rec.Source.FormatDetails.TxtEncoding != "" {
-		enc = b.Rec.Source.FormatDetails.TxtEncoding
-	}
-	res, err := l.ingest(IngestRequest{Data: data, Filename: b.Rec.Source.OriginalFilename, CreatedBy: "renderer_switch", UpdateOf: bookID,
-		TxtEncoding: enc, renderer: pref})
+	req.CreatedBy, req.renderer = "renderer_switch", pref
+	res, err := l.ingest(req)
 	if err != nil {
 		return nil, err
 	}

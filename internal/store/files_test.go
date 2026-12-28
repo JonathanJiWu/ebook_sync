@@ -1,7 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -157,5 +161,78 @@ func TestSweep(t *testing.T) {
 	}
 	if err := s.Blobs.Verify(kept); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestDamagedBlobs: a damaged file is never handed out, storing the same
+// content again replaces it, and one that is set aside stays for 30 days.
+func TestDamagedBlobs(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	book := []byte("the text of a book")
+	sum, err := s.Blobs.Put(book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damage := func(data string) {
+		t.Helper()
+		p := s.Blobs.Path(sum)
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		long := time.Now().AddDate(0, -3, 0)
+		if err := os.Chtimes(p, long, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, data := range []string{"the text of a b00k", "the text"} {
+		damage(data)
+		if f, err := s.Blobs.OpenWhole(sum); !errors.Is(err, ErrDamaged) {
+			f.Close()
+			t.Errorf("%q: opened, %v", data, err)
+		}
+		if _, err := s.Blobs.Get(sum); !errors.Is(err, ErrDamaged) {
+			t.Errorf("%q: read, %v", data, err)
+		}
+		if _, err := s.Blobs.Put(book); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Blobs.Get(sum); err != nil || !bytes.Equal(got, book) {
+			t.Errorf("%q: stored again, and it is %q, %v", data, got, err)
+		}
+	}
+
+	damage("the text of a b00k")
+	if err := s.Blobs.SetAside(sum); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Blobs.OpenWhole(sum); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after it was set aside: %v", err)
+	}
+	aside := filepath.Join(s.Dir, "blobs", "tmp", sum+".corrupt")
+	for _, after := range []struct {
+		days  int
+		there bool
+	}{{0, true}, {29, true}, {31, false}} {
+		if err := s.Sweep(time.Now().AddDate(0, 0, after.days)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(aside); (err == nil) != after.there {
+			t.Errorf("%d days later: %v", after.days, err)
+		}
+	}
+	if _, err := s.Blobs.Put(book); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Blobs.OpenWhole(sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got, _ := io.ReadAll(f); !bytes.Equal(got, book) {
+		t.Errorf("opened, and it is %q", got)
 	}
 }

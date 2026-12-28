@@ -54,7 +54,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 	// Only the current version makes this one a duplicate: an earlier one
 	// is a version the user has asked to have back (by switching the
 	// renderer, or by choosing "update" for its file).
-	if parent != nil && parent.Rec.IdempotencyKey == idem {
+	if parent != nil && parent.Rec.IdempotencyKey == idem && req.CreatedBy != createdByRepair {
 		return &IngestResult{Outcome: OutcomeDuplicate, BookID: bookID, Rev: parent.CurrentRev, Message: "This version is already in your library."}, nil
 	}
 	// Store the files before the publishing transaction; one that no book
@@ -128,7 +128,11 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 			if p.Artifact.Format != rec.Artifact.Format {
 				rec.ChangeKinds = append(rec.ChangeKinds, "renderer")
 			}
-			rec.ChangeKinds = append(rec.ChangeKinds, "content")
+			if req.CreatedBy == createdByRepair { // the same book, converted anew
+				rec.ChangeKinds = append(rec.ChangeKinds, "pipeline")
+			} else {
+				rec.ChangeKinds = append(rec.ChangeKinds, "content")
+			}
 			rec.DiffFromParent = epub.Diff(p.ContentFingerprint, rec.ContentFingerprint, p.ContentRev,
 				p.Artifact.Format != rec.Artifact.Format, l.blobGetter())
 		}

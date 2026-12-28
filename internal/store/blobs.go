@@ -3,12 +3,17 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"time"
 )
+
+// ErrDamaged says that a stored file is not what was once stored.
+var ErrDamaged = errors.New("the stored file is damaged")
 
 // Blobs is an immutable content-addressed store: blobs/sha256/ab/cd/<hash>.
 type Blobs struct {
@@ -43,13 +48,14 @@ func SHA256Hex(data []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-// Put stores data and returns its SHA-256. Writing is atomic: temp file, fsync, rename.
+// Put stores data and returns its SHA-256. Writing is atomic: temp file, fsync,
+// rename. A damaged blob with this hash is replaced.
 func (b *Blobs) Put(data []byte) (string, error) {
 	sum := SHA256Hex(data)
-	dst := b.Path(sum)
-	if fi, err := os.Stat(dst); err == nil && fi.Size() == int64(len(data)) {
+	if b.Verify(sum) == nil {
 		return sum, nil
 	}
+	dst := b.Path(sum)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", err
 	}
@@ -83,13 +89,26 @@ func (b *Blobs) Get(sum string) ([]byte, error) {
 		return nil, err
 	}
 	if SHA256Hex(data) != sum {
-		return nil, fmt.Errorf("blob %s failed its hash check", sum)
+		return nil, fmt.Errorf("blob %s: %w", sum, ErrDamaged)
 	}
 	return data, nil
 }
 
-// Open opens a blob for streaming. Callers that serve it must verify the hash.
-func (b *Blobs) Open(sum string) (*os.File, error) { return os.Open(b.Path(sum)) }
+// OpenWhole opens a blob for streaming, after checking that it is whole.
+func (b *Blobs) OpenWhole(sum string) (*os.File, error) {
+	f, err := os.Open(b.Path(sum))
+	if err != nil {
+		return nil, err
+	}
+	if err = checkBlob(f, sum); err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
 
 // Has reports whether a blob exists.
 func (b *Blobs) Has(sum string) bool {
@@ -97,21 +116,37 @@ func (b *Blobs) Has(sum string) bool {
 	return err == nil
 }
 
-// Verify re-hashes a blob on disk.
+// Verify reports what is wrong with a blob: that it is damaged, or missing.
 func (b *Blobs) Verify(sum string) error {
-	f, err := b.Open(sum)
+	f, err := os.Open(b.Path(sum))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	return checkBlob(f, sum)
+}
+
+// checkBlob reads a blob to its end. One that the disk cannot read is damaged too.
+func checkBlob(f *os.File, sum string) error {
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return err
+		return fmt.Errorf("blob %s: %w: %w", sum, ErrDamaged, err)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != sum {
-		return fmt.Errorf("blob %s failed its hash check", sum)
+		return fmt.Errorf("blob %s: %w", sum, ErrDamaged)
 	}
 	return nil
+}
+
+// SetAside takes a damaged blob out of the store. Sweep deletes it 30 days
+// later.
+func (b *Blobs) SetAside(sum string) error {
+	aside := filepath.Join(b.tmp(), sum+".corrupt")
+	if err := rename(b.Path(sum), aside); err != nil {
+		return err
+	}
+	now := time.Now()
+	return os.Chtimes(aside, now, now)
 }
 
 // Remove deletes a blob (garbage collection).

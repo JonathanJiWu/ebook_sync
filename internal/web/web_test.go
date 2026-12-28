@@ -192,6 +192,17 @@ func TestUploadAndActions(t *testing.T) {
 	if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;") || !bytes.HasPrefix(w.Body.Bytes(), []byte("PK")) {
 		t.Errorf("download: %d %q", w.Code, w.Header().Get("Content-Disposition"))
 	}
+	// A damaged file is repaired before the user gets it.
+	b, err := s.H.L.Book(nil, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.H.S.Blobs.Path(b.Rec.Artifact.SHA256), []byte("PK, once"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again := call(s, "GET", "/api/books/"+id+"/file", nil, signedIn); again.Code != 200 || !bytes.Equal(again.Body.Bytes(), w.Body.Bytes()) {
+		t.Errorf("download of a damaged file: %d, %d bytes, want %d", again.Code, again.Body.Len(), w.Body.Len())
+	}
 
 	newTitle := "Tales, Revised"
 	body, _ := json.Marshal(map[string]any{"title": newTitle})

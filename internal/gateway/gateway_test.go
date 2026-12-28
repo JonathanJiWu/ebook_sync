@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -850,6 +851,102 @@ func TestInterruptedDownload(t *testing.T) {
 	if resp.Header.Get("Cache-Control") != "private, max-age=31536000, immutable" || resp.Header.Get("Content-Type") != "application/epub+zip" {
 		t.Errorf("headers %v", resp.Header)
 	}
+}
+
+// olderBuild makes a book's file look as if an older ebook_sync had made it:
+// made again today, it has other bytes.
+func (e *env) olderBuild(id string) {
+	e.t.Helper()
+	b, err := e.lib.Book(nil, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	data := append(artifact(e.t, e.lib, id), 0)
+	if b.Rec.Artifact.SHA256, err = e.lib.S.Blobs.Put(data); err != nil {
+		e.t.Fatal(err)
+	}
+	b.Rec.Artifact.Size = int64(len(data))
+	js, _ := json.Marshal(b.Rec)
+	if _, err := e.lib.S.DB.Exec(`UPDATE revisions SET artifact_sha256 = ?, artifact_size = ?, record_json = ? WHERE book_id = ? AND rev = ?`,
+		b.Rec.Artifact.SHA256, len(data), string(js), id, b.CurrentRev); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// spoil damages the stored file of a book: one bit is wrong, or it is gone.
+func (e *env) spoil(id, how string) {
+	e.t.Helper()
+	b, err := e.lib.Book(nil, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	p := e.lib.S.Blobs.Path(b.Rec.Artifact.SHA256)
+	if how == "missing" {
+		err = os.Remove(p)
+	} else {
+		data := artifact(e.t, e.lib, id)
+		data[len(data)/2] ^= 1
+		err = os.WriteFile(p, data, 0o600)
+	}
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestDamagedFile: a stored file that is damaged or missing never reaches the
+// Kobo. It is made again from the book's original, and the download works.
+func TestDamagedFile(t *testing.T) {
+	for _, how := range []string{"changed", "missing"} {
+		e := setup(t, nil)
+		id := e.add("Harbor", 91, nil)
+		want := artifact(t, e.lib, id)
+		e.sync()
+		e.spoil(id, how)
+		if err := e.dev.Download(id); err != nil {
+			t.Errorf("%s: %v", how, err)
+			continue
+		}
+		if !bytes.Equal(e.dev.Books[id].File, want) {
+			t.Errorf("%s: the Kobo has another file", how)
+		}
+		if l := e.ledger()[id]; l.DownloadState != "complete" || l.DownloadedContentRev != 1 {
+			t.Errorf("%s: ledger %+v", how, l)
+		}
+		if pages := e.sync(); pages != 1 || e.dev.Books[id].Changed != 0 {
+			t.Errorf("%s: the next Sync brought a change: %+v", how, e.dev.Books[id])
+		}
+		e.checkConsistent()
+	}
+}
+
+// TestDamagedFileOfAnOlderVersion: a file made by an older ebook_sync can come
+// out differently now. The Kobo then gets it as an update at the next Sync,
+// also if the user holds updates: the file the Kobo knows is gone.
+func TestDamagedFileOfAnOlderVersion(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Harbor", 91, nil)
+	e.olderBuild(id)
+	e.sync()
+	if err := e.lib.Decide(id, library.DecisionHold); err != nil {
+		t.Fatal(err)
+	}
+	e.spoil(id, "changed")
+	for range 2 { // the Kobo may try again before it syncs
+		if err := e.dev.Download(id); err == nil {
+			t.Fatal("the Kobo got a file with other bytes than announced")
+		}
+	}
+	e.sync()
+	if err := e.dev.Download(id); err != nil {
+		t.Fatalf("after the next Sync: %v", err)
+	}
+	if !bytes.Equal(e.dev.Books[id].File, artifact(t, e.lib, id)) {
+		t.Error("the Kobo has another file")
+	}
+	if b, _ := e.lib.Book(nil, id); b.CurrentRev != 2 {
+		t.Errorf("version %d, want 2", b.CurrentRev)
+	}
+	e.checkConsistent()
 }
 
 func TestRequestHygiene(t *testing.T) {

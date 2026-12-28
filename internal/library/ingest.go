@@ -107,19 +107,21 @@ func (l *Library) ingest(req IngestRequest) (*IngestResult, error) {
 			ORDER BY (b.status = 'active') DESC, r.rev DESC LIMIT 1`, srcSHA, model.FormatTime(l.now())).Scan(&bookID, &status, &rev)
 		if err == nil {
 			res.BookID, res.Rev = bookID, rev
-			if status == "trashed" {
-				res.Outcome, res.Reason = OutcomeDuplicate, ReasonInTrash
+			res.Outcome, res.Message = OutcomeDuplicate, "Already in your library."
+			repaired, err := l.mend(bookID, rev, req.Data)
+			switch {
+			case status == "trashed":
+				res.Reason = ReasonInTrash
 				res.Message = "This book is in the Trash. Restore it to send it to your Kobo again."
-			} else {
-				res.Outcome = OutcomeDuplicate
-				res.Message = "Already in your library."
+			case err != nil:
+				res.problem(err, "The book is in your library, but a stored file of it is damaged and could not be repaired")
+			case repaired:
+				res.Message = "Already in your library. A stored file of it was damaged and has been repaired."
 			}
 			return finish()
 		}
 	}
-	opt := l.Opt
-	opt.TxtEncoding = req.TxtEncoding
-	r, err := pipeline.Analyze(req.Data, req.Filename, opt)
+	r, err := l.analyze(req)
 	if err != nil {
 		res.problem(err, "The book could not be processed")
 		return finish()

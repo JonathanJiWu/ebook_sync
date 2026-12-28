@@ -628,7 +628,12 @@ func (s *Server) bookFile(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	f, err := s.H.S.Blobs.Open(b.Rec.Artifact.SHA256)
+	f, err := s.H.L.OpenFile(b.Rec, "")
+	if errors.Is(err, library.ErrReplaced) { // it was repaired as a new version
+		if b, err = s.H.L.Book(nil, b.BookID); err == nil {
+			f, err = s.H.L.OpenFile(b.Rec, "")
+		}
+	}
 	if err != nil {
 		fail(w, err)
 		return

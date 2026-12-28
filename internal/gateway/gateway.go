@@ -67,7 +67,6 @@ type Gateway struct {
 	log      *slog.Logger
 
 	devLocks sync.Map // device_id -> *sync.Mutex
-	verified sync.Map // blob sha256 -> struct{}
 	covers   coverCache
 
 	resMu     sync.Mutex

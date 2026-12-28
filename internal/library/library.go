@@ -43,9 +43,11 @@ type Library struct {
 	S    *store.Store
 	Opt  pipeline.Options
 	Now  func() time.Time
-	mu   sync.Mutex // serializes ingest, publish and edits
+	mu   sync.Mutex // serializes ingest, publish, edits and repairs
 	subs []chan struct{}
 	smu  sync.Mutex
+
+	unrepaired map[string]failure // damaged files, by their sums; guarded by mu
 }
 
 // New returns a library on a store.

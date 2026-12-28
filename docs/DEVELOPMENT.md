@@ -144,6 +144,13 @@ the Kobo folder are added again by themselves; the others have to be added again
 on the Kobo twice. A Kobo that was paired later has to be paired again. The damaged database is
 kept in `library-damaged-<time>/`. `ebsync recover` changes nothing while the library is whole.
 
+The hub also checks a book's file each time a Kobo or a browser downloads it. A file that is
+damaged or missing is made again from the book's original, and the download goes on. If this
+version of ebook_sync makes a different file from it than the one before did, the download fails
+once, and the Kobo gets the new file as an update at the next Sync. If the original is damaged too,
+Activity says so: adding the book again repairs both. Damaged files stay in `blobs/tmp/` for 30
+days.
+
 ### Settings
 
 `config.json` (written with defaults on first run):
@@ -333,7 +340,6 @@ the release on github.com and change its tag to `vVERSION`.
 - A Kobo's first Sync needs the Kobo store: until the hub has its settings list once, it answers
   the Kobo's Initialization with 503 rather than make one up ([H14]). After that, hub books sync
   while the store is down.
-- A corrupt artifact is detected and quarantined, but not rebuilt automatically.
 - Every version of a book in the library is kept, with its files. (The plan keeps the last 5, or
   90 days of them.)
 - Online, pairing from the browser needs Chrome or Edge (other browsers show the line to type
