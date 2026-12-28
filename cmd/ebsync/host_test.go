@@ -35,6 +35,27 @@ func TestHostRefusesBadSettings(t *testing.T) {
 	}
 }
 
+// TestHostRecovers: a server that starts with a damaged library, and that no
+// one watches, goes on with the newest daily copy.
+func TestHostRecovers(t *testing.T) {
+	data, _ := damagedLibrary(t)
+	port := freePort(t)
+	cmd := command([]string{fmt.Sprintf("EBSYNC_PUBLIC_URL=http://127.0.0.1:%d", port), "EBSYNC_PASSWORD=correct horse battery", fmt.Sprintf("PORT=%d", port)},
+		"--data", data, "host")
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); pw.Close(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	out := follow(pr)
+	out.waitFor(t, regexp.MustCompile(`library\.db, is damaged`))
+	out.waitFor(t, regexp.MustCompile(`as it was on 5 December 2026`))
+	out.waitFor(t, regexp.MustCompile(`App and Kobo address:`))
+}
+
 // TestHost runs ebsync online, as a container would, and uses it as a
 // browser and a Kobo would.
 func TestHost(t *testing.T) {

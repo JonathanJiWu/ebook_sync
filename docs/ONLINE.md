@@ -98,7 +98,7 @@ its address starts with `https://books-1.`: change `EBSYNC_PUBLIC_URL` to match,
 machine in the admin console and start the project again.
 
 The library is in the `data` folder next to docker-compose.yml: back it up with the NAS's own
-backup. To update ebook_sync, pull the image again and restart: `docker compose pull`, then
+backup, which may run while ebook_sync does. To update ebook_sync, pull the image again and restart: `docker compose pull`, then
 `docker compose up -d`, in the folder (or your NAS app's way to update an image). The Kobo can
 sync only while the NAS is on: while it is off, Sync fails, store purchases included, and works
 again with the next Sync once the NAS is back.
@@ -307,7 +307,10 @@ yet tested on a device.
   folder holds the keys of the Tailscale machine: keep the folder private. Funnel opens only
   ebook_sync to the internet, not the rest of the NAS.
 - **Back up the library.** It holds your books. Fly.io keeps daily snapshots of its volume;
-  elsewhere, copy the `data` folder or the volume now and then.
+  elsewhere, copy the `data` folder or the volume now and then. The server also keeps seven daily
+  copies of its database, on the same disk: if the database is damaged, by a failing disk for
+  example, it goes on with the newest one and says so in *Activity*
+  ([details](DEVELOPMENT.md#backups-and-a-damaged-library)).
 
 ## Moving from the Windows app
 

@@ -76,8 +76,8 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
   store with the Kobo's own credentials. Changes go out in small acknowledged batches, so a lost
   response or an interrupted download is repaired on the next Sync and nothing is announced twice.
   Reading status from the Kobo is mirrored, which is how the hub knows what you are reading.
-- **Delete.** Deleting on the computer removes the book from the Kobo at the next Sync, and it can
-  be restored for 30 days. Removing it on the Kobo is respected: it is not sent again unless you
+- **Delete.** Deleting on the computer removes the book from the Kobo at the next Sync. It can be
+  restored for 30 days; then its files and details are deleted for good. Removing it on the Kobo is respected: it is not sent again unless you
   choose "Send again".
 
 ## Commands
@@ -93,6 +93,7 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 | `ebsync rm [--yes] BOOK` / `restore BOOK` / `rollback BOOK REV` | Trash, restore, republish an earlier revision |
 | `ebsync convert FILE [-o OUT] [--epub] [--encoding NAME]` | Convert one file without adding it. The new book goes next to the old one; a file that is already there is replaced only when `-o` names it |
 | `ebsync devices` / `doctor` | Paired Kobos; a check of ports, addresses, the store and connected Kobos |
+| `ebsync recover` | Put the newest daily copy of a damaged library's database in its place ([below](#backups-and-a-damaged-library)) |
 | `ebsync version` / `help` | The version; the list of commands |
 
 `BOOK` is a book ID or a unique prefix of one. `--data DIR` (or `EBSYNC_DATA`) selects the data
@@ -110,10 +111,40 @@ It holds:
 |---|---|
 | `library.db` | SQLite (WAL): books, revisions, devices, sync ledger, reading states, events |
 | `blobs/sha256/` | Content-addressed sources, artifacts and covers; never modified in place |
+| `library-copies/` | A copy of `library.db` from each of the last seven days ebook_sync ran ([below](#backups-and-a-damaged-library)) |
+| `library-damaged-<time>/` | A damaged `library.db` that a copy replaced; it can be deleted |
 | `config.json` | Settings, below |
 | `ui-secret` | The app's sign-in secret (mode 0600) |
-| `ebsync.log` | The hub's log; a hub that starts when it is over 4 MB starts it afresh |
+| `ebsync.log`, `ebsync.log.1` | The hub's log, and the one before: it starts afresh after 15 days or 4 MB. Online, the log goes to the console instead |
 | `backups/<serial>/` | The Kobo's conf before each pairing. Up to 1.1.0 also a copy of its database, `KoboReader-<time>.sqlite`, which nothing uses: it can be deleted |
+
+While it runs, the hub looks after this folder, at its start and once a day (`hub/care.go`). It
+copies the database, and deletes for good what is over: books whose 30 days in the Trash have
+passed, with their files, titles and history; events, sync batches and records of added files
+older than 30 days; Kobos that were unpaired for 30 days; and files that were left half-written.
+Of a deleted book only the ID stays, so that a Kobo that was away for months still removes it. Its
+details are also in the daily copies until those are replaced.
+
+### Backups, and a damaged library
+
+Back up the whole data directory. It is safe to copy while ebook_sync runs: `library.db` may then
+be copied half-changed, but the copies in `library-copies/` and the files in `blobs/` never change
+once they are written.
+
+The hub checks the database each time it opens it (`PRAGMA integrity_check`), and does not start
+with a damaged one, or with none when there are copies of it. The newest copy that is whole then
+takes its place:
+
+- double-clicked on Windows, ebook_sync asks first;
+- from a command line, run `ebsync recover` (with `--data DIR` if you use it);
+- a server (`ebsync host`) does it by itself, and says so in Activity.
+
+What changed after that copy is lost: at most a day, if ebook_sync ran the day before. Books in
+the Kobo folder are added again by themselves; the others have to be added again, and may then be
+on the Kobo twice. A Kobo that was paired later has to be paired again. The damaged database is
+kept in `library-damaged-<time>/`. `ebsync recover` changes nothing while the library is whole.
+
+### Settings
 
 `config.json` (written with defaults on first run):
 
@@ -303,8 +334,8 @@ the release on github.com and change its tag to `vVERSION`.
   the Kobo's Initialization with 503 rather than make one up ([H14]). After that, hub books sync
   while the store is down.
 - A corrupt artifact is detected and quarantined, but not rebuilt automatically.
-- Trashed books cannot be restored after 30 days, but their files are not deleted: blob garbage
-  collection is not implemented.
+- Every version of a book in the library is kept, with its files. (The plan keeps the last 5, or
+  90 days of them.)
 - Online, pairing from the browser needs Chrome or Edge (other browsers show the line to type
   in), and a library cannot yet be moved into a volume on Fly.io or Railway.
 - Sharing books to the installed app works on Android, not on an iPhone or iPad (iOS does not

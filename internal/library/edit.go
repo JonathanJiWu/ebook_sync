@@ -345,6 +345,13 @@ func (l *Library) Trash(bookID string, confirm bool) error {
 	return err
 }
 
+// Expired reports whether a book's time in the Trash is over: CleanUp will
+// delete it.
+func (l *Library) Expired(b *Book) bool {
+	t, err := model.ParseTime(b.Restorable)
+	return b.Status == "trashed" && err == nil && l.now().After(t)
+}
+
 // Restore brings a book back from the Trash.
 func (l *Library) Restore(bookID string) error {
 	l.mu.Lock()
@@ -356,10 +363,8 @@ func (l *Library) Restore(bookID string) error {
 	if b.Status != "trashed" {
 		return nil
 	}
-	if b.Restorable != "" {
-		if t, err := model.ParseTime(b.Restorable); err == nil && l.now().After(t) {
-			return ErrExpired
-		}
+	if l.Expired(b) {
+		return ErrExpired
 	}
 	now := model.FormatTime(l.now())
 	err = l.tx(func(tx *sql.Tx) error {

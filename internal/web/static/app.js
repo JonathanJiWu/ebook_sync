@@ -1210,6 +1210,8 @@ const eventText = {
   foreign_device: ["bad", () => "Another device used this Kobo's sync link and was refused"],
   artifact_corrupt: ["bad", (e) => `A stored file failed its check and was set aside (${e.detail})`],
   settings: ["", (e) => e.detail.charAt(0).toUpperCase() + e.detail.slice(1)],
+  recovered: ["bad", (e) => `The library’s database was damaged. It is as it was on ${new Date(e.detail + "T12:00").toLocaleDateString(undefined, { dateStyle: "long" })} again: books and changes since then are missing.`],
+  copy_failed: ["bad", (e) => `The daily copy of the library’s database could not be made: ${e.detail}`],
 };
 
 let showAllEvents = false;

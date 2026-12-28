@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -56,6 +57,8 @@ Usage: ebsync [--data DIR] [command] [arguments]
   convert FILE          convert one file to KEPUB (or --epub) without adding it
   devices               list paired Kobos
   doctor                check the setup
+  recover               put the newest daily copy of the library's database in the
+                        place of a damaged one
   version               print the version
 
 BOOK is a book ID or a unique prefix of one. The library lives in
@@ -111,6 +114,8 @@ func main() {
 		err = devices(*data)
 	case "doctor":
 		err = doctor(*data)
+	case "recover":
+		err = recoverLibrary(*data)
 	case "version":
 		fmt.Println("ebsync", version)
 	case "help", "-h", "--help":
@@ -152,7 +157,42 @@ func launch(data string) error {
 		}
 		return nil
 	}
-	return serve(data, []string{"--open"})
+	err = serve(data, []string{"--open"})
+	var broken *store.Broken
+	if errors.As(err, &broken) && broken.Copies && ownConsole() {
+		// Whoever double-clicked the program has no command line.
+		fmt.Printf("\nebook_sync cannot start: the library's database, %s, %s.\n\n", broken.Path, broken.Problem)
+		fmt.Println("There are daily copies of it. If the newest one takes its place, only the")
+		fmt.Println("books and changes since then are missing.")
+		fmt.Print("Type yes and press Enter to do that, or only press Enter to change nothing: ")
+		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		if !strings.EqualFold(strings.TrimSpace(answer), "yes") {
+			return err
+		}
+		if err := recoverLibrary(data); err != nil {
+			return err
+		}
+		return serve(data, []string{"--open"})
+	}
+	return err
+}
+
+// recoverLibrary puts the newest daily copy of the library's database in the
+// place of a damaged one.
+func recoverLibrary(data string) error {
+	cfg, _ := hub.LoadConfig(data)
+	if hubAnswers(cfg.UIPort) || (os.Getenv("EBSYNC_PUBLIC_URL") != "" && answers(hostPort(), "/healthz", "ok\n")) {
+		return errors.New("ebook_sync is running: stop it first")
+	}
+	done, err := store.Recover(data, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\nThe library is as it was on %s.\n", done.Day.Format("2 January 2006"))
+	fmt.Println("Books and changes since then are missing. Books in the Kobo folder come back by")
+	fmt.Println("themselves; add the others again. A Kobo paired since then must be paired again.")
+	fmt.Printf("The damaged database is in %s. You can delete that folder.\n", done.Kept)
+	return nil
 }
 
 // showApp opens the app in the browser, or says where it is.
@@ -160,20 +200,6 @@ func showApp(link string) {
 	if err := desktop.Open(link); err != nil {
 		fmt.Printf("Open this link in your browser: %s\n", link)
 	}
-}
-
-// logFile opens ebsync.log in the data directory, starting it afresh when
-// it has grown past a few megabytes.
-func logFile(data string) (*os.File, error) {
-	p := filepath.Join(data, "ebsync.log")
-	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
-	if fi, err := os.Stat(p); err == nil && fi.Size() > 4<<20 {
-		flags |= os.O_TRUNC
-	}
-	if err := os.MkdirAll(data, 0o700); err != nil {
-		return nil, err
-	}
-	return os.OpenFile(p, flags, 0o600)
 }
 
 func serve(data string, args []string) error {
@@ -190,7 +216,7 @@ func serve(data string, args []string) error {
 		level = slog.LevelDebug
 	}
 	var logOut io.Writer = os.Stderr
-	if f, err := logFile(data); err == nil {
+	if f, err := openLog(data, time.Now); err == nil {
 		defer f.Close()
 		logOut = io.MultiWriter(os.Stderr, f)
 	}
@@ -253,17 +279,23 @@ func host(data string, args []string) error {
 	}
 	addr := *listen
 	if addr == "" {
-		port := os.Getenv("PORT")
-		if port == "" {
-			port = "8080"
-		}
-		addr = ":" + port
+		addr = ":" + hostPort()
 	}
 	level := slog.LevelInfo
 	if *verbose {
 		level = slog.LevelDebug
 	}
-	h, err := hub.Open(data, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	h, err := hub.Open(data, log)
+	var broken *store.Broken
+	if errors.As(err, &broken) && broken.Copies {
+		// Most servers have no one to ask, and no command line.
+		fmt.Printf("The library's database, %s, %s.\n", broken.Path, broken.Problem)
+		if err := recoverLibrary(data); err != nil {
+			return err
+		}
+		h, err = hub.Open(data, log)
+	}
 	if err != nil {
 		return err
 	}
@@ -296,6 +328,15 @@ func host(data string, args []string) error {
 		fmt.Println("ebook_sync stopped.")
 	}
 	return err
+}
+
+// hostPort is the port of a hub that runs online: $PORT, as hosting services
+// set it, or 8080.
+func hostPort() string {
+	if p := os.Getenv("PORT"); p != "" {
+		return p
+	}
+	return "8080"
 }
 
 func printBanner(data string, cfg hub.Config, link string) {
@@ -832,11 +873,16 @@ func doctor(data string) error {
 // hubAnswers reports whether the program on a local port is this hub: both
 // the Kobo endpoint and the app answer "/" with a page titled ebook_sync.
 func hubAnswers(port int) bool {
-	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d/", port))
+	return answers(strconv.Itoa(port), "/", "<title>ebook_sync</title>")
+}
+
+// answers reports whether a page of the program on a local port has a text.
+func answers(port, page, text string) bool {
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get("http://127.0.0.1:" + port + page)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return strings.Contains(string(b), "<title>ebook_sync</title>")
+	return strings.Contains(string(b), text)
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -37,6 +38,11 @@ type Store struct {
 
 // Open opens (creating if needed) the store in dir.
 func Open(dir string) (*Store, error) {
+	path := filepath.Join(dir, "library.db")
+	copied := len(copies(dir)) > 0
+	if fi, err := os.Stat(path); copied && (errors.Is(err, fs.ErrNotExist) || err == nil && fi.Size() == 0) {
+		return nil, &Broken{path, "is missing", copied} // rather than start an empty library
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -49,22 +55,21 @@ func Open(dir string) (*Store, error) {
 		q.Add("_pragma", p)
 	}
 	q.Set("_txlock", "immediate")
-	path := filepath.Join(dir, "library.db")
 	db, err := sql.Open("sqlite", FileURI(path)+"?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
 	s := &Store{DB: db, Blobs: blobs, Dir: dir}
-	err = s.check()
+	// Nothing is written before the check.
+	_, err = check(db)
 	if err == nil {
 		err = s.create()
 	}
 	if err != nil {
 		db.Close()
-		var se *sqlite.Error
-		if errors.As(err, &se) && (se.Code()&0xff == sqlite3.SQLITE_CORRUPT || se.Code()&0xff == sqlite3.SQLITE_NOTADB) {
-			err = errDamaged(se.Error())
+		if d := damageOf(err); d != "" {
+			return nil, &Broken{path, d.Error(), copied}
 		}
 		return nil, fmt.Errorf("the library's database, %s, %w", path, err)
 	}
@@ -87,31 +92,44 @@ func (e errDamaged) Error() string {
 	return "is damaged (" + strings.Join(strings.Fields(string(e)), " ") + ")"
 }
 
-// check makes sure, before anything is written, that the database is whole
-// and that this program knows its layout.
-func (s *Store) check() error {
-	var found string
-	if err := s.DB.QueryRow(`PRAGMA integrity_check(1)`).Scan(&found); err != nil {
-		return fmt.Errorf("cannot be opened: %w", err)
+// damageOf returns the damage that an error is about, if it is.
+func damageOf(err error) errDamaged {
+	var d errDamaged
+	var se *sqlite.Error
+	if !errors.As(err, &d) && errors.As(err, &se) && (se.Code()&0xff == sqlite3.SQLITE_CORRUPT || se.Code()&0xff == sqlite3.SQLITE_NOTADB) {
+		d = errDamaged(se.Error())
 	}
-	if found != "ok" {
-		return errDamaged(found)
+	return d
+}
+
+// check makes sure that a database is whole and that this program knows its
+// layout. It reports whether there is a library in it: a new one is empty.
+func check(db *sql.DB) (found bool, err error) {
+	var state string
+	if err := db.QueryRow(`PRAGMA integrity_check(1)`).Scan(&state); err != nil {
+		if d := damageOf(err); d != "" {
+			return false, d
+		}
+		return false, fmt.Errorf("cannot be opened: %w", err)
+	}
+	if state != "ok" {
+		return false, errDamaged(state)
 	}
 	var tables, version int
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).Scan(&tables); err != nil {
-		return fmt.Errorf("cannot be read: %w", err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).Scan(&tables); err != nil {
+		return false, fmt.Errorf("cannot be read: %w", err)
 	}
 	if tables == 0 {
-		return nil // a new library
+		return false, nil
 	}
-	err := s.DB.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version)
+	err = db.QueryRow(`SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&version)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("cannot be read: %w", err)
+		return true, fmt.Errorf("cannot be read: %w", err)
 	}
 	if version > schemaVersion {
-		return errors.New("was last used by a newer version of ebook_sync. Install the newest version: this one could damage it")
+		return true, errors.New("was last used by a newer version of ebook_sync. Install the newest version: this one could damage it")
 	}
-	return nil
+	return true, nil
 }
 
 // create makes the tables that are not there yet.

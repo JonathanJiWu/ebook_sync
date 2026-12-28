@@ -19,7 +19,7 @@ var (
 // ownConsole reports whether this process is alone in its console window,
 // which means Windows opened the window for it: the program was started by
 // double-clicking it, not from a Command Prompt or PowerShell.
-func ownConsole() bool {
+var ownConsole = func() bool {
 	var ids [4]uint32
 	n, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids)))
 	return n == 1

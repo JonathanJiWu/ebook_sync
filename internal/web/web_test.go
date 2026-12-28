@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
@@ -223,6 +224,11 @@ func TestUploadAndActions(t *testing.T) {
 	if st := state(); len(st.Books) != 0 || len(st.Trash) != 1 || st.Trash[0].Restorable == "" {
 		t.Errorf("after trash: %d books, trash %+v", len(st.Books), st.Trash)
 	}
+	s.H.L.Now = func() time.Time { return time.Now().AddDate(0, 0, library.TrashDays+1) }
+	if st := state(); len(st.Trash) != 0 {
+		t.Errorf("the Trash offers a book that cannot be restored any more: %+v", st.Trash)
+	}
+	s.H.L.Now = time.Now
 	if w := call(s, "POST", "/api/books/"+id+"/restore", nil, posting); w.Code != 200 {
 		t.Fatalf("restore: %d %s", w.Code, w.Body)
 	}

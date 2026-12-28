@@ -20,12 +20,16 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 // The tests run this test binary as ebsync itself.
 func TestMain(m *testing.M) {
 	if os.Getenv("EBSYNC_TEST_MAIN") == "1" {
+		if os.Getenv("EBSYNC_TEST_CONSOLE") == "1" { // as when double-clicked on Windows
+			ownConsole = func() bool { return true }
+		}
 		main()
 		os.Exit(0)
 	}
@@ -436,6 +440,110 @@ func TestDoubleClick(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(data, "ebsync.log")); err != nil || !strings.Contains(string(b), "listening") {
 		t.Errorf("ebsync.log: %v %.300s", err, b)
 	}
+}
+
+// damagedLibrary makes a library with a daily copy that has one book, adds a
+// second book, and then damages the database.
+func damagedLibrary(t *testing.T) (data string, later string) {
+	t.Helper()
+	data, _ = dataDir(t)
+	add := func(title string, seed uint64) string {
+		p := filepath.Join(t.TempDir(), title+".epub")
+		if err := os.WriteFile(p, testbooks.EPUB(testbooks.Spec{Title: title, Author: "Mara Ellison", Language: "en",
+			UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", seed), Chapters: testbooks.Prose(seed, 3, nil)}), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, code := ebsync(t, nil, "--data", data, "add", p)
+		want(t, "add", out, code, 0, "added as")
+		return p
+	}
+	add("Before The Copy", 511)
+	s, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Copy(time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC))
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	later = add("After The Copy", 512)
+	db := filepath.Join(data, "library.db")
+	b, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(b[4096:20480])
+	if err := os.WriteFile(db, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return data, later
+}
+
+// TestRecoverCommand: a damaged library says how to repair it, and works
+// again after that.
+func TestRecoverCommand(t *testing.T) {
+	data, later := damagedLibrary(t)
+	out, code := ebsync(t, nil, "--data", data, "list")
+	want(t, "list", out, code, 1, "library.db, is damaged", "run ebsync recover")
+
+	cfg, err := hub.LoadConfig(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cfg.UIPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "<title>ebook_sync</title>") }))
+	}()
+	out, code = ebsync(t, nil, "--data", data, "recover")
+	want(t, "recover while the app runs", out, code, 1, "is running")
+	l.Close()
+
+	out, code = ebsync(t, nil, "--data", data, "recover")
+	want(t, "recover", out, code, 0, "5 December 2026", "library-damaged-")
+	out, code = ebsync(t, nil, "--data", data, "list")
+	want(t, "list after it", out, code, 0, "Before The Copy")
+	if strings.Contains(out, "After The Copy") {
+		t.Errorf("a book from after the copy:\n%s", out)
+	}
+	out, code = ebsync(t, nil, "--data", data, "add", later)
+	want(t, "adding the other book again", out, code, 0, "added as")
+	out, code = ebsync(t, nil, "--data", data, "recover")
+	want(t, "recover again", out, code, 1, "nothing was changed")
+}
+
+// TestRecoverWhenDoubleClicked: started without a command line, ebsync asks,
+// and starts once the user agrees.
+func TestRecoverWhenDoubleClicked(t *testing.T) {
+	data, _ := damagedLibrary(t)
+	ask := func(answer string) *exec.Cmd {
+		cmd := command([]string{"EBSYNC_TEST_CONSOLE=1"}, "--data", data)
+		cmd.Stdin = strings.NewReader(answer)
+		return cmd
+	}
+	b, err := ask("\n\n").CombinedOutput()
+	if err == nil || !strings.Contains(string(b), "is damaged") || !strings.Contains(string(b), "Type yes") {
+		t.Fatalf("without a yes: %v\n%s", err, b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(data, "library-damaged-*")); len(left) != 0 {
+		t.Fatalf("changed without a yes: %q", left)
+	}
+
+	cmd := ask("yes\n")
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); pw.Close(); close(done) }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
+	out := follow(pr)
+	out.waitFor(t, regexp.MustCompile(`as it was on 5 December 2026`))
+	out.waitFor(t, regexp.MustCompile(`App:\s+http://127\.0\.0\.1:`))
 }
 
 // TestPortInUse starts ebsync while another program holds the app's port.

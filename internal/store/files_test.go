@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestWriteFile: whoever reads a file while it is replaced, or after the
@@ -98,5 +99,63 @@ func TestWriteFileLinks(t *testing.T) {
 	}
 	if fi, err := os.Stat(os.DevNull); err != nil || fi.Mode()&os.ModeDevice == 0 {
 		t.Fatalf("%s is no device any more: %v, %v", os.DevNull, fi.Mode(), err)
+	}
+}
+
+// TestSweep: files that a program left half-written, and damaged ones that
+// were set aside, go after a while; nothing else does.
+func TestSweep(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	kept, err := s.Blobs.Put([]byte("a book"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	const day = 24 * time.Hour
+	for name, f := range map[string]struct {
+		age  time.Duration
+		goes bool
+	}{
+		"blobs/tmp/put-123":                    {25 * time.Hour, true},
+		"blobs/tmp/put-124":                    {23 * time.Hour, false},
+		"blobs/tmp/" + kept + ".corrupt":       {29 * day, false},
+		"blobs/tmp/" + kept[1:] + "0.corrupt":  {31 * day, true},
+		".17.ebsync-tmp":                       {25 * time.Hour, true},
+		".18.ebsync-tmp":                       {time.Minute, false},
+		"library-copies/.19.ebsync-tmp":        {25 * time.Hour, true},
+		"library-copies/library-2026-01-01.db": {90 * day, false},
+		"backups/N418/Kobo eReader.conf.1":     {900 * day, false},
+		"config.json":                          {900 * day, false},
+		"mine.txt":                             {900 * day, false},
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now, now.Add(-f.age)); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, err := os.Stat(p); (err != nil) != f.goes {
+				t.Errorf("%s: %v; it should go: %v", name, err, f.goes)
+			}
+		}()
+	}
+	if err := os.Chtimes(s.Blobs.Path(kept), now, now.Add(-900*day)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sweep(now); err != nil {
+		t.Error(err)
+	}
+	if err := s.Blobs.Verify(kept); err != nil {
+		t.Error(err)
 	}
 }

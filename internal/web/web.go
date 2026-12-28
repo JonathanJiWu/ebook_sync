@@ -524,7 +524,9 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		case "active":
 			out.Books = append(out.Books, *v)
 		case "trashed":
-			out.Trash = append(out.Trash, *v)
+			if !s.H.L.Expired(b) {
+				out.Trash = append(out.Trash, *v)
+			}
 		}
 	}
 	sort.SliceStable(out.Books, func(i, j int) bool { return out.Books[i].UpdatedAt > out.Books[j].UpdatedAt })

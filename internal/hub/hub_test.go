@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +19,9 @@ import (
 
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
+	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
@@ -403,6 +407,206 @@ func TestNoWatcherOnTheKobo(t *testing.T) {
 	}
 	if _, err := os.Stat(folder); !os.IsNotExist(err) {
 		t.Errorf("the folder was made on the Kobo: %v", err)
+	}
+}
+
+// TestDailyCare: a hub that serves copies its database, deletes what is over
+// and clears what was left half-written, at its start and once a day.
+func TestDailyCare(t *testing.T) {
+	old := careInterval
+	careInterval = 10 * time.Millisecond
+	defer func() { careInterval = old }()
+	h := testHub(t, "http://127.0.0.1:1")
+	h.Cfg.GatewayPort, h.Cfg.UIPort, h.Cfg.Watch = freePort(t), freePort(t), false
+	var mu sync.Mutex
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	h.L.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	res, err := h.L.Ingest(library.IngestRequest{Filename: "Gone.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "Gone", Author: "Ada Writer",
+		Language: "en", UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000303", Chapters: testbooks.Prose(303, 3, nil)})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.L.Trash(res.BookID, true); err != nil {
+		t.Fatal(err)
+	}
+	half := filepath.Join(h.Dir, "blobs", "tmp", "put-1")
+	if err := os.WriteFile(half, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(half, now, now.AddDate(0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- h.Serve(ctx, http.NotFoundHandler()) }()
+	copied := func(day string) bool {
+		_, err := os.Stat(filepath.Join(h.Dir, "library-copies", "library-"+day+".db"))
+		return err == nil
+	}
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	wait("no copy at the start", func() bool { return copied("2026-12-01") })
+	if _, err := h.L.Book(nil, res.BookID); err != nil {
+		t.Errorf("the book in the Trash went too early: %v", err)
+	}
+	mu.Lock()
+	now = now.AddDate(0, 0, 31)
+	mu.Unlock()
+	wait("no copy on another day", func() bool { return copied("2027-01-01") })
+	wait("the deleted book is still there after 31 days", func() bool {
+		_, err := h.L.Book(nil, res.BookID)
+		return errors.Is(err, library.ErrNotFound)
+	})
+	wait("the half-written file is still there", func() bool {
+		_, err := os.Stat(half)
+		return errors.Is(err, os.ErrNotExist)
+	})
+
+	// A copy that cannot be made is told in the app.
+	if err := os.Rename(filepath.Join(h.Dir, "library-copies"), filepath.Join(h.Dir, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.Dir, "library-copies"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	now = now.AddDate(0, 0, 1)
+	mu.Unlock()
+	wait("a failed copy is not in the list of events", func() bool {
+		events, _ := h.L.Events("", 10)
+		return slices.ContainsFunc(events, func(e library.EventRow) bool { return e.Kind == "copy_failed" && e.Detail != "" })
+	})
+	cancel()
+	if err := <-served; err != nil {
+		t.Error(err)
+	}
+}
+
+// TestKoboAfterRecovery: a Kobo goes on syncing with a library whose database
+// was damaged and replaced by a daily copy.
+func TestKoboAfterRecovery(t *testing.T) {
+	st := kobosim.NewStore(1)
+	defer st.Close()
+	h := testHub(t, st.URL())
+	h.Cfg.WelcomeBook = false
+	book := func(title string, seed uint64, edits map[int]int) library.IngestRequest {
+		return library.IngestRequest{Filename: title + ".epub", Data: testbooks.EPUB(testbooks.Spec{Title: title, Author: "Ada Writer", Language: "en",
+			UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", seed), Chapters: testbooks.Prose(seed, 3, edits)})}
+	}
+	add := func(h *Hub, r library.IngestRequest) string {
+		t.Helper()
+		res, err := h.L.Ingest(r)
+		if err != nil || res.Outcome != library.OutcomePublished {
+			t.Fatalf("add: %+v, %v", res, err)
+		}
+		return res.BookID
+	}
+	v := testVolume(t, "4.38.21908")
+	if _, err := h.Pair(v, "192.168.1.20", false); err != nil {
+		t.Fatal(err)
+	}
+	_, token := endpointToken(t, v, "http://192.168.1.20:28765/kobo/")
+	srv := httptest.NewServer(h.G)
+	dev := kobosim.New(srv.URL + "/kobo/" + token)
+	sync := func() {
+		t.Helper()
+		if _, err := dev.Sync(); err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+	}
+	kept, changed := add(h, book("Kept", 601, nil)), add(h, book("Changed", 602, nil))
+	sync()
+	if _, err := h.S.Copy(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// After the copy, a book comes, one goes, and one gets a new version.
+	late := add(h, book("Late", 603, nil))
+	if got := add(h, book("Changed", 602, map[int]int{1: 2})); got != changed {
+		t.Fatal("the new version is another book")
+	}
+	if err := h.L.Trash(kept, true); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if !dev.Books[kept].Removed || dev.Books[late] == nil {
+		t.Fatal("the Kobo did not follow")
+	}
+	srv.Close()
+	h.Close()
+	db := filepath.Join(h.Dir, "library.db")
+	b, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(b[4096:20480])
+	if err := os.WriteFile(db, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(h.Dir, h.Log); err == nil {
+		t.Fatal("opened a damaged library")
+	}
+	if _, err := store.Recover(h.Dir, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	h, err = Open(h.Dir, h.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	srv = httptest.NewServer(h.G)
+	defer srv.Close()
+	dev.Base = srv.URL + "/kobo/" + token
+	sync()
+	// What the library no longer knows of stays on the Kobo as it is.
+	if b := dev.Books[late]; b.Removed || b.Changed != 0 {
+		t.Errorf("the book from after the copy: %+v", b)
+	}
+	// Added again, the new version arrives, and so does another book.
+	if got := add(h, book("Changed", 602, map[int]int{1: 2})); got != changed {
+		t.Error("the new version is another book now")
+	}
+	more := add(h, book("More", 604, nil))
+	sync()
+	for _, id := range []string{changed, more} {
+		if err := dev.Download(id); err != nil {
+			t.Errorf("%s: %v", dev.Books[id].Title, err)
+		}
+	}
+	// The deleted book is in the library again, and not on the Kobo. Deleting
+	// it again, or sending it again, both work.
+	if b, err := h.L.Book(nil, kept); err != nil || b.Status != "active" {
+		t.Errorf("the deleted book: %+v, %v", b, err)
+	}
+	if err := h.L.Trash(kept, true); err != nil {
+		t.Error(err)
+	}
+	sync()
+	if err := h.L.Restore(kept); err != nil {
+		t.Error(err)
+	}
+	sync()
+	if dev.Books[kept].Removed {
+		t.Error("the restored book did not reach the Kobo")
+	}
+	// The daily work does not harm the copy that is in use.
+	h.care(time.Now())
+	for _, id := range []string{kept, changed, more} {
+		b, err := h.L.Book(nil, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.S.Blobs.Verify(b.Rec.Artifact.SHA256); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

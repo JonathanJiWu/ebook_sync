@@ -94,6 +94,7 @@ func (h *Hub) ServeOnline(ctx context.Context, addr string, handler http.Handler
 	checked := make(chan struct{})
 	go func() { h.checkLoop(cctx); close(checked) }()
 	defer func() { ccancel(); <-checked }()
+	defer h.startCare(ctx)()
 	if h.OnListening != nil {
 		h.OnListening()
 	}

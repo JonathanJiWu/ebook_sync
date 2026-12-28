@@ -229,9 +229,10 @@ func (h *Hub) Serve(ctx context.Context, ui http.Handler) error {
 	h.serveCtx = ctx
 	h.wmu.Unlock()
 	h.restartWatcher()
-	// The watcher must finish its current import before the caller closes
-	// the database.
+	// The watcher must finish its current import, and the daily care its
+	// work, before the caller closes the database.
 	defer h.stopServing()
+	defer h.startCare(ctx)()
 	h.Log.Info("listening", "kobo", gl.Addr().String(), "app", ul.Addr().String(), "folder", cfg.KoboFolder)
 	if h.OnListening != nil {
 		h.OnListening()

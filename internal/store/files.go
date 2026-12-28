@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -19,8 +20,7 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 	if p, err := filepath.EvalSymlinks(path); err == nil {
 		path = p // replace the file, not the link to it
 	}
-	// The folder watcher passes over names like this one.
-	tmp := filepath.Join(filepath.Dir(path), fmt.Sprintf(".%d.ebsync-tmp", time.Now().UnixNano()))
+	tmp := tempName(filepath.Dir(path))
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		var pe *fs.PathError
@@ -43,6 +43,42 @@ func WriteFile(path string, data []byte, perm os.FileMode) error {
 		os.Remove(tmp)
 	}
 	return err
+}
+
+// Sweep deletes files that a program which was stopped left half-written, once
+// they are a day old, and damaged ones that were set aside, after 30 days.
+func (s *Store) Sweep(now time.Time) error {
+	old := func(e fs.DirEntry, age time.Duration) bool {
+		fi, err := e.Info()
+		return err == nil && fi.Mode().IsRegular() && now.Sub(fi.ModTime()) > age
+	}
+	var failed error
+	for _, dir := range []string{s.Dir, filepath.Join(s.Dir, copiesFolder), s.Blobs.tmp()} {
+		list, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
+		for _, e := range list {
+			age := 24 * time.Hour
+			switch {
+			case strings.HasSuffix(e.Name(), ".ebsync-tmp"):
+			case dir != s.Blobs.tmp():
+				continue
+			case strings.HasSuffix(e.Name(), ".corrupt"):
+				age *= 30
+			}
+			if old(e, age) {
+				failed = errors.Join(failed, os.Remove(filepath.Join(dir, e.Name())))
+			}
+		}
+	}
+	return failed
+}
+
+// tempName is a new name for a file that is still being written. The folder
+// watcher passes over names like it.
+func tempName(dir string) string {
+	return filepath.Join(dir, fmt.Sprintf(".%d.ebsync-tmp", time.Now().UnixNano()))
 }
 
 // rename moves a file, over one that is there. Windows refuses that while

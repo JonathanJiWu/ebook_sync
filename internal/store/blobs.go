@@ -22,11 +22,12 @@ func OpenBlobs(dir string) (*Blobs, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "sha256"), 0o700); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
-		return nil, err
-	}
-	return &Blobs{dir: dir}, nil
+	b := &Blobs{dir: dir}
+	return b, os.MkdirAll(b.tmp(), 0o700)
 }
+
+// tmp is the folder of files that are not, or no longer, in the store.
+func (b *Blobs) tmp() string { return filepath.Join(b.dir, "tmp") }
 
 // Path returns the on-disk path of a blob (which may not exist).
 func (b *Blobs) Path(sum string) string {
@@ -52,7 +53,7 @@ func (b *Blobs) Put(data []byte) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(filepath.Join(b.dir, "tmp"), "put-*")
+	f, err := os.CreateTemp(b.tmp(), "put-*")
 	if err != nil {
 		return "", err
 	}
