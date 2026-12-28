@@ -13,6 +13,7 @@ import (
 
 	"github.com/saintfish/chardet"
 	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding/charmap"
 	xunicode "golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/transform"
 
@@ -77,7 +78,23 @@ func Detect(b []byte) (string, float64, []string) {
 	if best == "" {
 		return "windows-1252", 0, nil
 	}
+	// The detector does not know these two, and takes them for the first.
+	if best == "windows-1252" {
+		cands = append(cands, "windows-1250", dos)
+	}
 	return best, conf, cands
+}
+
+// dos is the encoding of western European text files made with DOS.
+const dos = "ibm850"
+
+// Sample returns up to n bytes from the first line on that is not plain
+// English, for the user to see what an encoding makes of it.
+func Sample(b []byte, n int) []byte {
+	if i := bytes.IndexFunc(b, func(r rune) bool { return r >= utf8.RuneSelf }); i > 0 {
+		b = b[1+bytes.LastIndexAny(b[:i], "\r\n"):]
+	}
+	return b[:min(len(b), n)]
 }
 
 func contains(s []string, v string) bool {
@@ -116,6 +133,9 @@ func Decode(b []byte, enc string) (string, error) {
 		}
 		out, _, err := transform.Bytes(xunicode.UTF16(end, xunicode.UseBOM).NewDecoder(), b)
 		return string(out), err
+	case dos:
+		out, err := charmap.CodePage850.NewDecoder().Bytes(b)
+		return string(out), err
 	}
 	e, _ := charset.Lookup(enc)
 	if e == nil {
@@ -125,201 +145,543 @@ func Decode(b []byte, enc string) (string, error) {
 	return string(out), err
 }
 
-var (
-	headingRE = regexp.MustCompile(`(?i)^\s*((chapter|part|book|section)\s+([0-9]+|[ivxlcdm]+|[a-z-]+)\b.{0,80}|(prologue|epilogue|introduction|preface|foreword|afterword|interlude)\b.{0,60}|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章回节卷部].{0,40})\s*$`)
-	romanRE   = regexp.MustCompile(`^\s*([IVXLC]{1,7})\.?\s*$`)
-	numberRE  = regexp.MustCompile(`^\s*([0-9]{1,3})\.?\s*$`)
-	sepRE     = regexp.MustCompile(`^\s*([*#~=_-]\s*){3,}\s*$`)
+// Limits of a text file.
+const (
+	MaxFile      = 50 << 20  // bytes (plan section 4.3)
+	maxParagraph = 100 << 10 // bytes; a longer one is split
+	maxPage      = 150 << 10 // bytes of text in one page file
+	maxPageFile  = 1 << 20   // bytes of a page file, with its markup
+	maxChapters  = 9000      // an EPUB can have 10,000 files
+	maxLines     = 4000      // lines of verse in one paragraph
 )
 
-type block struct {
-	lines []string
-}
+var empty = model.Rejectf("TXT-002", model.RejectDamaged, "This text file is empty.")
+
+var tooLong = model.Rejectf("TXT-004", model.RejectTooLarge, "This text file is too long to be one book. Split it into parts and add them one by one.")
 
 // Convert builds an EPUB from a TXT file. encOverride, if set, is the
 // encoding the user confirmed.
 func Convert(data []byte, filename, encOverride string) (*Result, error) {
+	if len(data) > MaxFile {
+		return nil, model.Rejectf("TXT-004", model.RejectTooLarge, "This text file has %d MB; the limit is %d MB.", (len(data)+1<<20-1)>>20, MaxFile>>20)
+	}
 	res := &Result{}
 	if encOverride != "" {
 		res.Encoding, res.Confidence, res.Confirmed = strings.ToLower(encOverride), 1, true
 	} else {
 		res.Encoding, res.Confidence, res.Candidates = Detect(data)
 	}
-	text, err := Decode(data, res.Encoding)
+	decoded, err := Decode(data, res.Encoding)
 	if err != nil {
 		return nil, model.Rejectf("TXT-001", model.RejectDamaged, "This text file cannot be decoded as %s.", res.Encoding)
 	}
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	text = strings.ReplaceAll(text, "\f", "\n\n")
+	text, binary, undecoded := clean(decoded)
+	few := 10 + len(text)/1000 // plan section 4.2
+	if binary > few {
+		return nil, model.Rejectf("TXT-005", model.RejectUnsupported, "This file holds more than text, so it cannot be read as a TXT book.")
+	}
+	if undecoded > few && !res.Confirmed {
+		res.Confidence = min(res.Confidence, 0.5) // it must be another encoding
+	}
 	if strings.TrimSpace(text) == "" {
-		return nil, model.Rejectf("TXT-002", model.RejectDamaged, "This text file is empty.")
+		return nil, empty
 	}
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
-		lines[i] = strings.TrimRight(l, " \t")
-	}
-	// Paragraph blocks: blank-line separated, unless the file has (almost)
-	// no blank lines, in which case every line is a paragraph.
-	blank := 0
-	for _, l := range lines {
-		if strings.TrimSpace(l) == "" {
-			blank++
+	l := layoutOf(text)
+	res.Reflowed = l.wrapped
+	chapters, breaks := 0, 0
+	l.walk(text, func(p part) bool {
+		switch p.kind {
+		case heading:
+			chapters++
+		case sceneBreak:
+			breaks++
 		}
-	}
-	var blocks []block
-	if float64(blank) > 0.05*float64(len(lines)) {
-		var cur block
-		for _, l := range lines {
-			if strings.TrimSpace(l) == "" {
-				if len(cur.lines) > 0 {
-					blocks = append(blocks, cur)
-					cur = block{}
-				}
-				continue
-			}
-			cur.lines = append(cur.lines, l)
-		}
-		if len(cur.lines) > 0 {
-			blocks = append(blocks, cur)
-		}
-	} else {
-		for _, l := range lines {
-			if strings.TrimSpace(l) != "" {
-				blocks = append(blocks, block{lines: []string{l}})
-			}
-		}
-	}
-	// Decide whether multi-line blocks are hard-wrapped prose.
-	long, multi := 0, 0
-	for _, bl := range blocks {
-		if len(bl.lines) < 2 {
-			continue
-		}
-		multi++
-		n := 0
-		for _, l := range bl.lines[:len(bl.lines)-1] {
-			if utf8.RuneCountInString(strings.TrimSpace(l)) >= 45 {
-				n++
-			}
-		}
-		if n*2 >= len(bl.lines)-1 {
-			long++
-		}
-	}
-	res.Reflowed = multi > 0 && long*2 >= multi
-	type para struct {
-		html    string
-		heading bool
-		sep     bool
-		text    string
-	}
-	var paras []para
-	for _, bl := range blocks {
-		first := strings.TrimSpace(bl.lines[0])
-		if len(bl.lines) == 1 && sepRE.MatchString(first) {
-			paras = append(paras, para{sep: true})
-			continue
-		}
-		if len(bl.lines) <= 2 && isHeading(first) {
-			t := strings.TrimSpace(strings.Join(bl.lines, " "))
-			paras = append(paras, para{heading: true, text: t, html: epub.EscapeText(t)})
-			continue
-		}
-		var h string
-		if res.Reflowed || len(bl.lines) == 1 {
-			parts := make([]string, len(bl.lines))
-			for i, l := range bl.lines {
-				parts[i] = strings.TrimSpace(l)
-			}
-			h = epub.EscapeText(strings.Join(parts, " "))
-		} else {
-			parts := make([]string, len(bl.lines))
-			for i, l := range bl.lines {
-				parts[i] = epub.EscapeText(strings.TrimSpace(l))
-			}
-			h = strings.Join(parts, "<br/>")
-		}
-		paras = append(paras, para{html: h, text: first})
-	}
-	headings, seps := 0, 0
-	for _, p := range paras {
-		if p.heading {
-			headings++
-		}
-		if p.sep {
-			seps++
-		}
-	}
-	title, author := textMeta(lines, filename)
-	var chapters []epub.GenChapter
-	var body strings.Builder
-	chTitle := ""
-	size := 0
-	flush := func(force bool) {
-		if body.Len() == 0 && !force {
-			return
-		}
-		chapters = append(chapters, epub.GenChapter{Title: chTitle, Body: body.String()})
-		body.Reset()
-		chTitle = ""
-		size = 0
-	}
+		return true
+	})
 	switch {
-	case headings >= 2:
+	case chapters >= 2 && chapters <= maxChapters:
 		res.Strategy = "headings"
-	case seps >= 2:
+	case breaks >= 2 && breaks <= maxChapters:
 		res.Strategy = "separators"
 	default:
 		res.Strategy = "fixed_size"
 	}
-	section := 0
-	for _, p := range paras {
-		switch {
-		case p.heading && res.Strategy == "headings":
-			flush(false)
-			chTitle = p.text
-			body.WriteString("<h1>" + p.html + "</h1>\n")
-		case p.sep && res.Strategy == "separators":
-			flush(false)
-		case p.sep:
-			body.WriteString("<hr class=\"scene\"/>\n")
-		case p.heading:
-			body.WriteString("<h2>" + p.html + "</h2>\n")
-		default:
-			if chTitle == "" && res.Strategy != "headings" && body.Len() == 0 {
-				section++
-				chTitle = fmt.Sprintf("Part %d", section)
-			}
-			body.WriteString("<p>" + p.html + "</p>\n")
-			size += len(p.html)
-			if size > 150<<10 {
-				flush(false)
-			}
-		}
+	w := &writer{strategy: res.Strategy}
+	l.walk(text, w.add)
+	w.endPage()
+	switch {
+	case w.full():
+		return nil, tooLong
+	case len(w.chapters) == 0: // nothing but lines of marks
+		return nil, empty
 	}
-	flush(false)
-	if len(chapters) == 0 {
-		return nil, model.Rejectf("TXT-002", model.RejectDamaged, "This text file is empty.")
+	if w.chapters[0].Title == "" {
+		w.chapters[0].Title = "Opening"
 	}
-	if res.Strategy == "headings" && chapters[0].Title == "" {
-		chapters[0].Title = "Opening"
-	}
+	title, author := textMeta(text, filename)
 	authors := []string{}
 	if author != "" {
 		authors = append(authors, author)
 	}
-	res.Files = epub.Generate(epub.GenBook{Title: title, Authors: authors, Language: "", Chapters: chapters})
+	res.Files = epub.Generate(epub.GenBook{Title: title, Authors: authors, Language: "", Chapters: w.chapters})
 	if !res.Confirmed && res.Confidence < ConfidenceThreshold {
 		res.Findings = append(res.Findings, model.NewFinding("TXT-003", model.SevWarn, "", "The text encoding looks like %s, but only with %.0f%% confidence; please confirm it before the book is sent.", res.Encoding, res.Confidence*100))
 	}
 	return res, nil
 }
 
-func isHeading(s string) bool {
-	if utf8.RuneCountInString(s) > 90 {
+// clean gives every line the same end, makes an empty line of a page break,
+// and drops control characters. It counts those that only binary files have,
+// and the characters that only come from decoding with the wrong encoding.
+func clean(s string) (text string, binary, undecoded int) {
+	var b strings.Builder
+	b.Grow(len(s))
+	start := 0
+	for i, r := range s {
+		put := ""
+		switch {
+		case r == '\n' && i > 0 && s[i-1] == '\r': // the line has ended already
+		case r == '\r', r == '\v', r == 0x85, r == 0x2028, r == 0x2029:
+			put = "\n"
+		case r == '\f':
+			put = "\n\n"
+		case r == '\n', r == '\t':
+			continue
+		case r < 0x20:
+			binary++
+		case unicode.IsControl(r):
+			undecoded++
+		case r == utf8.RuneError:
+			undecoded++
+			continue
+		case r == 0xFEFF, r == 0xFFFE, r == 0xFFFF:
+		default:
+			continue
+		}
+		b.WriteString(s[start:i])
+		b.WriteString(put)
+		start = i + utf8.RuneLen(r)
+	}
+	b.WriteString(s[start:])
+	return b.String(), binary, undecoded
+}
+
+// layout is how the lines of a file make up its paragraphs.
+type layout struct {
+	spaced  bool // empty lines separate them
+	marked  bool // if not: an indented line begins them
+	wrapped bool // lines are cut at a fixed width, so they have to be joined
+	edge    int  // that width, in columns
+}
+
+// longLine is how many columns the lines of a paragraph have at least that
+// was cut into lines (plan section 4.7). Verse has shorter ones.
+const longLine = 45
+
+// layoutOf finds out how a file is laid out.
+func layoutOf(text string) layout {
+	const most = 200             // columns that are told apart
+	var widths [most + 1]int     // of the lines that another line of their paragraph follows
+	lines, empty, gap := 0, 0, 0 // gap: empty lines since the last line
+	size, long, last := 0, 0, "" // of this block: lines, long lines, the last line
+	blocks, longBlocks := 0, 0   // blocks of more than one line; those made of long lines
+	starts := 0                  // indented lines
+	isLong := func(line string) bool { return columns(strings.TrimSpace(line), longLine) >= longLine }
+	endBlock := func() {
+		if size > 1 {
+			blocks++
+			if isLong(last) {
+				long-- // the last line of a paragraph says nothing
+			}
+			if long*2 >= size-1 {
+				longBlocks++
+			}
+		}
+		size, long, last = 0, 0, ""
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			endBlock()
+			gap++
+			continue
+		}
+		if lines > 0 {
+			empty += gap
+		}
+		gap = 0
+		lines++
+		if isSceneBreak(trimmed) {
+			endBlock()
+			continue
+		}
+		if indented(line) {
+			starts++
+		} else if size > 0 {
+			widths[columns(last, most)]++
+		}
+		last = strings.TrimRight(line, " \t")
+		size++
+		if isLong(line) {
+			long++
+		}
+	}
+	endBlock()
+
+	// Lines that were cut all end near the same column.
+	followed := 0
+	for _, n := range widths {
+		followed += n
+	}
+	edge, wider := most, 0
+	for ; edge > 0 && (wider+widths[edge])*20 <= followed; edge-- {
+		wider += widths[edge]
+	}
+	near := 0
+	for c := max(0, edge-15); c <= min(most, edge+5); c++ {
+		near += widths[c]
+	}
+	even := followed > 0 && edge < most && near*10 >= followed*6
+
+	l := layout{spaced: empty*20 > lines+empty, marked: starts*30 >= lines, edge: edge}
+	if l.spaced {
+		l.wrapped = even && blocks > 0 && longBlocks*2 >= blocks
+	} else {
+		l.wrapped = even && edge >= longLine && edge <= 100 && followed*3 >= lines
+	}
+	return l
+}
+
+// goesOn reports, for a file without empty lines, whether a line goes on in
+// the next one.
+func (l layout) goesOn(line, next string) bool {
+	switch {
+	case !l.wrapped || indented(next):
+		return false
+	case l.marked: // but a short line is a title
+		return columns(strings.TrimSpace(line), longLine) >= longLine
+	}
+	// It does if the next word had no room.
+	word, slack := next, 0
+	if r, size := utf8.DecodeRuneInString(next); r >= 0x2E80 {
+		word, slack = next[:size], 4 // some signs may not begin a line
+	} else if i := strings.IndexFunc(next, unicode.IsSpace); i > 0 {
+		word = next[:i]
+	}
+	return columns(line, 200)+1+columns(word, 200)+slack > l.edge
+}
+
+// columns is the width of a line, at most limit. Chinese, Japanese and
+// Korean characters are two columns wide.
+func columns(s string, limit int) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x2E80 {
+			n++
+		}
+		if n >= limit {
+			return limit
+		}
+	}
+	return n
+}
+
+func indented(line string) bool {
+	return strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "\u3000")
+}
+
+type kind int
+
+const (
+	paragraph  kind = iota
+	verse           // a paragraph whose lines end where they end
+	heading         // the start of a chapter
+	sceneBreak      // a line of marks
+)
+
+// part is a piece of the text. Its lines are only valid during the call that
+// hands it over.
+type part struct {
+	kind  kind
+	lines []string
+}
+
+// walk hands over the parts of the text in order, until emit returns false.
+func (l layout) walk(text string, emit func(part) bool) {
+	on := true
+	put := func(k kind, lines ...string) { on = on && emit(part{k, lines}) }
+
+	// Headings wait until it is clear that text follows. Many in a row are a
+	// list of contents: only the last of them can start a chapter.
+	const inARow = 3
+	var waiting []string
+	row := 0
+	settle := func(textFollows bool) {
+		for _, h := range waiting {
+			if row > inARow && !textFollows {
+				put(paragraph, h)
+			} else {
+				put(heading, h)
+			}
+		}
+		waiting, row = waiting[:0], 0
+	}
+	addHeading := func(h string) {
+		waiting = append(waiting, h)
+		if row++; row > inARow {
+			for _, h := range waiting[:len(waiting)-1] {
+				put(paragraph, h)
+			}
+			waiting = append(waiting[:0], h)
+		}
+	}
+
+	var block []string
+	addText := func(lines []string) {
+		if len(lines) == 0 {
+			return
+		}
+		settle(true)
+		if !l.spaced {
+			put(paragraph, lines...)
+			return
+		}
+		long, wide := 0, false
+		for i, line := range lines {
+			c := columns(line, 101)
+			wide = wide || c > 100
+			if i < len(lines)-1 && c >= longLine {
+				long++
+			}
+		}
+		switch {
+		case l.wrapped && long*2 >= len(lines)-1:
+			put(paragraph, lines...)
+		case wide: // no verse: every line is a paragraph
+			for _, line := range lines {
+				put(paragraph, line)
+			}
+		default:
+			put(verse, lines...)
+		}
+	}
+	endBlock := func() {
+		n := len(block)
+		switch {
+		case n == 0:
+			return
+		case n == 1 && isHeading(block[0]):
+			addHeading(block[0])
+		case l.spaced && n == 2 && isHeading(block[0]):
+			if utf8.RuneCountInString(block[1]) <= maxHeading {
+				addHeading(block[0] + " " + block[1])
+			} else {
+				addHeading(block[0])
+				addText(block[1:])
+			}
+		case !l.spaced && headingRE.MatchString(block[n-1]):
+			addText(block[:n-1])
+			addHeading(block[n-1])
+		default:
+			addText(block)
+		}
+		block = block[:0]
+	}
+	last := "" // the line before
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "":
+			endBlock()
+		case isSceneBreak(trimmed):
+			endBlock()
+			if len(waiting) == 0 { // below a heading it is an ornament
+				put(sceneBreak)
+			}
+		default:
+			if len(block) == maxLines || len(block) > 0 && !l.spaced && !l.goesOn(last, line) {
+				endBlock()
+			}
+			block = append(block, trimmed)
+			last = strings.TrimRight(line, " \t")
+		}
+		if !on {
+			return
+		}
+	}
+	endBlock()
+	settle(false)
+}
+
+// writer makes the page files of the book.
+type writer struct {
+	strategy string
+	chapters []epub.GenChapter
+	size     int // bytes in all finished page files
+	title    string
+	page     strings.Builder
+	text     int  // bytes of text on this page
+	scene    bool // the next thing on this page begins a new scene
+	parts    int
+}
+
+func (w *writer) full() bool { return w.size > epub.MaxChaptersBytes }
+
+func (w *writer) endPage() {
+	if w.page.Len() == 0 {
+		return
+	}
+	if w.title == "" && w.strategy != "headings" {
+		w.parts++
+		w.title = fmt.Sprintf("Part %d", w.parts)
+	}
+	w.chapters = append(w.chapters, epub.GenChapter{Title: w.title, Body: w.page.String()})
+	w.size += w.page.Len()
+	w.page.Reset()
+	w.title, w.text, w.scene = "", 0, false
+}
+
+func (w *writer) add(p part) bool {
+	switch {
+	case p.kind == sceneBreak && w.strategy == "separators":
+		w.endPage()
+	case p.kind == sceneBreak:
+		w.scene = w.page.Len() > 0 // shown when something follows on this page
+	case p.kind == heading && w.strategy == "headings":
+		w.endPage()
+		w.title = p.lines[0]
+		w.page.WriteString("<h1>" + epub.EscapeText(p.lines[0]) + "</h1>\n")
+	case p.kind == heading:
+		w.endScene()
+		w.page.WriteString("<h2>" + epub.EscapeText(p.lines[0]) + "</h2>\n")
+	default:
+		w.addText(p)
+	}
+	if w.text > maxPage || w.page.Len() > maxPageFile {
+		w.endPage()
+	}
+	return !w.full()
+}
+
+func (w *writer) endScene() {
+	if w.scene {
+		w.page.WriteString("<hr class=\"scene\"/>\n")
+		w.scene = false
+	}
+}
+
+func (w *writer) addText(p part) {
+	var b strings.Builder
+	end := func() {
+		w.endScene()
+		w.page.WriteString("<p>")
+		w.page.WriteString(b.String())
+		w.page.WriteString("</p>\n")
+		w.text += b.Len()
+		b.Reset()
+		if w.text > maxPage || w.page.Len() > maxPageFile {
+			w.endPage()
+		}
+	}
+	for i, line := range p.lines {
+		if b.Len() > 0 {
+			switch {
+			case b.Len()+len(line) > maxParagraph:
+				end()
+			case p.kind == verse:
+				b.WriteString("<br/>")
+			case needsSpace(p.lines[i-1], line):
+				b.WriteByte(' ')
+			}
+		}
+		for len(line) > maxParagraph && !w.full() {
+			n := cut(line)
+			b.WriteString(epub.EscapeText(line[:n]))
+			end()
+			line = line[n:]
+		}
+		b.WriteString(epub.EscapeText(line))
+	}
+	if b.Len() > 0 {
+		end()
+	}
+}
+
+// cut finds a place to split a paragraph that is too long: after a sentence
+// if there is one in its second half, or else between two words, or else
+// between two letters.
+func cut(s string) int {
+	n := maxParagraph
+	for !utf8.RuneStart(s[n]) {
+		n--
+	}
+	words := n
+	for i := n; i > n/2; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		if strings.ContainsRune("。！？．", r) {
+			return i
+		}
+		if unicode.IsSpace(r) {
+			if before, _ := utf8.DecodeLastRuneInString(s[:i-size]); strings.ContainsRune(".!?…”’\"'", before) {
+				return i
+			}
+			if words == n {
+				words = i
+			}
+		}
+		i -= size
+	}
+	return words
+}
+
+// needsSpace reports whether two joined lines need a space between them.
+// Chinese and Japanese lines do not, and neither does a line that was cut
+// after a hyphen or dash inside a word.
+func needsSpace(a, b string) bool {
+	last, size := utf8.DecodeLastRuneInString(a)
+	first, _ := utf8.DecodeRuneInString(b)
+	unspaced := func(r rune) bool { return r >= 0x2E80 && !unicode.Is(unicode.Hangul, r) }
+	if unspaced(last) && unspaced(first) {
 		return false
 	}
-	return headingRE.MatchString(s) || romanRE.MatchString(s) || numberRE.MatchString(s)
+	if last == '-' || last == '–' || last == '—' {
+		before, _ := utf8.DecodeLastRuneInString(a[:len(a)-size])
+		return unicode.IsSpace(before) || len(a) == size
+	}
+	return true
+}
+
+const maxHeading = 90 // letters
+
+var headingRE = regexp.MustCompile(`(?i)^((chapter|part|book|section)\s+([0-9]+|[ivxlcdm]+|(?-i:[A-Z])|(the\s+)?` + numberWords + `)\b.{0,80}|(prologue|epilogue|introduction|preface|foreword|afterword|interlude)\b.{0,60}|第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章回节卷部].{0,40})$`)
+
+const numberWords = `(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(thir|four|fif|six|seven|eigh|nine)teen|` +
+	`(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)([- ](one|two|three|four|five|six|seven|eight|nine|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth))?|(one )?hundred|` +
+	`first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|(thir|four|fif|six|seven|eigh|nine)teenth|(twent|thirt|fort|fift|sixt|sevent|eight|ninet)ieth|last)`
+
+func isHeading(s string) bool {
+	if len(s) > maxHeading*utf8.UTFMax || utf8.RuneCountInString(s) > maxHeading {
+		return false
+	}
+	if n := strings.TrimSuffix(s, "."); n != "" && (len(n) <= 7 && strings.Trim(n, "IVXLC") == "" || len(n) <= 3 && strings.Trim(n, "0123456789") == "") {
+		return true
+	}
+	return len(s) >= len("part 1") && headingRE.MatchString(s)
+}
+
+// isSceneBreak reports a line of marks, such as * * * or -----.
+func isSceneBreak(s string) bool {
+	marks := 0
+	for _, r := range s {
+		switch {
+		case strings.ContainsRune("*#~=_-", r):
+			marks++
+		case !unicode.IsSpace(r):
+			return false
+		}
+	}
+	return marks >= 3
 }
 
 var (
@@ -333,11 +695,11 @@ var (
 // followed by "by Author"). A file name "A - B" is read as "Author - Title"
 // unless the opening lines or a "(Series #2)" on the left show that it is
 // "Title - Author".
-func textMeta(lines []string, filename string) (title, author string) {
+func textMeta(text, filename string) (title, author string) {
 	var opening []string
-	for _, l := range lines {
+	for l := range strings.SplitSeq(text, "\n") {
 		if t := strings.TrimSpace(l); t != "" {
-			opening = append(opening, t)
+			opening = append(opening, clip(t))
 			if len(opening) == 40 {
 				break
 			}
@@ -420,8 +782,11 @@ func norm(s string) string {
 
 func clip(s string) string {
 	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > 300 {
-		s = string(r[:300])
+	n := 0
+	for i := range s {
+		if n++; n > 300 {
+			return s[:i]
+		}
 	}
 	return s
 }

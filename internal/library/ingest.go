@@ -17,6 +17,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
+	"github.com/JonathanJiWu/ebook_sync/internal/txt"
 )
 
 // Intake outcomes.
@@ -189,10 +190,10 @@ func (l *Library) recordIntake(req IngestRequest, srcSHA string, res *IngestResu
 	return r.LastInsertId()
 }
 
-// encodingPreviews decodes the start of a file in each candidate encoding.
+// encodingPreviews decodes a piece of a file in each candidate encoding.
 func encodingPreviews(data []byte, encs []string) map[string]string {
 	out := map[string]string{}
-	sample := data[:min(len(data), 600)]
+	sample := txt.Sample(data, 600)
 	for _, e := range encs {
 		if s, err := decodePreview(sample, e); err == nil {
 			out[e] = s

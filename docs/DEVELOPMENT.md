@@ -57,9 +57,10 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 
 ## What it does
 
-- **Formats.** EPUB 2/3, TXT (encoding detection, reflow of hard-wrapped lines, chapter
-  detection) and MOBI 6 are converted to KEPUB, with an EPUB option per book for the Adobe
-  renderer. Fixed-layout books stay EPUB. KF8-only MOBI/AZW3 needs
+- **Formats.** EPUB 2/3, TXT (encoding detection that asks when it is not sure, reflow of
+  hard-wrapped lines, verse, English and Chinese chapter headings) and MOBI 6 are converted to
+  KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
+  KF8-only MOBI/AZW3 needs
   [libmobi](https://github.com/bfabiszewski/libmobi)'s `mobitool` (set `mobitool` in the config).
 - **Safety.** DRM-protected files are rejected with a message (Adobe, encrypted content, DRM
   MOBI); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
@@ -262,8 +263,8 @@ the release on github.com and change its tag to `vVERSION`.
 | AT-01 Onboarding | `hub.TestPairSyncUnpair`, `pairing.TestPairAndUnpair`, `e2e/ui.test.js` | Simulated: one `api_endpoint`, backups on both sides, first Sync delivers the welcome book; the app's setup steps in a browser |
 | AT-02 Endpoint persistence | none | Needs hardware |
 | AT-03 First EPUB | `gateway.TestFirstSync`, `pipeline.TestEPUBPipeline` | Simulated; timings and the kepub renderer need hardware |
-| AT-04 TXT in Windows-1252 | `pipeline.TestTXT` | Partial: decoding, headings, reflow |
-| AT-05 TXT in GB18030 | none | Not tested |
+| AT-04 TXT in Windows-1252 | `txt.TestWesternBook`, `pipeline.TestTXT` | Covered, except on a Kobo |
+| AT-05 TXT in GB18030 | `txt.TestChineseBook` | Covered, except on a Kobo |
 | AT-06 MOBI | `pipeline.TestMOBI` | Partial: MOBI 6 with images and a filepos table of contents; KF8 not tested |
 | AT-07 DRM | `epub.TestRejections`, `pipeline.TestMOBI` | Synthetic DRM files; no real protected files |
 | AT-08 Batch | `gateway.TestNewBookCap` | Simulated |

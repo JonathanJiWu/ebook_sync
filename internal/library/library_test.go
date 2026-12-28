@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/encoding/charmap"
+
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/schematest"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
@@ -464,6 +466,36 @@ func TestTXTNeedsEncoding(t *testing.T) {
 	rec := revision(t, l, res.BookID, 1)
 	if rec.Metadata.Title != "Short Notes" || len(rec.Metadata.Authors) != 1 || rec.Metadata.Authors[0].Name != "Someone" {
 		t.Fatalf("metadata %+v", rec.Metadata)
+	}
+}
+
+// The user can only choose an encoding if the right one is offered, and if the
+// previews show letters that the encodings disagree about.
+func TestEncodingChoices(t *testing.T) {
+	l, _ := newTestLib(t)
+	const polish = "Zażółć gęślą jaźń, powiedział łódzki żeglarz i spojrzał na świecę."
+	opening := strings.Repeat("The first pages of this book are in plain English.\n\n", 30)
+	for name, c := range map[string]struct {
+		enc  *charmap.Charmap
+		text string
+	}{
+		"windows-1250": {charmap.Windows1250, polish},
+		"ibm850":       {charmap.CodePage850, "Über die Brücke führte früher ein Weg für müde Füße."},
+	} {
+		data, err := c.enc.NewEncoder().Bytes([]byte(opening + strings.Repeat(c.text+"\n\n", 20)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := ingest(t, l, data, name+".txt", OutcomeNeedsInput)
+		previews, _ := res.Options["previews"].(map[string]string)
+		if !strings.Contains(previews[name], c.text) {
+			t.Errorf("%s is not among the choices, or does not show its letters: %q", name, previews)
+			continue
+		}
+		res, err = l.ResolveIntake(res.IntakeID, "encoding:"+name)
+		if err != nil || res.Outcome != OutcomePublished {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
 	}
 }
 

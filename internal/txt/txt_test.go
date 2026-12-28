@@ -1,8 +1,22 @@
 package txt
 
 import (
+	"errors"
+	"fmt"
+	"html"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
 
 func TestTextMeta(t *testing.T) {
@@ -20,9 +34,462 @@ func TestTextMeta(t *testing.T) {
 		{"bare file name", "draft.txt", "It was a cold evening.", "draft", ""},
 		{"no stem", ".txt", "Lonely Title\nby Some One" + prose, "Lonely Title", "Some One"},
 	} {
-		title, author := textMeta(strings.Split(c.text, "\n"), c.file)
+		title, author := textMeta(c.text, c.file)
 		if title != c.title || author != c.author {
 			t.Errorf("%s: got %q by %q, want %q by %q", c.name, title, author, c.title, c.author)
 		}
 	}
+}
+
+// page is one page file of a converted book: its name in the table of
+// contents, and its headings, paragraphs and rules in order.
+type page struct {
+	label string
+	parts []string
+}
+
+var (
+	navRE  = regexp.MustCompile(`<li><a href="([^"]*)">([^<]*)</a></li>`)
+	partRE = regexp.MustCompile(`(?s)<(h1|h2|p)>(.*?)</(?:h1|h2|p)>|<(hr) class="scene"/>`)
+)
+
+func pages(res *Result) []page {
+	labels := map[string]string{}
+	for _, m := range navRE.FindAllStringSubmatch(string(res.Files.Get("OEBPS/nav.xhtml")), -1) {
+		labels["OEBPS/"+m[1]] = html.UnescapeString(m[2])
+	}
+	var out []page
+	for _, name := range res.Files.Order {
+		if !strings.HasPrefix(name, "OEBPS/text/") {
+			continue
+		}
+		_, body, _ := strings.Cut(string(res.Files.Get(name)), "<body>")
+		p := page{label: labels[name]}
+		for _, m := range partRE.FindAllStringSubmatch(body, -1) {
+			p.parts = append(p.parts, strings.TrimSpace(m[1]+m[3]+" "+html.UnescapeString(m[2])))
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func convert(t testing.TB, text, name string) *Result {
+	t.Helper()
+	res, err := Convert([]byte(text), name, "")
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+// Acceptance test AT-04 of the plan: an English novel in the encoding of old
+// Windows programs, with curly quotes, long dashes and lines cut to fit a
+// screen.
+func TestWesternBook(t *testing.T) {
+	paragraphs := []string{
+		"“You’re late,” said the ferryman, and he didn’t look up — not once — while the café’s last lamp went out behind us and the river took its colour from the sky.",
+		"It was the kind of evening on which nobody in Honfleur crossed without a reason, and mine, I’m sorry to say, was a letter I hadn’t yet dared to open…",
+		"“Then we’ll wait,” she said. “We’ve waited thirty years; what’s another hour?”",
+	}
+	roman := func(n int) string {
+		return strings.Repeat("X", n/10) + []string{"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"}[n%10]
+	}
+	var book strings.Builder
+	var want []page
+	for n := 1; n <= 30; n++ {
+		heading := "CHAPTER " + roman(n)
+		book.WriteString(heading + "\r\n\r\n")
+		p := page{label: heading, parts: []string{"h1 " + heading}}
+		for i := range 10 {
+			text := paragraphs[(n+i)%len(paragraphs)]
+			p.parts = append(p.parts, "p "+text)
+			line := ""
+			for _, word := range strings.Fields(text) {
+				if line != "" && utf8.RuneCountInString(line+" "+word) > 70 {
+					book.WriteString(line + "\r\n")
+					line = ""
+				}
+				line = strings.TrimSpace(line + " " + word)
+			}
+			book.WriteString(line + "\r\n\r\n")
+		}
+		want = append(want, p)
+	}
+	data, err := charmap.Windows1252.NewEncoder().String(book.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := convert(t, data, "The Crossing.txt")
+	if res.Encoding != "windows-1252" || res.Confidence < ConfidenceThreshold || len(res.Findings) > 0 {
+		t.Errorf("read as %s with confidence %v: %v", res.Encoding, res.Confidence, res.Findings)
+	}
+	got := pages(res)
+	if res.Strategy != "headings" || len(got) != len(want) {
+		t.Fatalf("%d pages (%s), want %d", len(got), res.Strategy, len(want))
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Fatalf("page %d is\n%q\nwant\n%q", i+1, got[i], want[i])
+		}
+	}
+}
+
+// Acceptance test AT-05 of the plan: a Chinese novel the way such files go
+// around. It is in GB18030, its lines are cut after 37 characters, two wide
+// spaces begin a paragraph, and there are hardly any empty lines.
+func TestChineseBook(t *testing.T) {
+	paragraphs := []string{
+		"此开卷第一回也。作者自云：因曾历过一番梦幻之后，故将真事隐去，而借“通灵”之说，撰此《石头记》一书也。故曰“甄士隐”云云。但书中所记何事何人？自又云：“今风尘碌碌，一事无成，忽念及当日所有之女子，一一细考较去，觉其行止见识，皆出于我之上。何我堂堂须眉，诚不若彼裙钗哉？实愧则有余，悔又无益之大无可如何之日也！”",
+		"列位看官：你道此书从何而来？说起根由虽近荒唐，细按则深有趣味。待在下将此来历注明，方使阅者了然不惑。",
+		"原来女娲氏炼石补天之时，于大荒山无稽崖练成高经十二丈、方经二十四丈顽石三万六千五百零一块。娲皇氏只用了三万六千五百块，只单单剩了一块未用，便弃在此山青埂峰下。谁知此石自经煅炼之后，灵性已通，因见众石俱得补天，独自己无材不堪入选，遂自怨自叹，日夜悲号惭愧。",
+		"一日，正当嗟悼之际，俄见一僧一道远远而来，生得骨骼不凡，丰神迥异，说说笑笑来至峰下，坐于石边高谈快论。",
+	}
+	digits := []string{"", "一", "二", "三", "四", "五", "六", "七", "八", "九"}
+	number := func(n int) string {
+		switch {
+		case n < 10:
+			return digits[n]
+		case n < 20:
+			return "十" + digits[n-10]
+		}
+		return digits[n/10] + "十" + digits[n%10]
+	}
+	var book strings.Builder
+	var want []page
+	for n := 1; n <= 40; n++ {
+		heading := "第" + number(n) + "章　石头记之" + number(n)
+		book.WriteString(heading + "\r\n")
+		if n%2 == 0 {
+			book.WriteString("----------------------------------------\r\n")
+		}
+		p := page{label: heading, parts: []string{"h1 " + heading}}
+		for i := range 12 {
+			text := paragraphs[(n+i)%len(paragraphs)]
+			p.parts = append(p.parts, "p "+text)
+			line := []rune("　　" + text)
+			for len(line) > 37 {
+				book.WriteString(string(line[:37]) + "\r\n")
+				line = line[37:]
+			}
+			book.WriteString(string(line) + "\r\n")
+		}
+		want = append(want, p)
+	}
+	data, err := simplifiedchinese.GB18030.NewEncoder().String(book.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := convert(t, data, "曹雪芹 - 石头记.txt")
+	if res.Encoding != "gb18030" || res.Confidence < ConfidenceThreshold || len(res.Findings) > 0 {
+		t.Errorf("read as %s with confidence %v: %v", res.Encoding, res.Confidence, res.Findings)
+	}
+	got := pages(res)
+	if res.Strategy != "headings" || len(got) != len(want) {
+		t.Fatalf("%d pages (%s), want %d", len(got), res.Strategy, len(want))
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Fatalf("page %d is\n%q\nwant\n%q", i+1, got[i], want[i])
+		}
+	}
+}
+
+// A text that decodes into characters no text has was read with the wrong
+// encoding. The user is asked then, however sure the detection is.
+func TestWrongEncoding(t *testing.T) {
+	german := strings.Repeat("Über die Brücke führte früher ein Weg für müde Füße, und an seinem Ende stand eine Mühle.\n\n", 30)
+	dos, err := charmap.CodePage850.NewEncoder().String(german)
+	if err != nil {
+		t.Fatal(err)
+	}
+	japanese := strings.Repeat("吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。\n\n", 30)
+	broken := japanese[:300] + strings.Repeat("\xff\xfe\xfd", 30) + japanese[300:]
+	for name, c := range map[string]struct{ text, encoding string }{"DOS": {dos, "windows-1252"}, "damaged": {broken, "utf-8"}} {
+		res, err := Convert([]byte(c.text), "x.txt", "")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if res.Confidence >= ConfidenceThreshold || len(res.Findings) == 0 {
+			t.Errorf("%s: read as %s with confidence %v", name, res.Encoding, res.Confidence)
+		}
+		// Once the user has chosen, that is the end of it.
+		if res, err := Convert([]byte(c.text), "x.txt", c.encoding); err != nil || !res.Confirmed || res.Confidence != 1 {
+			t.Errorf("%s, confirmed: %+v, %v", name, res, err)
+		}
+	}
+}
+
+const (
+	evening = "It was a cold evening and the lamp burned low over the grey water, while somebody walked up and down on the pier, waiting."
+	morning = "In the morning the boats were gone, and the whole town stood along the wall and looked out over the empty harbour."
+)
+
+// What starts a chapter, and what only looks like it.
+func TestHeadings(t *testing.T) {
+	two := func(first, second string) string {
+		return first + evening + "\n\n" + morning + "\n\n" + second + morning + "\n"
+	}
+	body := func(label string, parts ...string) page { return page{label, parts} }
+	e, m := "p "+evening, "p "+morning
+	for _, c := range []struct {
+		name, text string
+		want       []page
+	}{
+		{"a paragraph right below", two("Chapter 1\n", "Chapter 2\n"),
+			[]page{body("Chapter 1", "h1 Chapter 1", e, m), body("Chapter 2", "h1 Chapter 2", m)}},
+		{"a title below", two("CHAPTER I.\nDown the Rabbit-Hole\n\n", "CHAPTER II.\nThe Pool of Tears\n\n"),
+			[]page{body("CHAPTER I. Down the Rabbit-Hole", "h1 CHAPTER I. Down the Rabbit-Hole", e, m), body("CHAPTER II. The Pool of Tears", "h1 CHAPTER II. The Pool of Tears", m)}},
+		{"lines around it", two("===========\nChapter One\n===========\n\n", "Chapter Twenty-Two\n\n* * *\n\n"),
+			[]page{body("Chapter One", "h1 Chapter One", e, m), body("Chapter Twenty-Two", "h1 Chapter Twenty-Two", m)}},
+		{"parts and chapters", two("PART THE FIRST\n\nChapter 1\n\n", "Part B: Later\n\nBook Two\n\nPrologue\n\n"),
+			[]page{body("PART THE FIRST", "h1 PART THE FIRST"), body("Chapter 1", "h1 Chapter 1", e, m), body("Part B: Later", "h1 Part B: Later"), body("Book Two", "h1 Book Two"), body("Prologue", "h1 Prologue", m)}},
+		{"sentences that begin with such words", two("Chapter 1\n\n", "Part of me wanted to run.\n\nBook a room for two.\n\nChapter 2\n\n"),
+			[]page{body("Chapter 1", "h1 Chapter 1", e, m, "p Part of me wanted to run.", "p Book a room for two."), body("Chapter 2", "h1 Chapter 2", m)}},
+		{"nothing between two lines", "Chapter 1\n\n" + evening + "\n\n***\n\n***\n\n" + morning + "\n\n====\n\nChapter 2\n\n" + morning + "\n\n----\n",
+			[]page{body("Chapter 1", "h1 Chapter 1", e, "hr", m), body("Chapter 2", "h1 Chapter 2", m)}},
+		{"the end", two("I\n\n", "II\n\n") + "\nEPILOGUE\n",
+			[]page{body("I", "h1 I", e, m), body("II", "h1 II", m), body("EPILOGUE", "h1 EPILOGUE")}},
+	} {
+		if got := pages(convert(t, c.text, "x.txt")); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s:\n%q\nwant\n%q", c.name, got, c.want)
+		}
+	}
+}
+
+// A list of contents at the start is a page to read, not a page for every
+// chapter with nothing on it.
+func TestListOfContents(t *testing.T) {
+	var list, book strings.Builder
+	list.WriteString("CONTENTS\n\n")
+	want := []page{{label: "Opening", parts: []string{"p The Whale", "p CONTENTS"}}}
+	for i := 1; i <= 12; i++ {
+		heading := fmt.Sprintf("CHAPTER %d. Boat Number %d.", i, i)
+		list.WriteString(heading + "\n\n")
+		want[0].parts = append(want[0].parts, "p "+heading)
+		book.WriteString(heading + "\n\n" + evening + "\n\n")
+		want = append(want, page{label: heading, parts: []string{"h1 " + heading, "p " + evening}})
+	}
+	if got := pages(convert(t, "The Whale\n\n"+list.String()+book.String(), "whale.txt")); !reflect.DeepEqual(got, want) {
+		t.Errorf("the pages are\n%q\nwant\n%q", got, want)
+	}
+}
+
+func wrap(text string, width int, indent string) string {
+	var b strings.Builder
+	line := indent
+	for i, w := range strings.Fields(text) {
+		if i > 0 && len(line)+1+len(w) > width {
+			b.WriteString(line + "\n")
+			line = w
+			continue
+		}
+		if i > 0 {
+			line += " "
+		}
+		line += w
+	}
+	return b.String() + line + "\n"
+}
+
+// Lines that were cut at the edge of a page are joined; lines that end where
+// their writer wanted them to end are kept.
+func TestLines(t *testing.T) {
+	notes := []string{
+		"The first of the boats came back at noon, with nobody on it.",
+		"Nobody said a word.",
+		"By then the whole town had come down to the harbour, and the baker had closed.",
+		"“That is my brother’s boat,” said the woman with the lamp.",
+		"It was.",
+		"They pulled it up on the stones and looked at the sails and the ropes, all in good order.",
+		"The second boat never came.",
+		"In the evening they lit the lamp again, and it burned until the morning.",
+		"Some say it is still burning.",
+		"I have seen it myself, from the hill behind the church.",
+	}
+	paragraphsOf := func(lines []string) (out []string) {
+		for _, l := range lines {
+			out = append(out, "p "+l)
+		}
+		return out
+	}
+	const poem = "The lamp is low,\nthe water grey,\nand all the boats\nhave gone away."
+	e, m := "p "+evening, "p "+morning
+	const zh1 = "此开卷第一回也。作者自云：因曾历过一番梦幻之后，故将真事隐去，而借通灵之说，撰此石头记一书也。故曰甄士隐云云。但书中所记何事何人？"
+	const zh2 = "原来女娲氏炼石补天之时，于大荒山无稽崖练成高经十二丈、方经二十四丈顽石三万六千五百零一块。娲皇氏只用了三万六千五百块，只单单剩了一块未用。"
+	cut25 := func(s string) string {
+		var b strings.Builder
+		for i, r := range []rune(s) {
+			if i > 0 && i%25 == 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteRune(r)
+		}
+		return b.String() + "\n"
+	}
+	for _, c := range []struct {
+		name, text string
+		reflowed   bool
+		want       []string
+	}{
+		{"a poem in a novel", wrap(evening, 60, "") + "\n" + wrap(morning, 60, "") + "\n" + poem + "\n\n" + wrap(evening, 60, ""), true,
+			[]string{e, m, "p " + strings.ReplaceAll(poem, "\n", "<br/>"), e}},
+		{"a poem", poem + "\n\n" + poem, false,
+			[]string{"p " + strings.ReplaceAll(poem, "\n", "<br/>"), "p " + strings.ReplaceAll(poem, "\n", "<br/>")}},
+		{"paragraphs marked by their first line", strings.Repeat(wrap(evening, 60, "    ")+wrap(morning, 60, "    "), 3), true,
+			[]string{e, m, e, m, e, m}},
+		{"marked paragraphs, partly narrower", strings.Repeat(wrap(evening, 80, "    ")+wrap(morning, 80, "    "), 4) + strings.Repeat(wrap(evening, 56, "    "), 2), true,
+			[]string{e, m, e, m, e, m, e, m, e, e}},
+		{"paragraphs without any mark", strings.Repeat(wrap(evening, 60, "")+wrap(morning, 60, ""), 3), true,
+			[]string{e, m, e, m, e, m}},
+		{"Chinese paragraphs without any mark", strings.Repeat(cut25(zh1)+cut25(zh2), 3), true,
+			[]string{"p " + zh1, "p " + zh2, "p " + zh1, "p " + zh2, "p " + zh1, "p " + zh2}},
+		{"every paragraph on one line", strings.Repeat(evening+"\nYes.\n"+morning+"\n", 2), false,
+			[]string{e, "p Yes.", m, e, "p Yes.", m}},
+		{"short paragraphs on one line each", strings.Join(notes, "\n"), false, paragraphsOf(notes)},
+		{"scenes of paragraphs on one line each", strings.Repeat(evening+"\nYes.\n"+morning+"\n\n", 2), false,
+			[]string{e, "p Yes.", m, e, "p Yes.", m}},
+		{"words cut at a hyphen or dash", strings.Repeat(wrap(evening, 60, "")+"\n", 3) + "It was the well-known lamp of the well-to-do lady at the blue-\npainted door — the one that somebody had lit for the boats —\nand it burned low that night—as it had done before—\nor so.\n", true,
+			[]string{e, e, e, "p It was the well-known lamp of the well-to-do lady at the blue-painted door — the one that somebody had lit for the boats — and it burned low that night—as it had done before—or so."}},
+		{"every paragraph on one line and indented", strings.Repeat("\t"+evening+"\n\tYes.\n", 2), false,
+			[]string{e, "p Yes.", e, "p Yes."}},
+		{"line ends of other systems", evening + "\r\r" + morning + "\u2028\u2028" + evening, false, []string{e, m, e}},
+		{"a scene break without empty lines", strings.Repeat(wrap(evening, 60, "")+"* * *\n"+wrap(morning, 60, "")+"\n", 1), true,
+			[]string{e, "hr", m}},
+		{"a new page", evening + "\f" + morning, false, []string{e, m}},
+		{"a control character", "Good \x00eve\x07ning.\n\n" + evening + strings.Repeat("\n\n"+morning, 20) + "\x1a", false,
+			append([]string{"p Good evening.", e}, strings.Split(strings.Repeat(m+"\x00", 20), "\x00")[:20]...)},
+	} {
+		res := convert(t, c.text, "x.txt")
+		var got []string
+		for _, p := range pages(res) {
+			got = append(got, p.parts...)
+		}
+		if !reflect.DeepEqual(got, c.want) || res.Reflowed != c.reflowed {
+			t.Errorf("%s (reflowed %v):\n%q\nwant\n%q", c.name, res.Reflowed, got, c.want)
+		}
+	}
+}
+
+// letters is what must never get lost: everything but space and the marks
+// that lines between scenes are made of.
+func letters(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || r == 0xFEFF || r == 0xFFFE || r == 0xFFFF || strings.ContainsRune("*#~=_-", r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func lettersOf(res *Result) string {
+	var b strings.Builder
+	for _, p := range pages(res) {
+		for _, part := range p.parts {
+			_, text, _ := strings.Cut(part, " ")
+			b.WriteString(strings.ReplaceAll(text, "<br/>", " "))
+		}
+	}
+	return letters(b.String())
+}
+
+// A line without end becomes several paragraphs, and all of it arrives.
+func TestLongLines(t *testing.T) {
+	for name, unit := range map[string]string{
+		"words": "In the beginning was the word. ", "one word": "beginning", "Chinese": "此开卷第一回也。", "one Chinese sentence": "此开卷第一回也", "brackets": "<",
+	} {
+		text := strings.Repeat(unit, 400<<10/len(unit))
+		res := convert(t, text, "x.txt")
+		if got, want := lettersOf(res), letters(text); got != want {
+			t.Errorf("%s: the book has %d letters, the file has %d", name, len(got), len(want))
+		}
+		for _, p := range pages(res) {
+			for _, part := range p.parts {
+				if len(part) > maxParagraph+10 {
+					t.Errorf("%s: a paragraph has %d bytes", name, len(part))
+				}
+				if name == "words" && !strings.HasSuffix(part, "word.") {
+					t.Errorf("%s: a paragraph ends in %q", name, part[len(part)-20:])
+				}
+			}
+		}
+	}
+}
+
+// Files that would take all the time or memory there is, or make a book that
+// the rest of the program or the Kobo cannot handle.
+func TestHostileFiles(t *testing.T) {
+	size := MaxFile
+	if testbooks.RaceDetector {
+		size = MaxFile / 20 // it is there to find races, not to wait for
+	}
+	fill := func(unit string) string { return strings.Repeat(unit, size/len(unit)-1) }
+	some := func(unit string) string { return strings.Repeat(unit, size/len(unit)/5) }
+	for _, c := range []struct {
+		name, text, code string // the code it is refused with, or "" if it becomes a book
+	}{
+		{"over the limit", strings.Repeat("a", MaxFile+1), "TXT-004"},
+		{"nothing but empty lines", fill("\n"), "TXT-002"},
+		{"nothing but marks", "***", "TXT-002"},
+		{"a letter on every line", fill("a\n"), "TXT-004"},
+		{"one endless verse", fill(strings.Repeat("a\n", 15) + "\n"), "TXT-004"},
+		{"numbered lines", fill("1\n\n"), "TXT-004"},
+		{"numbered verses", some("1\n\nIn the beginning was the word.\n\n"), ""},
+		{"a heading for every sentence", some("Chapter 1\n\nIn the beginning was the word.\n\n"), ""},
+		{"lines between scenes", fill("a\n***\n"), "TXT-004"},
+		{"lines and nothing between them", "a" + some("\n***\n"), ""},
+		{"one long line", some("In the beginning was the word. "), ""},
+		{"one long line of brackets", fill("<"), "TXT-004"},
+		{"a picture", "\xff\xd8\xff\xe0" + fill("\x00\x10JFIF\x00\x01\x02"), "TXT-005"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var res *Result
+			var err error
+			testbooks.Within(t, 30*time.Second, func() { res, err = Convert([]byte(c.text), "x.txt", "") })
+			if err != nil {
+				var rej *model.Reject
+				if !errors.As(err, &rej) || rej.Code != c.code {
+					t.Fatalf("got %v, want %q", err, c.code)
+				}
+				return
+			}
+			if c.code != "" && !testbooks.RaceDetector {
+				t.Fatalf("it became a book, want %s", c.code)
+			}
+			for _, name := range res.Files.Order {
+				if got := len(res.Files.Get(name)); got > 2<<20 {
+					t.Errorf("%s has %d bytes", name, got)
+				}
+			}
+			if n := len(res.Files.Order); n > 9_900 {
+				t.Errorf("%d files", n)
+			}
+		})
+	}
+}
+
+// Whatever a file holds, its text arrives in the book, in order.
+func FuzzConvert(f *testing.F) {
+	f.Add("Chapter 1\n"+evening+"\n\n"+morning, "x.txt")
+	f.Add("===\nI\n===\n\n* * *\n\nII\n\nIII\n\nIV\n\nV\n\nyes\n", "x.txt")
+	f.Add(strings.Repeat(wrap(evening, 60, "    "), 5)+"第一章\n　　此开卷第一回也。\n作者自云", "a - b.txt")
+	f.Add("a\r\rb\fc\x00\u2028d\u0085e\ufeff\v\uffff", "")
+	f.Add(strings.Repeat("a\n", 40)+"\n\n\n&<>\"'", "x")
+	f.Add("***", "x")
+	f.Fuzz(func(t *testing.T, text, name string) {
+		if !utf8.ValidString(text) {
+			t.Skip()
+		}
+		res, err := Convert([]byte(text), name, "")
+		if err != nil {
+			var rej *model.Reject
+			if !errors.As(err, &rej) {
+				t.Fatal(err)
+			}
+			return
+		}
+		if got, want := lettersOf(res), letters(text); got != want {
+			t.Errorf("the book says\n%q\nand the file\n%q", got, want)
+		}
+	})
 }

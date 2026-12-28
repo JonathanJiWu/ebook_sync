@@ -182,10 +182,10 @@ func Generate(g GenBook) *Files {
 	return files
 }
 
+var textEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 // EscapeText escapes text for XHTML element content.
-func EscapeText(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
-}
+func EscapeText(s string) string { return textEscaper.Replace(s) }
 
 // JoinPath joins zip path elements.
 func JoinPath(elem ...string) string { return path.Join(elem...) }

@@ -1488,7 +1488,7 @@ One immutable record per revision. The schema enforces the invariants the protoc
         "spine": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 5000,
+          "maxItems": 10000,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -1525,7 +1525,7 @@ One immutable record per revision. The schema enforces the invariants the protoc
             "spine_changes": {
               "description": "May list only changed items; items absent from the list are unchanged.",
               "type": "array",
-              "maxItems": 5000,
+              "maxItems": 20000,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
