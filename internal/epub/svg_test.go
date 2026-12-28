@@ -67,3 +67,15 @@ func TestDrawings(t *testing.T) {
 		t.Errorf("changed to %s", out)
 	}
 }
+
+// A drawing of more parts than a page may have would only strain the reader.
+func TestDrawingWithTooManyParts(t *testing.T) {
+	drawing := func(n int) string {
+		return `<svg xmlns="http://www.w3.org/2000/svg">` + repeat(n, func(i int) string { return `<path d="M` + itoa(i*7919) + ` 2h9"/>` }) + `</svg>`
+	}
+	b, _ := finish(t, bookOf(t, opfOf("", pageItem+`<item id="a" href="a.svg" media-type="image/svg+xml"/><item id="b" href="b.svg" media-type="image/svg+xml"/>`, pageRef),
+		map[string]string{"c.xhtml": onePage, "a.svg": drawing(100_000), "b.svg": drawing(300_000)}), true)
+	if !b.Files.Has("a.svg") || b.Files.Has("b.svg") {
+		t.Errorf("the files are %v", b.Files.Order)
+	}
+}

@@ -192,8 +192,9 @@ own: it becomes your address, `https://my-books.fly.dev`.
 To update ebook_sync later, get the new source and run `fly deploy --app my-books --ha=false`
 again. The library stays on the volume.
 
-This machine takes books of up to 100 MB, which only some picture books exceed. For larger ones,
-set `memory = "1gb"` and `GOMEMLIMIT = "900MiB"` in `fly.toml` (up to 225 MB), and deploy again.
+This machine takes books of up to 100 MB, with up to 66 MB of text and drawings in them. Only some
+picture books exceed that. For larger ones (up to 225 MB), set `memory = "1gb"` and
+`GOMEMLIMIT = "900MiB"` in `fly.toml`, and deploy again.
 
 Cost: a machine with 512 MB costs about $3.70 a month if it never stops, less when it stops
 while idle, and the 1 GB volume $0.15 a month. See [Fly.io pricing](https://fly.io/pricing/).

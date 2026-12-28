@@ -36,6 +36,7 @@ type Book struct {
 // Open applies the safety gate to an EPUB file, parses its package and checks
 // for DRM.
 func Open(data []byte, lim Limits) (*Book, error) {
+	lim.MaxTotalUncompressed = memory(2, lim.MaxTotalUncompressed)
 	files, err := ReadZip(data, lim)
 	if err != nil {
 		return nil, err
@@ -76,6 +77,9 @@ func (b *Book) Normalize() error {
 	b.removeJunk()
 	b.listFiles()
 	if err := b.cleanManifest(); err != nil {
+		return err
+	}
+	if err := b.checkMarkup(); err != nil {
 		return err
 	}
 	if err := b.processImages(); err != nil {
@@ -341,16 +345,11 @@ func (b *Book) processDocs() error {
 		}
 	}
 	var names []string
-	total := 0
 	for _, name := range b.Files.Order {
 		ext := strings.ToLower(path.Ext(name))
 		if (listed[name] || ext == ".xhtml" || ext == ".html" || ext == ".htm") && !strings.HasPrefix(name, "META-INF/") {
 			names = append(names, name)
-			total += len(b.Files.Get(name))
 		}
-	}
-	if total > MaxChaptersBytes {
-		return model.Rejectf("EPUB-027", model.RejectTooLarge, "This book has %d MB of text in its chapters; the limit is %d MB.", total>>20, MaxChaptersBytes>>20)
 	}
 	for _, name := range names {
 		d, findings, err := SanitizeDoc(name, b.Files.Get(name), b.renames)
@@ -365,6 +364,32 @@ func (b *Book) processDocs() error {
 		b.Measured.MaxXHTMLBytes = max(b.Measured.MaxXHTMLBytes, int64(len(d.Bytes)))
 		b.Measured.MaxDOMNodes = max(b.Measured.MaxDOMNodes, int64(d.Nodes))
 		b.Measured.MaxDOMDepth = max(b.Measured.MaxDOMDepth, int64(d.Depth))
+	}
+	return nil
+}
+
+// checkMarkup refuses a book with more text and drawings than there is memory
+// for: while they are written anew, they are in memory several times.
+func (b *Book) checkMarkup() error {
+	types := map[string]string{}
+	for _, it := range b.Pkg.Items() {
+		if types[it.Path] = it.MediaType; isContentType(it) {
+			types[it.Path] = "application/xhtml+xml"
+		}
+	}
+	total := int64(0)
+	for name, data := range b.Files.Data {
+		mt := firstNonEmpty(types[name], extTypes[strings.ToLower(path.Ext(name))])
+		if strings.Contains(mt, "xml") || mt == "text/css" {
+			total += int64(len(data))
+		}
+	}
+	if most := MaxMarkup(); total > most {
+		why := ""
+		if most < maxMarkupBytes {
+			why = ", the most that this server has memory for"
+		}
+		return model.Rejectf("EPUB-027", model.RejectTooLarge, "This book has %d MB of text and drawings; the limit is %d MB%s.", total>>20, most>>20, why)
 	}
 	return nil
 }

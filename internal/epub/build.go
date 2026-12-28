@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -61,54 +63,53 @@ func (b *Book) Package(o PackageOptions) ([]byte, error) {
 	if strings.HasPrefix(p.Version, "3") && p.MetaProperty("dcterms:modified") == "" {
 		p.SetModified(DefaultModified)
 	}
-	out := map[string][]byte{}
-	for _, name := range b.Files.Order {
-		if name == "mimetype" {
-			continue
+	chapters := map[string]bool{}
+	for _, it := range p.Items() {
+		if isContentType(it) && b.Files.Has(it.Path) {
+			chapters[it.Path] = true
 		}
-		out[name] = b.Files.Data[name]
 	}
 	if o.KEPUB {
 		// kepubify only gets the chapters. In the package document it marks
 		// the cover, which findCover has done, and drops Calibre's notes; it
 		// panics if the ID of the cover has a quote or bracket in it.
 		p.dropCalibreNotes()
-		var chapters []string
 		size := 0
-		for _, it := range p.Items() {
-			if src, ok := out[it.Path]; ok && isContentType(it) {
-				n := sentences(src)
-				if size += len(src) + n*spanBytes; n > maxSpans || size > maxKEPUBBytes {
-					return nil, errors.New("it has too many sentences")
-				}
-				chapters = append(chapters, it.Path)
+		for name := range chapters {
+			src := b.Files.Get(name)
+			n := sentences(src)
+			if size += len(src) + n*spanBytes; n > maxSpans || size > maxKEPUBBytes {
+				return nil, errors.New("it has too many sentences")
 			}
 		}
-		c := kepub.NewConverter()
-		for _, name := range chapters {
+	}
+	size := 0
+	for name, data := range b.Files.Data {
+		if size += len(data); chapters[name] {
+			size -= len(data) / 3 * 2 // text packs well, and pictures hardly
+		}
+	}
+	// One file at a time: all chapters together can take much memory.
+	c := kepub.NewConverter()
+	b.Measured.TotalUncompressedBytes = int64(len(epubType))
+	return writeZip(append(slices.Clone(b.Files.Order), p.Path), size, func(name string) ([]byte, error) {
+		data := b.Files.Get(name)
+		switch {
+		case name == p.Path:
+			data = p.Doc.Bytes()
+		case chapters[name] && o.KEPUB:
 			var w bytes.Buffer
-			if err := c.TransformContent(&w, bytes.NewReader(out[name])); err != nil {
+			if err := c.TransformContent(&w, bytes.NewReader(data)); err != nil {
 				return nil, fmt.Errorf("kepubify: %s: %w", name, err)
 			}
-			out[name] = w.Bytes()
+			data = w.Bytes()
 		}
-	}
-	out[p.Path] = p.Doc.Bytes()
-	data, err := WriteZip(out)
-	if err != nil {
-		return nil, err
-	}
-	b.Measured.TotalUncompressedBytes = 0
-	for _, d := range out {
-		b.Measured.TotalUncompressedBytes += int64(len(d))
-	}
-	b.Measured.TotalUncompressedBytes += int64(len("application/epub+zip"))
-	for _, it := range p.Items() {
-		if isContentType(it) {
-			b.Measured.MaxXHTMLBytes = max(b.Measured.MaxXHTMLBytes, int64(len(out[it.Path])))
+		b.Measured.TotalUncompressedBytes += int64(len(data))
+		if chapters[name] {
+			b.Measured.MaxXHTMLBytes = max(b.Measured.MaxXHTMLBytes, int64(len(data)))
 		}
-	}
-	return data, nil
+		return data, nil
+	})
 }
 
 // sentences returns how many spans kepubify puts into a chapter, roughly: one
@@ -153,18 +154,29 @@ func entry(name string, method uint16) *zip.FileHeader {
 	return &zip.FileHeader{Name: name, Method: method, ModifiedDate: dosEpoch}
 }
 
-// WriteZip writes an EPUB container deterministically: mimetype first and
-// stored without extra fields or data descriptor, then every other file in
-// byte order with a fixed timestamp.
+const epubType = "application/epub+zip"
+
+// WriteZip writes an EPUB container.
 func WriteZip(files map[string][]byte) ([]byte, error) {
-	var buf bytes.Buffer
 	size := 0
-	for name, content := range files {
-		size += len(content) + 2*len(name) + 200
+	for _, data := range files {
+		size += len(data)
 	}
-	buf.Grow(size) // pictures hardly pack; growing step by step takes twice the memory
+	return writeZip(slices.Collect(maps.Keys(files)), size, func(name string) ([]byte, error) { return files[name], nil })
+}
+
+// writeZip writes an EPUB container deterministically: mimetype first and
+// stored without extra fields or data descriptor, then every other file in
+// byte order with a fixed timestamp. size is about what they take when packed;
+// growing step by step takes twice the memory.
+func writeZip(names []string, size int, content func(name string) ([]byte, error)) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, name := range names {
+		size += 2*len(name) + 200
+	}
+	buf.Grow(size)
 	zw := zip.NewWriter(&buf)
-	mt := []byte("application/epub+zip")
+	mt := []byte(epubType)
 	hdr := entry("mimetype", zip.Store)
 	hdr.CRC32 = crc32.ChecksumIEEE(mt)
 	hdr.CompressedSize64, hdr.UncompressedSize64 = uint64(len(mt)), uint64(len(mt))
@@ -175,19 +187,20 @@ func WriteZip(files map[string][]byte) ([]byte, error) {
 	if _, err := w.Write(mt); err != nil {
 		return nil, err
 	}
-	names := make([]string, 0, len(files))
-	for n := range files {
-		if n != "mimetype" {
-			names = append(names, n)
-		}
-	}
 	sort.Strings(names)
-	for _, n := range names {
+	for _, n := range slices.Compact(names) {
+		if n == "mimetype" {
+			continue
+		}
+		data, err := content(n)
+		if err != nil {
+			return nil, err
+		}
 		w, err := zw.CreateHeader(entry(n, zip.Deflate))
 		if err != nil {
 			return nil, err
 		}
-		if _, err := w.Write(files[n]); err != nil {
+		if _, err := w.Write(data); err != nil {
 			return nil, err
 		}
 	}

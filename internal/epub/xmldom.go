@@ -57,9 +57,10 @@ var wellKnown = map[string]string{
 // Limits of an XML document: a package document, a table of contents, a list
 // of encrypted files or an SVG image. Real ones stay far below them.
 const (
-	MaxXMLBytes = 16 << 20
-	maxXMLNodes = 1_000_000
-	maxXMLDepth = 256
+	MaxXMLBytes     = 16 << 20
+	maxXMLNodes     = 1_000_000
+	maxDrawingNodes = DOMRejectNodes // in an SVG image, which a reader has to draw
+	maxXMLDepth     = 256
 )
 
 // xmlDeclaration matches the first line of an XML document. What it says about
@@ -74,6 +75,10 @@ var xmlDeclaration = regexp.MustCompile(`^\s*<\?xml\s[^<>]*\?>`)
 // be read by the strictest reader. External entities and DTD-defined entities
 // are never expanded.
 func ParseXML(data []byte) (*XNode, error) {
+	return parseXML(data, maxXMLNodes)
+}
+
+func parseXML(data []byte, maxNodes int) (*XNode, error) {
 	if len(data) > MaxXMLBytes {
 		return nil, errXMLTooLarge
 	}
@@ -89,7 +94,7 @@ func ParseXML(data []byte) (*XNode, error) {
 	cur := doc
 	depth, nodes := 0, 0
 	add := func(n *XNode) error {
-		if nodes++; nodes > maxXMLNodes {
+		if nodes++; nodes > maxNodes {
 			return errXMLTooLarge
 		}
 		n.Parent = cur

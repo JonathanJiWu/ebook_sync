@@ -526,7 +526,7 @@ type writer struct {
 	parts    int
 }
 
-func (w *writer) full() bool { return w.size > epub.MaxChaptersBytes }
+func (w *writer) full() bool { return int64(w.size) > epub.MaxMarkup() }
 
 func (w *writer) endPage() {
 	if w.page.Len() == 0 {

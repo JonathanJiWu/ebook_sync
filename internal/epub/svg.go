@@ -9,7 +9,7 @@ const errNoDrawing = xmlError("there is no drawing in it")
 // SanitizeSVG removes scripts, animation, event handlers and remote
 // references from a standalone SVG image. It returns the number of removals.
 func SanitizeSVG(data []byte, dir string, renames map[string]string) ([]byte, int, error) {
-	doc, err := ParseXML(data)
+	doc, err := parseXML(data, maxDrawingNodes)
 	if err != nil {
 		return nil, 0, err
 	}

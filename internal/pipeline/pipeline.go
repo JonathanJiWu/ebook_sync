@@ -303,6 +303,9 @@ func (r *Result) Build(bookID string, preferEPUB bool) (*Artifact, error) {
 }
 
 func (r *Result) build(bookID string, preferEPUB bool) (*Artifact, error) {
+	for _, d := range r.Book.Docs {
+		d.Paragraphs = nil // as large as the book, and only analyze needs them
+	}
 	st := &stepper{}
 	a := &Artifact{}
 	var findings []model.Finding

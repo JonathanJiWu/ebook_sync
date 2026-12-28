@@ -428,7 +428,8 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   own (plan section 4.8). A crash in it is caught like one anywhere in the pipeline.
 - Some limits are not those of the plan (section 4.3): a Kindle file may have 300 MB instead of
   100, a description 8,000 characters instead of 4,000, and a chapter 250,000 elements instead of
-  50,000. A server with little memory takes smaller files ([ONLINE.md](ONLINE.md#on-flyio)).
+  50,000. The text and drawings of a book may have 128 MB together. A server with little memory
+  takes less ([ONLINE.md](ONLINE.md#on-flyio)).
 - A server with 512 MB of memory can still run out of it: on a progressive JPEG of some 40
   megapixels, or when two books near its limit are added at once. It starts again, and only what
   was being added is missing.
