@@ -6,8 +6,10 @@ package web
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -185,8 +187,25 @@ const signInPage = `<!DOCTYPE html>
 </ul>
 </main></body></html>`
 
+// ownAddresses are those of the app's script and style, with a mark made from
+// what is in them. A browser that brings its tabs back asks for the page again,
+// but takes what the page names from its cache: after an update, the new page
+// would run the old script.
+var ownAddresses = sync.OnceValue(func() map[string]string {
+	addresses := map[string]string{}
+	for _, name := range []string{"/static/app.js", "/static/app.css"} {
+		b, _ := static.ReadFile(name[1:])
+		sum := sha256.Sum256(b)
+		addresses[name] = name + "?v=" + hex.EncodeToString(sum[:8])
+	}
+	return addresses
+})
+
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	b, _ := static.ReadFile("static/index.html")
+	for name, address := range ownAddresses() {
+		b = bytes.Replace(b, []byte(`"`+name+`"`), []byte(`"`+address+`"`), 1)
+	}
 	if s.Online != nil {
 		// Only the online app can be installed: the local one has no manifest.
 		b = bytes.Replace(b, []byte("</head>"), []byte(appHead+"</head>"), 1)
@@ -212,6 +231,10 @@ var ownFiles = http.FileServerFS(static)
 func ownFile(w http.ResponseWriter, r *http.Request) {
 	if kind := fileTypes[path.Ext(r.URL.Path)]; kind != "" {
 		w.Header().Set("Content-Type", kind)
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	if r.URL.RequestURI() == ownAddresses()[r.URL.Path] {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ownFiles.ServeHTTP(w, r)
 }

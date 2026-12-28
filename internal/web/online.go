@@ -359,7 +359,7 @@ func (s *Server) signInPage(w http.ResponseWriter, status int, problem string) {
 	w.WriteHeader(status)
 	fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
-<title>ebook_sync</title><link rel="icon" href="/static/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/app.css"></head>
+<title>ebook_sync</title><link rel="icon" href="/static/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="%s"></head>
 <body class="signin-page">
 <main class="signin panel">
 <h1><img src="/static/icon.svg" alt="" width="28" height="28"> ebook_sync</h1>
@@ -371,7 +371,7 @@ func (s *Server) signInPage(w http.ResponseWriter, status int, problem string) {
 </form>
 </main>
 <footer class="signin-foot muted small">Not affiliated with Rakuten Kobo.</footer>
-</body></html>`, wrong, msg)
+</body></html>`, ownAddresses()["/static/app.css"], wrong, msg)
 }
 
 // ---- pairing in the browser ----

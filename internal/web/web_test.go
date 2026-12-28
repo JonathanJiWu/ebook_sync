@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -190,6 +192,39 @@ func TestFileTypes(t *testing.T) {
 	}
 	if w := call(s, "GET", "/static/none.js", nil, signedIn); w.Code != http.StatusNotFound || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
 		t.Errorf("a file that is not there: %d %v", w.Code, w.Header())
+	}
+}
+
+// TestOwnFilesOfThisVersion: a browser that brings its tabs back after an update
+// asks for the page again, but takes what the page names from its cache. So the
+// script and the style of another version must have another address.
+func TestOwnFilesOfThisVersion(t *testing.T) {
+	names := regexp.MustCompile(`"(/static/app\.(?:js|css)[^"]*)"`)
+	pages := map[string]*httptest.ResponseRecorder{
+		"the app":          call(newServer(t), "GET", "/", nil, signedIn),
+		"the sign-in page": at(newOnlineServer(t), "GET", "/", nil, nil),
+	}
+	for page, files := range map[string]int{"the app": 2, "the sign-in page": 1} {
+		found := names.FindAllStringSubmatch(pages[page].Body.String(), -1)
+		if len(found) != files {
+			t.Fatalf("%s names %d of its files, want %d", page, len(found), files)
+		}
+		for _, f := range found {
+			name, mark, _ := strings.Cut(f[1], "?v=")
+			content, err := static.ReadFile(strings.TrimPrefix(name, "/"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum := fmt.Sprintf("%x", sha256.Sum256(content)); len(mark) < 12 || !strings.HasPrefix(sum, mark) {
+				t.Errorf("%s names %q, whose mark is not from its content (%s)", page, f[1], sum)
+			}
+			for address, keep := range map[string]string{f[1]: "public, max-age=31536000, immutable", name: "no-cache", name + "?v=0123456789abcdef": "no-cache"} {
+				w := call(newServer(t), "GET", address, nil, signedIn)
+				if got := w.Header().Get("Cache-Control"); w.Code != http.StatusOK || got != keep || !bytes.Equal(w.Body.Bytes(), content) {
+					t.Errorf("%s: %d with Cache-Control %q and %d bytes, want %q and %d", address, w.Code, got, w.Body.Len(), keep, len(content))
+				}
+			}
+		}
 	}
 }
 
