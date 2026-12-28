@@ -62,9 +62,9 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
   hard-wrapped lines, verse, English and Chinese chapter headings) and Kindle books are converted
   to KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
   Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
-  holds both, the KF8 half is used.
+  holds both, the KF8 half is used. KFX, Topaz and PalmDOC files are named and refused.
 - **Safety.** DRM-protected files are rejected with a message (Adobe, encrypted content, DRM
-  MOBI); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
+  MOBI and KFX); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
   traversal), XML parsing without external entities, and a sanitizer that removes scripts, event
   handlers and remote resources.
 - **Identity and updates.** A book keeps one ID across editions: by its identifier, then content

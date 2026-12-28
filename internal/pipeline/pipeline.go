@@ -119,7 +119,7 @@ func Sniff(data []byte, filename string) (string, error) {
 		return "", errComic
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return "epub", nil
-	case len(data) >= 68 && string(data[60:68]) == "BOOKMOBI", bytes.HasPrefix(data, []byte("TPZ")):
+	case mobi.Recognized(data):
 		return "mobi", nil
 	case bytes.HasPrefix(data, []byte("%PDF")):
 		return "", errPDF

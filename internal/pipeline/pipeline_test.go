@@ -61,6 +61,32 @@ func TestSniff(t *testing.T) {
 	}
 }
 
+// TestOtherKindleFiles: a Kindle file that cannot be read is called what it is,
+// not a damaged download. Kindle's program for Windows saves protected books as
+// .azw files.
+func TestOtherKindleFiles(t *testing.T) {
+	palm := append(make([]byte, 60), "TEXtREAd"...)
+	for _, c := range []struct {
+		name, data, code, says string
+	}{
+		{"B00EXAMPLE_EBOK.azw", "\xeaDRMION\xee" + strings.Repeat("\x01\x9c", 500), "DRM-010", "DRM-protected"},
+		{"Harbor.azw3", "CONT\x02\x00" + strings.Repeat("\x00\x01", 500), "MOBI-013", "KFX"},
+		{"Harbor.kfx", "CONT\x01\x00" + strings.Repeat("\x00\x01", 500), "MOBI-013", "KFX"},
+		{"Harbor.azw1", "TPZ0" + strings.Repeat("\x00\x01", 500), "MOBI-002", "Topaz"},
+		{"Harbor.prc", string(palm) + strings.Repeat("\x00\x01", 500), "MOBI-004", "PalmDOC"},
+		{"Harbor.pdb", string(palm) + strings.Repeat("\x00\x01", 500), "MOBI-004", "PalmDOC"},
+	} {
+		_, err := Analyze([]byte(c.data), c.name, Options{})
+		var rej *model.Reject
+		if !errors.As(err, &rej) || rej.Code != c.code || !strings.Contains(rej.Message, c.says) {
+			t.Errorf("%s: %v, want %s", c.name, err, c.code)
+		}
+	}
+	if f, err := Sniff([]byte("CONTENTS\n\nChapter One\n"), "book.txt"); err != nil || f != "txt" {
+		t.Errorf("a text that begins with its contents: %q %v", f, err)
+	}
+}
+
 func TestEPUBPipeline(t *testing.T) {
 	data := testbooks.EPUB(testbooks.Spec{
 		Title: "The Quiet Harbor", Author: "Writer, Ada", Cover: true, Series: "Harbor", SeriesIdx: "2.5",

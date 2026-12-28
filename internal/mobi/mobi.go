@@ -108,17 +108,48 @@ func tooMany() error {
 	return model.Rejectf("MOBI-011", model.RejectTooLarge, "This MOBI book has too many chapters and pictures (more than %d).", maxParts)
 }
 
+func protected() error {
+	return model.Rejectf("DRM-010", model.RejectDRM, "This book is DRM-protected (Mobipocket/Kindle). ebook_sync only syncs books you can open freely; remove the protection with software you are entitled to use, or buy a DRM-free copy.")
+}
+
+func palmDOC() error {
+	return model.Rejectf("MOBI-004", model.RejectUnsupported, "This is a plain PalmDOC file, which is not supported; convert it to TXT or EPUB.")
+}
+
+// typeOf is the type in the header of a MOBI or PalmDOC file.
+func typeOf(data []byte) string { return string(data[min(60, len(data)):min(68, len(data))]) }
+
+func isProtectedKFX(data []byte) bool { return bytes.HasPrefix(data, []byte("\xeaDRMION\xee")) }
+
+// isKFX: what follows the mark is a small number, which no text has there.
+func isKFX(data []byte) bool {
+	return len(data) >= 6 && string(data[:4]) == "CONT" && data[4] < 16 && data[5] == 0
+}
+
+func isTopaz(data []byte) bool { return bytes.HasPrefix(data, []byte("TPZ")) }
+
+// Recognized reports whether data is a file for Kindles or Palms. Convert reads
+// MOBI 6 and KF8 files, and says of the others what they are.
+func Recognized(data []byte) bool {
+	t := typeOf(data)
+	return t == "BOOKMOBI" || t == "TEXtREAd" || isTopaz(data) || isKFX(data) || isProtectedKFX(data)
+}
+
 // open finds the records of a MOBI file.
 func open(data []byte) (*pdb, error) {
-	if bytes.HasPrefix(data, []byte("TPZ")) {
+	switch {
+	case isProtectedKFX(data):
+		return nil, protected()
+	case isKFX(data):
+		return nil, model.Rejectf("MOBI-013", model.RejectUnsupported, "This is a Kindle book in the newer KFX format, which cannot be converted. Look for it as an EPUB or AZW3 file.")
+	case isTopaz(data):
 		return nil, model.Rejectf("MOBI-002", model.RejectUnsupported, "This is a Topaz (.azw1/.tpz) book, which cannot be converted.")
-	}
-	if len(data) < 78 {
+	case typeOf(data) == "TEXtREAd":
+		return nil, palmDOC()
+	case len(data) < 78:
 		return nil, damaged("too short")
-	}
-	typ := string(data[60:68])
-	if typ != "BOOKMOBI" {
-		return nil, model.Rejectf("MOBI-003", model.RejectUnsupported, "This file is not a MOBI book (type %q).", strings.Trim(typ, "\x00"))
+	case typeOf(data) != "BOOKMOBI":
+		return nil, model.Rejectf("MOBI-003", model.RejectUnsupported, "This file is not a MOBI book (type %q).", strings.Trim(typeOf(data), "\x00"))
 	}
 	n := be16(data, 76)
 	p := &pdb{data: data}
@@ -143,10 +174,10 @@ func (p *pdb) header() (*Book, error) {
 		return nil, damaged("missing header")
 	}
 	if enc := be16(rec0, 12); enc != 0 {
-		return nil, model.Rejectf("DRM-010", model.RejectDRM, "This book is DRM-protected (Mobipocket/Kindle). ebook_sync only syncs books you can open freely; remove the protection with software you are entitled to use, or buy a DRM-free copy.")
+		return nil, protected()
 	}
 	if string(rec0[16:min(20, len(rec0))]) != "MOBI" {
-		return nil, model.Rejectf("MOBI-004", model.RejectUnsupported, "This is a plain PalmDOC file, which is not supported; convert it to TXT or EPUB.")
+		return nil, palmDOC()
 	}
 	b := &Book{Variant: VariantMOBI6, head: rec0}
 	hlen := number(rec0, 20)
