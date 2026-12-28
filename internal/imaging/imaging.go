@@ -3,12 +3,14 @@ package imaging
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
@@ -77,7 +79,9 @@ func MediaType(format string) string {
 	return ""
 }
 
-// Config returns the dimensions of a raster image without decoding it.
+// Config returns the dimensions of a raster image without decoding it. They
+// can be known even when there is an error: then this program cannot read the
+// image, but a reader may.
 func Config(b []byte) (int, int, string, error) {
 	f := Sniff(b)
 	var cfg image.Config
@@ -99,7 +103,38 @@ func Config(b []byte) (int, int, string, error) {
 	default:
 		return 0, 0, f, errors.New("not a raster image")
 	}
-	return cfg.Width, cfg.Height, f, err
+	if err != nil {
+		w, h := headerSize(b, f)
+		return w, h, f, err
+	}
+	return cfg.Width, cfg.Height, f, nil
+}
+
+// headerSize reads the size of a PNG or JPEG from its header, and nothing
+// else (0, 0 if it is not there).
+func headerSize(b []byte, format string) (w, h int) {
+	switch format {
+	case PNG:
+		if len(b) >= 24 && string(b[12:16]) == "IHDR" {
+			return int(min(binary.BigEndian.Uint32(b[16:]), math.MaxInt32)), int(min(binary.BigEndian.Uint32(b[20:]), math.MaxInt32))
+		}
+	case JPEG:
+		for p := 2; p+4 <= len(b) && b[p] == 0xFF; {
+			marker := b[p+1]
+			switch {
+			case marker == 0xFF: // padding
+				p++
+			case marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC: // a frame
+				if p+9 > len(b) {
+					return 0, 0
+				}
+				return int(binary.BigEndian.Uint16(b[p+7:])), int(binary.BigEndian.Uint16(b[p+5:]))
+			default:
+				p += 2 + max(2, int(binary.BigEndian.Uint16(b[p+2:])))
+			}
+		}
+	}
+	return 0, 0
 }
 
 // Decode decodes a raster image after checking its size.

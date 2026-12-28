@@ -304,16 +304,16 @@ func (b *Book) processImages() error {
 			continue
 		}
 		w, h, _, err := imaging.Config(data)
-		if err != nil {
-			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
-			continue
-		}
 		px := int64(w) * int64(h)
 		if px > b.Measured.MaxImagePixels {
 			b.Measured.MaxImagePixels = px
 		}
 		if px > imaging.MaxPixels {
 			return model.Rejectf("IMG-004", model.RejectTooLarge, "The image %s is %d megapixels; images over %d megapixels cannot be processed safely.", it.Path, px/1_000_000, imaging.MaxPixels/1_000_000)
+		}
+		if err != nil {
+			b.warn("IMG-003", it.Path, "The image %s is damaged and may not display (%v).", it.Path, err)
+			continue
 		}
 		convert := f == imaging.WebP || f == imaging.BMP || f == imaging.TIFF
 		scale := max(w, h) > MaxImageSide

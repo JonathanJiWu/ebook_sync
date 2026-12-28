@@ -190,13 +190,17 @@ func TestUnlistedFiles(t *testing.T) {
 	big := []byte(pngOf(t, 10, 10))
 	copy(big[16:], "\x00\x00\x9c\x40\x00\x00\x9c\x40")
 	binary.BigEndian.PutUint32(big[29:], crc32.ChecksumIEEE(big[12:29]))
-	b, err := Open(bookOf(t, opfOf("", pageItem, pageRef), map[string]string{"c.xhtml": page, "i/pic.dat": string(big)}), DefaultLimits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rej *model.Reject
-	if err := b.Normalize(); !errors.As(err, &rej) || rej.Code != "IMG-004" {
-		t.Errorf("a huge unlisted image: %v", err)
+	// The same as a JPEG of a kind that only other programs can read.
+	arithmetic := "\xff\xd8\xff\xc9\x00\x0b\x08\x9c\x40\x9c\x40\x01\x01\x11\x00"
+	for name, pic := range map[string]string{"PNG": string(big), "JPEG": arithmetic} {
+		b, err := Open(bookOf(t, opfOf("", pageItem, pageRef), map[string]string{"c.xhtml": page, "i/pic.dat": pic}), DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rej *model.Reject
+		if err := b.Normalize(); !errors.As(err, &rej) || rej.Code != "IMG-004" {
+			t.Errorf("a huge unlisted %s: %v", name, err)
+		}
 	}
 }
 
