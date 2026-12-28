@@ -1074,6 +1074,19 @@ describe("ebook_sync app", () => {
     const ub = await page.locator("#uploads").boundingBox();
     assert.ok(tb.y + tb.height <= ub.y, `toast ${JSON.stringify(tb)} overlaps the tray ${JSON.stringify(ub)}`);
     if (trayWasHidden) await page.evaluate(() => { document.querySelector("#uploads").hidden = true; });
+    // With letters twice as large, as a phone's settings make them, a date is
+    // still read across.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 26 } });
+    await page.waitForFunction(() => getComputedStyle(document.documentElement).fontSize === "32px");
+    const lines = await page.locator("#devices dd").nth(1).evaluate((n) => {
+      const r = document.createRange();
+      r.selectNodeContents(n);
+      return new Set([...r.getClientRects()].map((c) => Math.round(c.top))).size;
+    });
+    await shot("10-narrow-large-text", { fullPage: true });
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 16, fixed: 13 } });
+    assert.ok(lines <= 2, `with large text, the date in the Kobo's card takes ${lines} lines`);
     await page.setViewportSize({ width: 1200, height: 860 });
   });
 

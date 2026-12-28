@@ -309,6 +309,11 @@ main > section { margin: 1.6rem 0; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: .3rem 1rem; margin: .8rem 0 0; font-size: .93rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+/* Narrow for the size of the letters: a phone with large text. */
+@media (max-width: 21em) {
+  .kv { grid-template-columns: 1fr; gap: 0; }
+  .kv dd { margin-bottom: .45rem; }
+}
 
 /* Trash */
 .trash > details > summary { cursor: pointer; list-style: none; }

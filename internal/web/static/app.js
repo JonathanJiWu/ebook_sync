@@ -493,9 +493,9 @@ function renderMode() {
     "Check this computer's internet connection. This page reconnects by itself.");
   $(".connect-text").replaceChildren("Plug it into this computer and tap ", el("b", {}, "Connect"),
     " on its screen. ebook_sync then changes one line in the Kobo's settings, so that it syncs with your ebook_sync server, and keeps a copy of the original.");
-  $(".books-text").replaceChildren("Drop .epub, .txt or .mobi files on this page, or click ", el("b", {}, "Add books"),
+  $(".books-text").replaceChildren("Drop EPUB, Kindle (MOBI, AZW3) or TXT files on this page, or click ", el("b", {}, "Add books"),
     ", from any computer or phone. They arrive at the next Sync, wherever your Kobo is.");
-  $(".empty-text").textContent = "Drop .epub, .txt or .mobi files anywhere on this page, or click Add books.";
+  $(".empty-text").textContent = "Drop EPUB, Kindle (MOBI, AZW3) or TXT files anywhere on this page, or click Add books.";
   $(".empty-folder-row").hidden = true;
   $("#empty-open").hidden = true;
   $("#open-data").hidden = true;
@@ -1936,7 +1936,7 @@ function startPhoneApp() {
   if (shared !== null) {
     history.replaceState(null, "", "/");
     if (shared === "failed") toast("The book you shared did not reach ebook_sync. Share it again.", "error");
-    if (shared === "none") toast("Nothing to add: share an EPUB, KEPUB or MOBI file.");
+    if (shared === "none") toast("Nothing to add: share an EPUB, KEPUB, MOBI or AZW3 file.");
   }
   takeShared().catch(() => {});
 }
