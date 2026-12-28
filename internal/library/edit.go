@@ -140,12 +140,11 @@ func (l *Library) EditMetadata(bookID string, p MetadataPatch) (*model.RevisionR
 	if rec.MetadataSHA256 == b.Rec.MetadataSHA256 && coverSHA(rec.Cover) == coverSHA(b.Rec.Cover) {
 		return b.Rec, nil
 	}
+	files := map[string][]byte{}
 	if newCover != nil {
-		if _, err := l.S.Blobs.Put(newCover.JPEG); err != nil {
-			return nil, err
-		}
+		files[newCover.SHA256] = newCover.JPEG // stored when it is published
 	}
-	if err := l.commitDerived(rec, b.CurrentRev); err != nil {
+	if err := l.commitDerived(rec, b.CurrentRev, files); err != nil {
 		return nil, err
 	}
 	l.Event("", bookID, "metadata_edit", "rev %d (%s)", rec.Rev, strings.Join(rec.ChangeKinds, ", "))
@@ -203,7 +202,7 @@ func (l *Library) Rollback(bookID string, toRev int) (*model.RevisionRecord, err
 	if err != nil {
 		return nil, err
 	}
-	if err := l.commitDerived(rec, toRev); err != nil {
+	if err := l.commitDerived(rec, toRev, nil); err != nil {
 		return nil, err
 	}
 	l.Event("", bookID, "rollback", "rev %d restores rev %d", rec.Rev, toRev)

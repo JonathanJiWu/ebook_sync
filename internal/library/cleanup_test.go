@@ -1,0 +1,377 @@
+package library
+
+import (
+	"database/sql"
+	"fmt"
+	"image/color"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
+	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
+)
+
+// everything returns all the text in the database, one line per row.
+func everything(t *testing.T, l *Library) string {
+	t.Helper()
+	var out strings.Builder
+	names, err := l.S.DB.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for names.Next() {
+		var n string
+		if err := names.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		tables = append(tables, n)
+	}
+	names.Close()
+	for _, table := range tables {
+		rows, err := l.S.DB.Query(`SELECT * FROM ` + table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cols, _ := rows.Columns()
+		for rows.Next() {
+			vals := make([]any, len(cols))
+			for i := range vals {
+				vals[i] = new(any)
+			}
+			if err := rows.Scan(vals...); err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&out, "%s:", table)
+			for i, v := range vals {
+				fmt.Fprintf(&out, " %s=%v", cols[i], *v.(*any))
+			}
+			out.WriteString("\n")
+		}
+		rows.Close()
+	}
+	return out.String()
+}
+
+// storedFiles lists the library's stored files.
+func storedFiles(l *Library) []string {
+	var out []string
+	_ = l.S.Blobs.Walk(func(sum string, _ os.FileInfo) { out = append(out, sum) })
+	slices.Sort(out)
+	return out
+}
+
+// checkFiles fails unless every file a book needs is stored and whole.
+func checkFiles(t *testing.T, l *Library, when, bookID string) {
+	t.Helper()
+	revs, err := l.Revisions(bookID)
+	if err != nil || len(revs) == 0 {
+		t.Fatalf("%s: revisions of %s: %d, %v", when, bookID, len(revs), err)
+	}
+	for _, r := range revs {
+		sums := []string{r.Source.SHA256, r.Artifact.SHA256}
+		if r.Cover != nil {
+			sums = append(sums, r.Cover.SHA256)
+		}
+		for _, sp := range r.ContentFingerprint.Spine {
+			sums = append(sums, sp.ParagraphHashesBlob)
+		}
+		for _, sum := range sums {
+			if err := l.S.Blobs.Verify(sum); err != nil {
+				t.Errorf("%s: %s rev %d: %v", when, r.Metadata.Title, r.Rev, err)
+			}
+		}
+	}
+}
+
+func cleanUp(t *testing.T, l *Library) {
+	t.Helper()
+	if err := l.CleanUp(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCleanUpDeletedBooks: once the Trash no longer gives a book back, its
+// files and everything the library knows about it are deleted. What another
+// book needs too stays.
+func TestCleanUpDeletedBooks(t *testing.T) {
+	l, clock := newTestLib(t)
+	const day = 24 * time.Hour
+	shared := prose(61, 2, nil) // chapters that two books have in common
+	kept := ingest(t, l, epubBook("The Kept Book", uidA, append(prose(62, 3, nil), shared...)), "kept.epub", OutcomePublished).BookID
+	before := storedFiles(l)
+
+	secret := testbooks.EPUB(testbooks.Spec{Title: "Private Matters", Author: "Nobody Ellse", Language: "en",
+		UniqueID: "urn:isbn:9780306406157", Chapters: append(prose(63, 3, nil), shared...), Cover: true})
+	res, err := l.Ingest(IngestRequest{Data: secret, Filename: "private-file.epub", OriginPath: filepath.Join(t.TempDir(), "private-path", "private-file.epub"), CreatedBy: "watch_folder"})
+	if err != nil || res.Outcome != OutcomePublished {
+		t.Fatalf("%+v %v", res, err)
+	}
+	gone := res.BookID
+	if _, err := l.EditMetadata(gone, MetadataPatch{SeriesName: new("Private Series"), CoverImage: jpegCover(t, color.RGBA{200, 30, 30, 255})}); err != nil {
+		t.Fatal(err)
+	}
+	addDevice(t, l, "dev1")
+	addDevice(t, l, "dev2")
+	deliver(t, l, "dev1", gone) // still has the book when it is deleted
+	deliver(t, l, "dev2", gone)
+	deliver(t, l, "dev2", kept)
+	now := l.now().Format(time.RFC3339)
+	if _, err := l.S.DB.Exec(`UPDATE devices SET bound_at = ?`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.S.DB.Exec(`UPDATE device_books SET state = 'removed_on_kobo' WHERE device_id = 'dev2' AND book_id = ?`, gone); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{gone, kept} {
+		if _, err := l.RecordReadingState(l.S.DB, "dev1", id, ReadingState{Status: "Reading", LocationSource: "ch1.xhtml"}, `{"at": "`+id+`"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, book := range map[string]string{"/books/private-gone.epub": gone, "/books/kept.epub": kept} {
+		if _, err := l.S.DB.Exec(`INSERT INTO watched_files(path, size, mtime_ns, source_sha256, book_id, seen_at, missing_since) VALUES (?, 1, 1, '', ?, ?, ?)`, path, book, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Trash(gone, true); err != nil {
+		t.Fatal(err)
+	}
+
+	clock.advance(TrashDays*day - time.Minute)
+	cleanUp(t, l)
+	checkFiles(t, l, "in its last minute", gone)
+	if b, err := l.Book(nil, gone); err != nil || b.Rec.Metadata.Title != "Private Matters" {
+		t.Fatalf("deleted too early: %+v %v", b, err)
+	}
+
+	clock.advance(2 * time.Minute)
+	for range 2 { // the second time there is nothing left to do
+		cleanUp(t, l)
+		if after := storedFiles(l); !slices.Equal(after, before) {
+			t.Errorf("stored files: %d, want the %d of the kept book", len(after), len(before))
+		}
+		checkFiles(t, l, "after the clean-up", kept)
+		for _, line := range strings.Split(everything(t, l), "\n") {
+			if low := strings.ToLower(line); strings.Contains(low, "private") || strings.Contains(low, "ellse") || strings.Contains(low, "9780306406157") {
+				t.Errorf("still knows about the deleted book: %.300s", line)
+			}
+		}
+	}
+	if b, err := l.Book(nil, kept); err != nil || b.Status != "active" {
+		t.Errorf("the kept book: %+v %v", b, err)
+	}
+
+	// A Kobo that was away is still told to remove the book, and the ID is
+	// still known as one of the library's own.
+	if !l.IsHubBook(gone) {
+		t.Error("the ID of the deleted book is no longer known")
+	}
+	st, err := l.DeviceState(nil, "dev1")
+	if err != nil || len(st.Removals) != 1 || st.Removals[0].BookID != gone || st.Removals[0].ChangeSeq == 0 {
+		t.Fatalf("removals: %+v %v", st, err)
+	}
+	if err := ApplyEnvelope(l.S.DB, "dev1", LedgerEnvelope{BookID: gone, Kind: EnvRemove}, now); err != nil {
+		t.Fatal(err)
+	}
+	cleanUp(t, l)
+	var n int
+	if err := l.S.DB.QueryRow(`SELECT COUNT(*) FROM device_books WHERE book_id = ?`, gone).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d Kobos still listed for the deleted book, %v", n, err)
+	}
+	if err := l.Restore(gone); err == nil {
+		t.Error("restored a book that is gone")
+	}
+	if again := ingest(t, l, secret, "private-file.epub", OutcomePublished); again.BookID == gone || again.Rev != 1 {
+		t.Errorf("added again as %+v, want a new book", again)
+	}
+}
+
+// TestCleanUpRecords: records of what happened are kept for 30 days, and
+// questions until they are answered.
+func TestCleanUpRecords(t *testing.T) {
+	l, clock := newTestLib(t)
+	book := ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(1, 5, nil)), "harbor.epub", OutcomePublished).BookID
+	ask := func(seed uint64, name string) *IngestResult {
+		t.Helper()
+		return ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(seed, 5, nil)), name, OutcomeNeedsInput)
+	}
+	dismissed, waiting := ask(71, "dismissed.epub"), ask(72, "waiting.epub")
+	if _, err := l.ResolveIntake(dismissed.IntakeID, "dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	store.Event(l.S.DB, "", "", "test", "an old event")
+	addDevice(t, l, "paired")
+	addDevice(t, l, "unpaired")
+	addDevice(t, l, "never used")
+	deliver(t, l, "unpaired", book)
+	old := l.now().Format(time.RFC3339)
+	run := func(q string, args ...any) {
+		t.Helper()
+		if _, err := l.S.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(`UPDATE events SET at = ?`, old)
+	run(`UPDATE devices SET created_at = ?, bound_at = ?, last_contact_at = ?`, old, old, old)
+	run(`UPDATE devices SET revoked = 1 WHERE device_id = 'unpaired'`)
+	run(`UPDATE devices SET bound_at = NULL, last_contact_at = NULL, bind_deadline = ? WHERE device_id = 'never used'`, old)
+	run(`INSERT INTO kv(key, value) VALUES ('pending_pair:never used', '1')`)
+	for i, c := range []struct {
+		device string
+		acked  bool
+	}{{"paired", true}, {"paired", false}, {"paired", true}, {"unpaired", true}} {
+		run(`INSERT INTO sync_batches(batch_id, device_id, session_id, seq, envelopes_json, created_at, acked_at) VALUES (?, ?, 's', ?, '[]', ?, CASE WHEN ? THEN ? END)`,
+			fmt.Sprint("batch", i), c.device, i+1, old, c.acked, old)
+	}
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := l.S.DB.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	state := func() string {
+		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, batches %d, kv %d", count("events"), count("intake"), count("devices"), count("device_books"), count("sync_batches"), count("kv"))
+	}
+	clock.advance(30*24*time.Hour - time.Minute)
+	full := state()
+	cleanUp(t, l)
+	if got := state(); got != full {
+		t.Errorf("deleted too early: %s, want %s", got, full)
+	}
+	clock.advance(2 * time.Minute)
+	run(`INSERT INTO events(at, kind, detail) VALUES (?, 'test', 'a new event')`, l.now().Format(time.RFC3339))
+	cleanUp(t, l)
+	// Left are the new event, the question, the paired Kobo, and of its
+	// syncs the one it has not confirmed and the last one.
+	if got, want := state(), "events 1, intake 1, devices 1, ledger 0, batches 2, kv 0"; got != want {
+		t.Errorf("left: %s, want %s", got, want)
+	}
+	if rows, err := l.Intake(10); err != nil || len(rows) != 1 || rows[0].ID != waiting.IntakeID {
+		t.Fatalf("questions left: %+v %v", rows, err)
+	}
+	if res, err := l.ResolveIntake(waiting.IntakeID, "new"); err != nil || res.Outcome != OutcomePublished {
+		t.Errorf("answering the question that was left: %+v %v", res, err)
+	}
+	checkFiles(t, l, "after the clean-up", book)
+	if n := len(storedFiles(l)); n != len(blobsOf(t, l)) {
+		t.Errorf("%d stored files for %d that are needed", n, len(blobsOf(t, l)))
+	}
+}
+
+// blobsOf lists the files that the books in the library need.
+func blobsOf(t *testing.T, l *Library) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	books, err := l.Books(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range books {
+		revs, err := l.Revisions(b.BookID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range revs {
+			out[r.Source.SHA256], out[r.Artifact.SHA256] = true, true
+			if r.Cover != nil {
+				out[r.Cover.SHA256] = true
+			}
+			for _, sp := range r.ContentFingerprint.Spine {
+				out[sp.ParagraphHashesBlob] = true
+			}
+		}
+	}
+	return out
+}
+
+// TestCleanUpWhileAdding: a book may be added again by one program (ebsync
+// add) while another (the app) deletes its files. They are then stored again
+// before the book is published.
+func TestCleanUpWhileAdding(t *testing.T) {
+	l, _ := newTestLib(t)
+	file := epubBook("Come Back", uidA, prose(90, 3, nil))
+	first := ingest(t, l, file, "back.epub", OutcomePublished).BookID
+	if err := l.Trash(first, true); err != nil {
+		t.Fatal(err)
+	}
+	added := make(chan *IngestResult, 1)
+	err := l.tx(func(tx *sql.Tx) error { // the clean-up of the other program
+		go func() {
+			res, err := l.Ingest(IngestRequest{Data: file, Filename: "back.epub", ForceNew: true})
+			if err != nil {
+				t.Error(err)
+			}
+			added <- res
+		}()
+		// This one stores the new files, and then waits to publish.
+		for before := len(storedFiles(l)); len(storedFiles(l)) == before; {
+			time.Sleep(time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		for _, sum := range storedFiles(l) {
+			if err := l.S.Blobs.Remove(sum); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := <-added
+	if res == nil || res.Outcome != OutcomePublished {
+		t.Fatalf("%+v", res)
+	}
+	checkFiles(t, l, "added during a clean-up", res.BookID)
+}
+
+// TestCleanUpTriesAgain: a file that cannot be deleted now, as when it is
+// open on Windows, keeps its book on the list for the next time.
+func TestCleanUpTriesAgain(t *testing.T) {
+	l, clock := newTestLib(t)
+	var ids []string
+	for i, uid := range []string{uidA, uidB} {
+		id := ingest(t, l, epubBook(fmt.Sprint("Stubborn Book ", i), uid, prose(uint64(80+i), 3, nil)), "b.epub", OutcomePublished).BookID
+		if err := l.Trash(id, true); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	b, err := l.Book(nil, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A folder with something in it cannot be deleted like a file.
+	p := l.S.Blobs.Path(b.Rec.Artifact.SHA256)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clock.advance(31 * 24 * time.Hour)
+	if err := l.CleanUp(); err == nil {
+		t.Error("no word about a file that could not be deleted")
+	}
+	if _, err := l.Book(nil, ids[0]); err != nil {
+		t.Errorf("the book whose file is left: %v", err)
+	}
+	if _, err := l.Book(nil, ids[1]); err == nil {
+		t.Error("the other book was not deleted")
+	}
+	if err := os.RemoveAll(p); err != nil {
+		t.Fatal(err)
+	}
+	cleanUp(t, l)
+	if _, err := l.Book(nil, ids[0]); err == nil {
+		t.Error("the book was not deleted the second time")
+	}
+	if left := storedFiles(l); len(left) != 0 {
+		t.Errorf("%d files left", len(left))
+	}
+}

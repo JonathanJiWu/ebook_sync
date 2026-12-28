@@ -57,22 +57,29 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 	if parent != nil && parent.Rec.IdempotencyKey == idem {
 		return &IngestResult{Outcome: OutcomeDuplicate, BookID: bookID, Rev: parent.CurrentRev, Message: "This version is already in your library."}, nil
 	}
-	// Store blobs before the publishing transaction; orphans are harmless.
-	artSHA, err := l.S.Blobs.Put(art.Data)
+	// Store the files before the publishing transaction; one that no book
+	// names is harmless.
+	files := map[string][]byte{}
+	put := func(data []byte) (string, error) {
+		sum, err := l.S.Blobs.Put(data)
+		files[sum] = data
+		return sum, err
+	}
+	artSHA, err := put(art.Data)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := l.S.Blobs.Put(req.Data); err != nil {
+	if _, err := put(req.Data); err != nil {
 		return nil, err
 	}
 	for _, b := range r.Text.Blobs {
-		if _, err := l.S.Blobs.Put(b); err != nil {
+		if _, err := put(b); err != nil {
 			return nil, err
 		}
 	}
 	cover := keepCover
 	if cover == nil && r.Cover != nil {
-		if _, err := l.S.Blobs.Put(r.Cover.JPEG); err != nil {
+		if _, err := put(r.Cover.JPEG); err != nil {
 			return nil, err
 		}
 		cover = &model.Cover{ImageID: CoverImageID(bookID, r.Cover.SHA256), SHA256: r.Cover.SHA256, Width: r.Cover.Width, Height: r.Cover.Height, Generated: r.Cover.Generated}
@@ -140,7 +147,7 @@ func (l *Library) publishBuild(r *pipeline.Result, req IngestRequest, bookID str
 		}
 	}
 	rec.RevisionID = fmt.Sprintf("%s@%d", bookID, rec.Rev)
-	if err := l.commit(rec, r.Text, req.OriginPath, req.renderer, identityRows(r)); err != nil {
+	if err := l.commit(rec, r.Text, req.OriginPath, req.renderer, identityRows(r), files); err != nil {
 		return nil, err
 	}
 	msg := "Added to your library."
@@ -178,8 +185,9 @@ func identityRows(r *pipeline.Result) [][2]string {
 
 // commit is the publish point: one transaction inserts the revision,
 // supersedes the previous one, moves books.current_rev and appends a change.
-// An empty originPath or renderer leaves the book's as it is.
-func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath, renderer string, ids [][2]string) error {
+// An empty originPath or renderer leaves the book's as it is. files are the
+// files that were stored for the revision, by their sums.
+func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, originPath, renderer string, ids [][2]string, files map[string][]byte) error {
 	js, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -191,6 +199,15 @@ func (l *Library) commit(rec *model.RevisionRecord, text epub.TextFingerprint, o
 		coverSum, coverID = rec.Cover.SHA256, rec.Cover.ImageID
 	}
 	return l.tx(func(tx *sql.Tx) error {
+		// A clean-up by another program, which deletes files only in a
+		// transaction of its own, may have found one of them unused.
+		for sum, data := range files {
+			if !l.S.Blobs.Has(sum) {
+				if _, err := l.S.Blobs.Put(data); err != nil {
+					return err
+				}
+			}
+		}
 		if rec.Rev == 1 {
 			if _, err := tx.Exec(`INSERT INTO books(book_id, status, current_rev, created_at, updated_at, origin_path, title, sort_title, authors)
 				VALUES (?, 'active', 0, ?, ?, NULLIF(?, ''), ?, ?, ?)`, rec.BookID, now, now, originPath, rec.Metadata.Title, rec.Metadata.SortTitle, authors); err != nil {
@@ -295,7 +312,7 @@ func (l *Library) derive(b *Book, mutate func(rec *model.RevisionRecord) error) 
 }
 
 // commitDerived publishes a derived revision, carrying over text data.
-func (l *Library) commitDerived(rec *model.RevisionRecord, fromRev int) error {
+func (l *Library) commitDerived(rec *model.RevisionRecord, fromRev int, files map[string][]byte) error {
 	var mh string
 	var chars int
 	_ = l.S.DB.QueryRow(`SELECT minhash, text_chars FROM revisions WHERE book_id = ? AND rev = ?`, rec.BookID, fromRev).Scan(&mh, &chars)
@@ -303,5 +320,5 @@ func (l *Library) commitDerived(rec *model.RevisionRecord, fromRev int) error {
 	if tf.MinHash == nil {
 		tf.MinHash = make([]uint64, epub.MinHashSize)
 	}
-	return l.commit(rec, tf, "", "", nil)
+	return l.commit(rec, tf, "", "", nil, files)
 }

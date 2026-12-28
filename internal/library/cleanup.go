@@ -1,0 +1,224 @@
+package library
+
+import (
+	"database/sql"
+	"errors"
+	"io/fs"
+
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
+)
+
+// RecordDays is how long the library keeps records of what happened.
+const RecordDays = 30
+
+// CleanUp deletes what the library keeps for a time only: books that the
+// Trash no longer gives back, with their files, and old records of what
+// happened. Of such a book only the ID stays, so that a Kobo that was away
+// is still told to remove it.
+//
+// Files that no row of the database names are never deleted: the database
+// may be new, or an older copy put back.
+func (l *Library) CleanUp() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	before := model.FormatTime(now.AddDate(0, 0, -RecordDays))
+	changed := false
+	var failed error
+	// A file goes before the rows that name it: if the program stops in
+	// between, the next clean-up finds them again. Both are in one
+	// transaction, so that no other program (ebsync add) publishes a book
+	// with one of the files meanwhile.
+	err := l.tx(func(tx *sql.Tx) error {
+		list, err := findOver(tx, model.FormatTime(now), before)
+		if err != nil {
+			return err
+		}
+		if err := spareUsed(tx, list); err != nil {
+			return err
+		}
+		for _, o := range list {
+			if err := l.removeFiles(o.files); err != nil {
+				failed = errors.Join(failed, err)
+				continue
+			}
+			if err := o.forget(tx); err != nil {
+				return err
+			}
+			changed = true
+		}
+		return forgetRecords(tx, before)
+	})
+	if changed {
+		l.Changed()
+	}
+	return errors.Join(err, failed)
+}
+
+// over is something whose time is over: a book, or the record of a file that
+// arrived; with the stored files that go with it.
+type over struct {
+	bookID   string
+	intakeID int64
+	files    map[string]bool
+}
+
+// findOver lists the books whose time in the Trash ended before now, and the
+// files that arrived before the given time, unless they wait for an answer.
+func findOver(tx *sql.Tx, now, before string) ([]*over, error) {
+	var out []*over
+	rows, err := tx.Query(`SELECT b.book_id, r.record_json FROM books b JOIN revisions r ON r.book_id = b.book_id
+		WHERE b.status = 'trashed' AND b.restorable_until < ? ORDER BY b.book_id`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, record string
+		if err := rows.Scan(&id, &record); err != nil {
+			return nil, err
+		}
+		if len(out) == 0 || out[len(out)-1].bookID != id {
+			out = append(out, &over{bookID: id, files: map[string]bool{}})
+		}
+		eachSum(record, func(sum string) { out[len(out)-1].files[sum] = true })
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	arrived, err := tx.Query(`SELECT id, COALESCE(source_sha256, '') FROM intake WHERE at < ? AND outcome != ?`, before, OutcomeNeedsInput)
+	if err != nil {
+		return nil, err
+	}
+	defer arrived.Close()
+	for arrived.Next() {
+		o := &over{files: map[string]bool{}}
+		var sum string
+		if err := arrived.Scan(&o.intakeID, &sum); err != nil {
+			return nil, err
+		}
+		eachSum(sum, func(sum string) { o.files[sum] = true })
+		out = append(out, o)
+	}
+	return out, arrived.Err()
+}
+
+// spareUsed takes off the list the files that a book in the library, or a
+// question that waits for an answer, still needs.
+func spareUsed(tx *sql.Tx, list []*over) error {
+	going := map[string]bool{}     // books
+	takers := map[string][]*over{} // of each file
+	for _, o := range list {
+		if o.bookID != "" {
+			going[o.bookID] = true
+		}
+		for sum := range o.files {
+			takers[sum] = append(takers[sum], o)
+		}
+	}
+	if len(takers) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT book_id, record_json FROM revisions
+		UNION ALL SELECT '', source_sha256 FROM intake WHERE outcome = ? AND source_sha256 IS NOT NULL`, OutcomeNeedsInput)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, record string
+		if err := rows.Scan(&id, &record); err != nil {
+			return err
+		}
+		if going[id] {
+			continue
+		}
+		eachSum(record, func(sum string) {
+			for _, o := range takers[sum] {
+				delete(o.files, sum)
+			}
+			delete(takers, sum)
+		})
+	}
+	return rows.Err()
+}
+
+// eachSum calls found for every SHA-256 sum in a text.
+func eachSum(s string, found func(sum string)) {
+	run := 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) && (s[i]-'0' < 10 || s[i]-'a' < 6) {
+			run++
+			continue
+		}
+		if run == 64 {
+			found(s[i-64 : i])
+		}
+		run = 0
+	}
+}
+
+func (l *Library) removeFiles(files map[string]bool) error {
+	for sum := range files {
+		if err := l.S.Blobs.Remove(sum); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// forget deletes what the database knows about it.
+func (o *over) forget(tx *sql.Tx) error {
+	if o.bookID == "" {
+		_, err := tx.Exec(`DELETE FROM intake WHERE id = ?`, o.intakeID)
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM revisions WHERE book_id = ?`,
+		`DELETE FROM identifiers WHERE book_id = ?`,
+		`DELETE FROM events WHERE book_id = ?`,
+		`DELETE FROM intake WHERE book_id = ?`,
+		// A file that is still in the Kobo folder stays known, or it would
+		// be added again.
+		`DELETE FROM watched_files WHERE book_id = ? AND missing_since IS NOT NULL`,
+		`UPDATE books SET title = '', sort_title = '', authors = '', origin_path = NULL, push_policy = NULL, user_hold = NULL WHERE book_id = ?`,
+	} {
+		if _, err := tx.Exec(q, o.bookID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// forgetRecords deletes records from before the given time, and Kobos that
+// have not been paired since.
+func forgetRecords(tx *sql.Tx, before string) error {
+	const unpaired = `(SELECT device_id FROM devices WHERE (revoked = 1 AND COALESCE(last_contact_at, created_at) < ?1)
+		OR (bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?1))`
+	for _, q := range []string{
+		`DELETE FROM events WHERE at < ?1`,
+		// The last batch of a Kobo stays, and one it has not confirmed.
+		`DELETE FROM sync_batches WHERE created_at < ?1 AND (acked_at IS NOT NULL OR discarded = 1)
+			AND seq < (SELECT MAX(o.seq) FROM sync_batches o WHERE o.device_id = sync_batches.device_id)`,
+		`DELETE FROM sync_batches WHERE device_id IN ` + unpaired,
+		`DELETE FROM device_books WHERE device_id IN ` + unpaired,
+		`DELETE FROM reading_states WHERE device_id IN ` + unpaired,
+		`DELETE FROM kv WHERE substr(key, 1, 13) = 'pending_pair:' AND substr(key, 14) IN ` + unpaired,
+		`DELETE FROM kv WHERE substr(key, 1, 12) = 'manual_pair:' AND substr(key, 13) IN ` + unpaired,
+		`DELETE FROM devices WHERE device_id IN ` + unpaired,
+	} {
+		if _, err := tx.Exec(q, before); err != nil {
+			return err
+		}
+	}
+	// Of books that are gone, a Kobo keeps only what it must still remove.
+	for _, q := range []string{
+		`DELETE FROM device_books WHERE state != 'acked' AND book_id NOT IN (SELECT book_id FROM revisions)`,
+		`DELETE FROM reading_states WHERE book_id NOT IN (SELECT book_id FROM revisions)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
