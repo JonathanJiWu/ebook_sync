@@ -356,12 +356,12 @@ func TestDeliveryPolicies(t *testing.T) {
 	clock.advance(time.Hour)
 	ingest(t, l, epubBook("Policy Book", uidA, prose(7, 5, map[int]int{5: 2, 3: 1})), "p3.epub", OutcomePublished)
 	e = entryFor(t, l, dev, id)
-	if e.Policy != PolicyHoldReading || !strings.Contains(e.HoldReason, "ch3.xhtml") {
+	if e.Policy != PolicyHoldReading || e.HoldReason != "You're reading a chapter this update changes." {
 		t.Fatalf("CR3: %+v", e)
 	}
 	// Unknown location also holds.
 	state("Reading", "")
-	if e = entryFor(t, l, dev, id); e.Policy != PolicyHoldReading {
+	if e = entryFor(t, l, dev, id); e.Policy != PolicyHoldReading || !strings.Contains(e.HoldReason, "can't tell which chapter") {
 		t.Fatalf("CR3 unknown location: %+v", e)
 	}
 	// "Update now" overrides the hold for this revision.

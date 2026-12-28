@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
@@ -239,7 +238,7 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 	case "":
 		e.Policy, e.HoldReason = PolicyHoldReading, "You're reading this book, and ebook_sync can't tell which chapter you're on." // CR3
 	default:
-		e.Policy, e.HoldReason = PolicyHoldReading, fmt.Sprintf("You're reading a chapter this update changes (%s).", chapterName(rs.LocationSource)) // CR3
+		e.Policy, e.HoldReason = PolicyHoldReading, "You're reading a chapter this update changes." // CR3
 	}
 }
 
@@ -256,13 +255,6 @@ func (l *Library) waitingDiff(q store.Queryer, e *Entry) *model.Diff {
 		return nil
 	}
 	return epub.Diff(old.ContentFingerprint, cur.Rec.ContentFingerprint, old.ContentRev, old.Artifact.Format != cur.Rec.Artifact.Format, l.blobGetter())
-}
-
-func chapterName(src string) string {
-	if i := strings.LastIndexAny(src, "!/"); i >= 0 {
-		src = src[i+1:]
-	}
-	return src
 }
 
 // ManifestEntry is a book in a manifest (library-manifest.schema.json).
