@@ -11,7 +11,8 @@ your library.
 
 ## Build from source
 
-Building needs Go 1.26. The build is pure Go (no C compiler), so it cross-compiles for macOS,
+Building needs the Go version that [go.mod](../go.mod) names, or a newer one; Go 1.21 and later
+fetch it by themselves. The build is pure Go (no C compiler), so it cross-compiles for macOS,
 Windows and Linux.
 
 ```sh

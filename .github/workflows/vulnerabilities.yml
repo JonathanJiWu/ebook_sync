@@ -1,0 +1,30 @@
+name: Known vulnerabilities
+
+# Does ebook_sync use code with a published security hole? Asked every Monday,
+# and whenever a version changes. A failure means that Go or a library needs an
+# update; GitHub sends an e-mail about it. It holds up neither CI nor a release.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  push:
+    paths:
+      - go.mod
+      - go.sum
+      - third_party/**
+      - .github/workflows/vulnerabilities.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
