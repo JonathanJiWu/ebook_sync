@@ -367,6 +367,8 @@ Release tags must start with `v`. CI fails on any other tag, such as `1.0`, and 
 whose VERSION the script refuses, such as `v1.0`, with an error that says how to fix it: edit
 the release on github.com and change its tag to `vVERSION`.
 
+What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_TEST.md).
+
 | Plan acceptance test | Covered by | How far |
 |---|---|---|
 | AT-01 Onboarding | `hub.TestPairSyncUnpair`, `pairing.TestPairAndUnpair`, `e2e/ui.test.js` | Simulated: one `api_endpoint`, backups on both sides, first Sync delivers the welcome book; the app's setup steps in a browser |
@@ -424,6 +426,8 @@ the release on github.com and change its tag to `vVERSION`.
   while the store is down.
 - Every version of a book in the library is kept, with its files. (The plan keeps the last 5, or
   90 days of them.)
+- An update held back while you read goes out after 21 days without reading, not after 14
+  (section 5.4, CR3).
 - No version is withdrawn by itself (section 5.4) when its downloads keep breaking off. The app
   says so, and an earlier version can be restored by hand.
 - Requests with a wrong token are refused, but neither counted nor slowed down (section 7.2, T5
@@ -433,11 +437,13 @@ the release on github.com and change its tag to `vVERSION`.
 - Sharing books to the installed app works on Android, not on an iPhone or iPad (iOS does not
   let web apps receive shares), and is not yet tested on a real phone: the tests post the books
   as Android's Share menu does.
-- Not implemented yet: endpoint-reset alerts (AT-27), firewall checks (AT-17), keeping a Kobo
-  syncing when this computer's address changes (the app only warns; AT-26), trusted-network
-  detection, merging and splitting books, watching `~/Downloads`, and the
-  Phase 2 and 3 features (automatic re-download, quick-send, highlight export). Running online
-  (`ebsync host`) stands in for the plan's HTTPS endpoint and relay.
+- Not implemented yet: endpoint-reset alerts (AT-27), firewall checks (AT-17), a log of the
+  requests and fields that ebook_sync does not know, as a sign that Kobo changed its sync (`-v`
+  logs every request), a switch that only passes on what the Kobo asks the store (unpair instead),
+  keeping a Kobo syncing when this computer's address changes (the app only warns; AT-26),
+  trusted-network detection, merging and splitting books, watching `~/Downloads`, and the Phase 2
+  and 3 features (automatic re-download, quick-send, highlight export). Running online (`ebsync
+  host`) stands in for the plan's HTTPS endpoint and relay.
 
 ## Documents
 
@@ -445,6 +451,7 @@ the release on github.com and change its tag to `vVERSION`.
 |---|---|
 | [`README.md`](../README.md) | What ebook_sync is, and how to set it up and use it |
 | [`docs/SAFETY.md`](SAFETY.md) | What ebook_sync changes on a Kobo, how it checks its work, what can still go wrong, how to undo it, and how to recover a Kobo |
+| [`docs/KOBO_TEST.md`](KOBO_TEST.md) | The first tries with a real Kobo: what to do, what should happen, and what to write down |
 | [`docs/ONLINE.md`](ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, using it on a phone, the address check, security, moving from the Windows app |
 | [`docs/PRODUCT_PLAN.md`](PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
 | [`docs/releases/`](releases/) | Release notes, one file per version tag, which CI publishes with the release, and a draft of the next ones |

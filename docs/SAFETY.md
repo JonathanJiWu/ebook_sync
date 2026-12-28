@@ -60,7 +60,8 @@ file, a bad firmware update and, rarely, a bad book.
 ## What can still go wrong
 
 - **It has not been tested on a real Kobo.** Everything above runs against a simulated Kobo and
-  store (see [Verification](DEVELOPMENT.md#verification)).
+  store (see [Verification](DEVELOPMENT.md#verification)). If you want to be the first to try it,
+  [this list](KOBO_TEST.md) says what to do, step by step, and what should happen.
 - **A book can crash the Kobo's reader.** That has happened with other tools and with books copied
   by hand: a Kobo Sage that kept restarting because of one book, and a Libra 2 restarted by its
   watchdog while opening a KEPUB with a huge table of contents. The checks above make this less
