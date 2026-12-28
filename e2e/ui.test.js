@@ -133,6 +133,11 @@ function conf() {
 
 const card = (title) => page.locator("#books .card", { hasText: title });
 
+// endRoutes takes away what a test put between the page and the hub. It waits
+// for the answers that are on their way: Playwright gives those by itself when
+// it does not, and then fails the file, not a test, when they arrive.
+const endRoutes = () => page.unrouteAll({ behavior: "wait" });
+
 async function shot(name, opts) {
   fs.mkdirSync(OUT, { recursive: true });
   await page.waitForTimeout(250);
@@ -374,7 +379,7 @@ describe("ebook_sync app", () => {
     await page.locator("#upload-list li.bad", { hasText: "Atlas.epub" }).locator(".up-msg", { hasText: "Larger than 1 MB" }).waitFor();
     page.off("request", count);
     assert.equal(sent, 0);
-    await page.unroute("**/api/state");
+    await endRoutes();
     await page.evaluate(() => refresh());
   });
 
@@ -613,7 +618,7 @@ describe("ebook_sync app", () => {
     });
     const end = Date.now();
     await until(() => last > end - 100 && !now, 5000, "a look after the last change");
-    await page.unroute("**/api/state");
+    await endRoutes();
     assert.ok(looks >= 3, `${looks} looks in two seconds`);
     assert.equal(most, 1, "an older answer could replace a newer one");
   });
