@@ -125,6 +125,10 @@ real Kobos, and it hasn't been yet. Here is what we know:
   make that less likely.
 - **While ebook_sync isn't running, your Kobo can't sync,** not even with the Kobo store. Store
   purchases arrive at the next Sync that works.
+- **At home, what your Kobo and your PC send each other is not encrypted,** and that includes the
+  Kobo's sign-in to the Kobo store. Use a Wi-Fi that has a password and that you trust, and keep
+  the Kobo's Wi-Fi off elsewhere. With a
+  [home server](#use-it-from-anywhere-with-a-home-server), the connection is encrypted.
 - **A Kobo software update may undo the pairing.** The Kobo then syncs with the Kobo store as
   before. Pair it again.
 - **Don't sign out of your Kobo or reset it to fix a sync problem:** that erases books and notes

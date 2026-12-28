@@ -68,6 +68,12 @@ file, a bad firmware update and, rarely, a bad book.
   likely, not impossible. See [If the Kobo is stuck](#if-the-kobo-is-stuck-or-will-not-start).
 - **The Kobo syncs through this computer.** While ebook_sync is not running, Sync fails, store
   purchases included. They arrive with the next Sync that works.
+- **At home, the connection is not encrypted.** A Kobo talks to its store over https, but to
+  ebook_sync on your PC over plain http. Someone who can record the traffic on that Wi-Fi can read
+  the books that go over it, and the Kobo's sign-in to the store, which may let them use the store
+  in your name for a while. So use a Wi-Fi that has a password and that you trust, and keep the
+  Kobo's Wi-Fi off elsewhere: a paired Kobo looks for your PC's address on any network. With
+  [a home server](ONLINE.md) the connection is encrypted, wherever the Kobo is.
 - **A firmware update can set `api_endpoint` back** to the store. The Kobo then syncs with the store
   as before; pair it again.
 - **After unpairing,** the Kobo's next Sync with the store sends a sync token that ebook_sync

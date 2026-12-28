@@ -192,7 +192,10 @@ every minute. It adds a new or changed file once that has been the same for two 
 - **The Kobo endpoint is plain HTTP on your local network** (the Kobo is not given a certificate
   in this phase). Its URL carries a 256-bit token. The hub stores only the token's SHA-256 and
   binds it to the first Kobo that uses it (`X-Kobo-Deviceid`, within 7 days of pairing). Pairing
-  again revokes the old token. Use it on a network you trust; HTTPS is a later phase (AT-30).
+  again revokes the old token. Someone who records the network's traffic can read the token, the
+  books, and the Kobo's sign-in to the store, which passes through the hub (plan section 7.2, T2).
+  So use it on a network you trust ([SAFETY.md](SAFETY.md#what-can-still-go-wrong) tells users);
+  HTTPS is a later phase (AT-30). `ebsync host` has https.
 - **Store traffic** is forwarded to the store unchanged. The hub does not store or log the Kobo's
   store credentials. Hub book IDs are removed from analytics and collection requests before they
   are forwarded, so the store does not learn about your own books.

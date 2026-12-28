@@ -29,6 +29,8 @@ Getting started
      new and not signed. Click "More info", then "Run anyway".
    - When Windows asks whether ebsync may use the network, allow it on
      private networks. That is how your Kobo reaches this computer.
+   - Use a Wi-Fi that has a password and that you trust: what the Kobo and
+     this computer send each other is not encrypted.
 
 3. Follow the setup in the app:
    - Connect the Kobo with its USB cable and tap Connect on the Kobo.
