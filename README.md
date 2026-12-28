@@ -91,7 +91,8 @@ PDFs aren't supported: copy them to the Kobo over USB, as before.
   → Network profile type: **Private**.
 - If you clicked Cancel when Windows asked about network access, allow ebsync in Windows Security
   → Firewall & network protection → Allow an app through firewall.
-- Look at **Activity** in ebook_sync: it says what happened at each Sync.
+- Look at ebook_sync: the top of the page says when your Kobo last synced, and **Activity** lists
+  what happened.
 
 `README-Windows.txt` in the zip has more tips.
 

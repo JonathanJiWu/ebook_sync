@@ -30,7 +30,7 @@ step belongs to. The plan has exact limits for each.
 |---|---|---|---|
 | 1 | [Pair the Kobo](../README.md#set-it-up). Before you eject it, open `.kobo\Kobo\Kobo eReader.conf` on it with Notepad | One line begins with `api_endpoint=`, and has this computer's address. Next to the file is a copy with `.ebsync-` in its name | AT-01 |
 | 2 | Eject the Kobo, wait for its Home screen, and tap **Sync** | A short welcome book arrives, and opens. My Books still has all your books, and three books from the store open | AT-01 |
-| 3 | Restart the Kobo. Let it sleep, and wake it. Turn its Wi-Fi off and on. Tap **Sync** after each | Each Sync is listed in ebook_sync under Activity | AT-02 |
+| 3 | Restart the Kobo. Let it sleep, and wake it. Turn its Wi-Fi off and on. Tap **Sync** after each | After each, the top of ebook_sync says "Last Sync just now" | AT-02 |
 | 4 | Add the EPUB, and tap **Sync** | Within a minute it is in My Books with its cover, title and author. Its pages turn quickly, you can highlight across the end of a page, and the Kobo shows the time left in the chapter | AT-03 |
 | 5 | Put the Kindle file and `Test.txt` in your Kobo folder, and tap **Sync** | Both open. The list of contents leads to the right places, the pictures are there, and no letter looks wrong | AT-04, AT-06 |
 | 6 | In the text book, highlight a sentence in Chapter 1 and one in Chapter 2. Stay in Chapter 2, close the book, and tap **Sync** | In ebook_sync, the book's window says that you are reading it, and how far you are | H9 |

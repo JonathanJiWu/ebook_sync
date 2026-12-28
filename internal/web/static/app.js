@@ -50,8 +50,7 @@ function button(label, onclick, cls, extra) {
 // show makes the inside of box look like kids, and changes only what differs.
 // A change elsewhere then does not disturb the person at this page: controls
 // keep the focus, lists they opened stay open, pictures do not flicker, and a
-// screen reader reads only what is new. Elements in a list have a data-id,
-// which tells them apart.
+// screen reader reads only what is new.
 function show(box, ...kids) {
   const next = nodes(kids);
   const ids = new Set(next.map(idOf).filter(Boolean));
@@ -66,6 +65,7 @@ function show(box, ...kids) {
   for (const n of next) {
     const id = idOf(n);
     const o = id ? old.get(id) : at;
+    old.delete(id);
     if (!o || o.nodeName !== n.nodeName || idOf(o) !== id) {
       box.insertBefore(n, at);
       continue;
@@ -81,7 +81,10 @@ function show(box, ...kids) {
   }
 }
 
-const idOf = (n) => (n.dataset && n.dataset.id) || "";
+// idOf tells an element from those beside it: its data-id, or what a button
+// says. A button that says something else does something else, and must not have
+// the focus of the one before it: a second press of the key would use it.
+const idOf = (n) => (n.dataset && n.dataset.id) || (n.classList && n.classList.contains("btn") && n.textContent) || "";
 const HANDLERS = ["onclick", "onchange", "oninput", "onsubmit"];
 const looks = new WeakMap(); // what a book's card was made from
 
@@ -137,13 +140,20 @@ function goTo(part, block = "start") {
 
 let offline = false;
 
+// api asks the hub for something, or to do something. Every answer of the hub
+// is JSON, and says in "error" what went wrong. Another one comes from what is
+// between: the proxy in front of a server has words of its own, most of all
+// while the server is away.
 async function api(method, path, body, headers) {
   const reading = method === "GET";
   const opt = { method, headers: { "X-EBS": "1", ...(headers || {}) } };
   // A computer that went to sleep never answers.
   if (reading && AbortSignal.timeout) opt.signal = AbortSignal.timeout(60000);
-  if (body instanceof Blob || body instanceof ArrayBuffer) opt.body = body;
-  else if (body !== undefined) {
+  if (body instanceof Blob) {
+    // Else a folder that was dropped here looks like a hub that is away.
+    await body.slice(0, 1).arrayBuffer().catch(() => { throw new Error("It could not be read. If it is a folder, drop the books in it instead."); });
+    opt.body = body;
+  } else if (body !== undefined) {
     opt.body = JSON.stringify(body);
     opt.headers["Content-Type"] = "application/json";
   }
@@ -151,24 +161,53 @@ async function api(method, path, body, headers) {
   try {
     r = await fetch(path, opt);
     data = await r.json().catch((e) => {
-      if (reading && r.ok) throw e; // the answer was cut off
+      if (r.ok) throw e; // or it was cut off
       return {};
     });
+    if (r.status >= 500 && !data.error) throw new Error("the hub is away");
   } catch {
     setOffline(true);
     throw Object.assign(new Error("ebook_sync is not answering. Is it still running?"), { offline: true });
   }
   setOffline(false);
-  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { status: r.status, data });
+  if (!r.ok) throw Object.assign(new Error(data.error || strange(r)), { status: r.status, data });
   return data;
+}
+
+// strange names a refusal that is not the hub's own.
+function strange(r) {
+  if (r.status === 413) return "The proxy in front of ebook_sync does not let files of this size through.";
+  return `A proxy in front of ebook_sync answered in its place: ${[r.status, r.statusText].filter(Boolean).join(" ")}.`;
 }
 
 function setOffline(v) {
   if (offline === v) return;
   offline = v;
   $("#offline").hidden = !v;
-  if (v) retryWhileOffline();
-  else scheduleRefresh();
+  if (v) {
+    retryWhileOffline();
+    return;
+  }
+  follow();
+  scheduleRefresh();
+}
+
+// follow keeps a connection open on which the hub tells that something
+// changed. A browser has at most six connections to one address, for all its
+// tabs together: a tab that nobody sees lets go of its own, or the app would
+// not open in the seventh. The browser itself connects again after a break,
+// but not after an answer that is an error.
+let news = null;
+function follow() {
+  if (document.hidden) {
+    if (news) news.close();
+    news = null;
+    return;
+  }
+  if (news && news.readyState !== EventSource.CLOSED) return;
+  news = new EventSource("/api/events");
+  news.onmessage = news.onopen = scheduleRefresh;
+  news.onerror = () => { refresh(); };
 }
 
 function retryWhileOffline() {
@@ -194,7 +233,7 @@ function toast(msg, kind, action) {
     el("span", {}, msg),
     action ? button(action.label, () => { close(); action.run(); }, "link") : null,
     error ? button("Close", close, "link") : null);
-  placeToasts();
+  keepInFront();
   box.append(t);
   if (error) return;
   let timer = null;
@@ -216,27 +255,38 @@ function toast(msg, kind, action) {
   wait();
 }
 
-// placeToasts keeps the messages in front: an open dialog covers everything
-// outside it, and nothing there can be read out or clicked.
-function placeToasts() {
-  const at = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
-  if ($("#toasts").parentNode !== at) at.append($("#toasts"));
+// keepInFront keeps the messages in front, and the word that the hub is not
+// answering: an open dialog covers everything outside it, and nothing there can
+// be read out or clicked.
+function keepInFront() {
+  const at = [...document.querySelectorAll("dialog[open]")].pop();
+  const toasts = $("#toasts"), away = $("#offline");
+  if (toasts.parentNode !== (at || document.body)) (at || document.body).append(toasts);
+  if (!at) {
+    if (away.previousElementSibling !== $(".topbar")) $(".topbar").after(away);
+    return;
+  }
+  const bar = $(".sheet-bar", at); // which stays in view
+  if (away.parentNode === (bar || at.firstElementChild)) return;
+  if (bar) bar.append(away);
+  else at.firstElementChild.prepend(away);
 }
 
 // openDialog and the close event of every dialog keep the messages in front.
 function openDialog(d) {
   d.showModal();
-  placeToasts();
+  keepInFront();
 }
 
 // sentence makes a sentence of a message of the hub.
 function sentence(msg) {
-  const s = msg.charAt(0).toUpperCase() + msg.slice(1);
+  const s = msg.startsWith("ebook_sync") ? msg : msg.charAt(0).toUpperCase() + msg.slice(1);
   return /[.!?…]$/.test(s) ? s : `${s}.`;
 }
 
 function fail(e) {
-  if (!e.offline) toast(sentence(e.message), "error");
+  if (e.offline) toast("That did not work: ebook_sync is not answering.");
+  else toast(sentence(e.message), "error");
 }
 
 function ago(ts) {
@@ -308,7 +358,8 @@ function closeOnBackdrop(d, close) {
   let began = false;
   d.addEventListener("pointerdown", (e) => { began = beside(e); });
   d.addEventListener("click", (e) => {
-    if (began && beside(e)) close();
+    // The second click of two at once was meant for what the first one opened.
+    if (began && e.detail < 2 && beside(e)) close();
     began = false;
   });
 }
@@ -456,7 +507,9 @@ function renderMode() {
 async function signOut() {
   try {
     await api("POST", "/api/signout");
-  } catch { /* signed out anyway */ }
+  } catch (e) {
+    if (e.status !== 401) return fail(e); // or it was signed out already
+  }
   location.assign("/");
 }
 
@@ -1020,9 +1073,14 @@ const koboFiles = (() => {
     // The next pairing starts a new chain of copies.
     for (const r of plan.retire || []) await rename(cur.dir, r.from, r.to).catch(() => {});
     // The Kobo is unpaired even if the server does not hear of it: it no
-    // longer syncs with it.
-    await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from }).catch(() => {});
-    return { ...plan, saved };
+    // longer syncs with it. But its old address still works there.
+    let warning = "";
+    try {
+      await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from });
+    } catch {
+      warning = "The Kobo is unpaired, but the server did not take note of it. Use “Forget this Kobo” to end the pairing there too.";
+    }
+    return { ...plan, saved, warning };
   }
 
   return { supported, choose, inspect, pair, unpair };
@@ -1167,7 +1225,8 @@ const browserPairUI = (() => {
         : ["No copy was found on the Kobo, so its sync address was set back to the Kobo store's, ", el("code", {}, r.endpoint), "."];
       results.replaceChildren(el("div", { class: "success" }, icon("check"),
         el("div", {}, el("strong", {}, "Unpaired. "), how,
-          el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`))));
+          el("p", {}, `${ejectHow()}. The Kobo then syncs with the Kobo store again.`),
+          r.warning ? el("p", { class: "note warn" }, r.warning) : null)));
       // Unpairing the last Kobo brings back the setup steps, which this
       // message moves into: keep it in view.
       await refresh();
@@ -1540,8 +1599,9 @@ async function deleteBook(b) {
 
 // ---- book detail ----
 
-// detail is the book in the window. form holds the words its form began with.
-const detail = { id: null, form: null };
+// detail is the book in the window. form holds the words its form began with,
+// and saving those that are on their way to the hub.
+const detail = { id: null, form: null, saving: null };
 const FIELDS = ["title", "authors", "series", "index"];
 
 async function openDetail(id) {
@@ -1550,13 +1610,15 @@ async function openDetail(id) {
   await loadDetail(id, false);
 }
 
+const formHas = (words) => FIELDS.every((f) => $(`#f-${f}`).value === words[f]);
+
 // unsaved tells whether the form has words that are not saved.
 function unsaved() {
-  return !!detail.form && FIELDS.some((f) => $(`#f-${f}`).value !== detail.form[f]);
+  return !!detail.form && !formHas(detail.form);
 }
 
 async function closeDetail() {
-  if (unsaved()) {
+  if (unsaved() && !(detail.saving && formHas(detail.saving))) {
     const yes = await ask({ title: "Close without saving?", body: ["What you changed in this book's details is not saved yet."],
       ok: "Close without saving", cancel: "Keep editing", danger: true });
     if (!yes) return;
@@ -1734,7 +1796,8 @@ function formProblem(msg, field) {
 // saveForm saves the details that were edited, and only those.
 async function saveForm(id, sep) {
   const now = Object.fromEntries(FIELDS.map((f) => [f, $(`#f-${f}`).value]));
-  const edited = (f) => now[f] !== detail.form[f];
+  const { form } = detail, title = $("#detail-title").textContent;
+  const edited = (f) => now[f] !== form[f];
   const patch = {};
   if (edited("title")) {
     patch.title = now.title.trim();
@@ -1758,20 +1821,29 @@ async function saveForm(id, sep) {
     toast("Nothing was changed");
     return;
   }
+  // The window may be closed before the answer comes, and show another book.
+  const same = () => detail.form === form;
+  detail.saving = now;
   try {
     const rec = await api("POST", `/api/books/${id}/metadata`, patch);
-    detail.form = now;
+    if (same()) detail.form = now;
     toast(rec && rec.rev ? `Saved as version ${rec.rev}` : "Saved", "ok");
     scheduleRefresh();
   } catch (e) {
-    if (!e.offline) formProblem(sentence(e.message));
+    if (same()) formProblem(sentence(e.message));
+    else toast(`The changes to “${title}” were not saved. ${sentence(e.message)}`, "error");
+  } finally {
+    if (detail.saving === now) detail.saving = null;
   }
 }
 
 // ---- adding books ----
 
+let adding = 0; // how many lots of books are being added
+
 async function upload(files) {
   if (!files.length) return;
+  adding++;
   $("#uploads").hidden = false;
   const limit = state ? state.limits.max_upload_mb : 200;
   for (const f of files) {
@@ -1788,6 +1860,7 @@ async function upload(files) {
       finishUpload(row, "bad", e.message);
     }
   }
+  adding--;
   scheduleRefresh();
 }
 
@@ -1808,11 +1881,15 @@ function finishUpload(row, kind, text) {
   $(".up-icon", row).replaceChildren(icon({ ok: "check", info: "check", warn: "alert", bad: "x" }[kind]));
   $(".up-msg", row).textContent = text;
   if (kind === "ok" || kind === "info") {
-    setTimeout(() => {
+    setTimeout(() => keepFocus(() => {
       row.remove();
       if (!$("#upload-list").children.length) $("#uploads").hidden = true;
-    }, 9000);
+    }), 9000);
+    return;
   }
+  // The list may have been closed since the file was sent.
+  if (!row.isConnected) $("#upload-list").prepend(row);
+  $("#uploads").hidden = false;
 }
 
 function setupDragAndDrop() {
@@ -1910,7 +1987,7 @@ function openSettings() {
 }
 
 // settingsProblem says what is wrong with the settings, at the field it is
-// about.
+// about, if it is about one.
 function settingsProblem(msg, field) {
   for (const f of ["#set-folder", "#set-cap"]) {
     $(f).removeAttribute("aria-invalid");
@@ -1918,7 +1995,7 @@ function settingsProblem(msg, field) {
   }
   $("#set-error").textContent = msg;
   $("#set-error").hidden = !msg;
-  if (!msg) return;
+  if (!field) return;
   $(field).setAttribute("aria-invalid", "true");
   $(field).setAttribute("aria-describedby", "set-error");
   $(field).focus();
@@ -1952,7 +2029,7 @@ async function saveSettings(e) {
     toast("Settings saved", "ok");
     scheduleRefresh();
   } catch (x) {
-    settingsProblem(sentence(x.message), online() ? "#set-cap" : "#set-folder");
+    settingsProblem(sentence(x.message), x.offline ? null : online() ? "#set-cap" : "#set-folder");
   }
 }
 
@@ -1979,10 +2056,10 @@ document.addEventListener("DOMContentLoaded", () => {
     upload([...e.target.files]);
     e.target.value = "";
   });
-  $("#uploads-close").addEventListener("click", () => {
+  $("#uploads-close").addEventListener("click", () => keepFocus(() => {
     $("#upload-list").replaceChildren();
     $("#uploads").hidden = true;
-  });
+  }));
   // Tells the CSS how tall the upload tray is, so that messages sit above it
   // and it does not hide what has the focus.
   new ResizeObserver(() => {
@@ -2003,22 +2080,34 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#settings-cancel").addEventListener("click", () => $("#settings").close());
   $("#set-folder-open").addEventListener("click", () => openFolder("kobo_folder"));
   $("#detail-close").addEventListener("click", closeDetail);
-  $("#detail").addEventListener("cancel", (e) => { // the Escape key
+  // The Escape key closes the window by itself, but not over unsaved words. It
+  // is stopped before it does: a browser heeds only the first objection to a
+  // window's cancel event, so a key that is held down would close it.
+  $("#detail").addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing || !unsaved()) return;
+    e.preventDefault();
+    if (!e.repeat) closeDetail();
+  });
+  $("#detail").addEventListener("cancel", (e) => { // a phone's Back gesture
     // A file chooser that is cancelled in the window sends one, too.
     if (e.target !== e.currentTarget || !unsaved()) return;
     e.preventDefault();
     closeDetail();
   });
-  $("#detail").addEventListener("close", () => { detail.id = detail.form = null; });
+  $("#detail").addEventListener("close", () => { detail.id = detail.form = detail.saving = null; });
   closeOnBackdrop($("#detail"), closeDetail);
   closeOnBackdrop($("#settings"), () => $("#settings").close());
-  for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", placeToasts);
+  for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", keepInFront);
   setupDragAndDrop();
 
-  const es = new EventSource("/api/events");
-  es.onmessage = scheduleRefresh;
-  es.onopen = scheduleRefresh;
-  es.onerror = () => { refresh(); };
+  const catchUp = () => {
+    follow();
+    if (!document.hidden) refresh();
+  };
+  document.addEventListener("visibilitychange", catchUp);
+  // Unsaved words, and books that are on their way, would be lost.
+  window.addEventListener("beforeunload", (e) => { if (unsaved() || adding) e.preventDefault(); });
+  setInterval(catchUp, 60000);
+  follow();
   refresh();
-  setInterval(refresh, 60000);
 });

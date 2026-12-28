@@ -5,11 +5,13 @@
 // the Kobo's USB drive: the folder picker returns a folder there that holds
 // a copy of a fake Kobo's files.
 //
+// Everything goes through a proxy, as on a server that others can reach.
+//
 // Run from the repository root (needs Go and Playwright):
 //   node --test e2e/online.test.js
 // Screenshots go to $E2E_SCREENSHOTS/online (default: a temporary folder).
 
-const { describe, it, before, after } = require("node:test");
+const { describe, it, before, beforeEach, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFile, execFileSync, spawn } = require("node:child_process");
 const { promisify } = require("node:util");
@@ -32,7 +34,10 @@ const KOBO_FILES = [".kobo/version", ".kobo/KoboReader.sqlite", ".kobo/Kobo/Kobo
 let origin = "";
 let hub = null;
 let hubOut = "";
+let hubPort = 0;
 let store = null;
+let proxy = null;
+let away = false; // the server is stopped, and the proxy says so
 let browser = null;
 let context = null;
 let page = null;
@@ -78,6 +83,45 @@ function startStore() {
     res.end(body);
   });
   return new Promise((resolve) => store.listen(0, "127.0.0.1", () => resolve(store.address().port)));
+}
+
+// startProxy runs a stand-in for the proxy in front of a server. It passes
+// everything on to the hub, and has its own words for a hub that is away.
+function startProxy(port) {
+  proxy = http.createServer((req, res) => {
+    const on = http.request({ host: "127.0.0.1", port: hubPort, method: req.method, path: req.url, headers: req.headers, agent: false }, (r) => {
+      res.writeHead(r.statusCode, r.headers);
+      r.on("error", () => res.destroy());
+      r.pipe(res);
+    });
+    on.on("error", () => {
+      if (res.headersSent) return res.destroy();
+      res.writeHead(502, { "Content-Type": "text/html" });
+      res.end("<html><h1>502 Bad Gateway</h1></html>");
+    });
+    res.on("close", () => on.destroy());
+    req.pipe(on);
+  });
+  return new Promise((resolve) => proxy.listen(port, "127.0.0.1", resolve));
+}
+
+async function startHub() {
+  hubOut = "";
+  hub = spawn(exe("ebsync"), ["--data", dirs.data, "host"], {
+    env: { ...process.env, EBSYNC_PUBLIC_URL: origin, EBSYNC_PASSWORD: PASSWORD, PORT: String(hubPort) },
+  });
+  hub.stdout.on("data", (b) => { hubOut += b; });
+  hub.stderr.on("data", (b) => { hubOut += b; });
+  await until(() => /is running online/.test(hubOut), 15000, "the server to start");
+}
+
+const hubRuns = () => hub && hub.exitCode === null && hub.signalCode === null;
+
+async function stopHub() {
+  if (!hubRuns()) return;
+  const exited = new Promise((r) => hub.once("exit", r));
+  hub.kill("SIGINT");
+  await exited;
 }
 
 // kobo runs kobosim on the fake Kobo, whose settings file is a copy of the
@@ -137,7 +181,9 @@ async function chooseKobo(status) {
 
 before(async () => {
   const port = await freePort();
+  hubPort = await freePort();
   origin = `http://127.0.0.1:${port}`;
+  await startProxy(port);
   const storePort = await startStore();
   for (const [name, pkg] of [["ebsync", "./cmd/ebsync"], ["kobosim", "./internal/kobosim/cmd/kobosim"], ["mkfixtures", "./internal/testbooks/cmd/mkfixtures"]]) {
     execFileSync("go", ["build", "-ldflags", "-X main.version=e2e", "-o", exe(name), pkg], { cwd: ROOT, stdio: "inherit" });
@@ -148,12 +194,7 @@ before(async () => {
   fs.writeFileSync(path.join(dirs.data, "config.json"), JSON.stringify({
     upstream: `http://127.0.0.1:${storePort}`, new_book_cap: 5, welcome_book: true, social_enabled: true,
   }));
-  hub = spawn(exe("ebsync"), ["--data", dirs.data, "host"], {
-    env: { ...process.env, EBSYNC_PUBLIC_URL: origin, EBSYNC_PASSWORD: PASSWORD, PORT: String(port) },
-  });
-  hub.stdout.on("data", (b) => { hubOut += b; });
-  hub.stderr.on("data", (b) => { hubOut += b; });
-  await until(() => /is running online/.test(hubOut), 15000, "the server to start");
+  await startHub();
 
   browser = await chromium.launch();
   context = await browser.newContext({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2 });
@@ -170,7 +211,7 @@ before(async () => {
   });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
   page.on("response", (r) => {
-    if (r.status() < 400 || (signedOut && r.status() === 401)) return;
+    if (r.status() < 400 || (signedOut && r.status() === 401) || (away && r.status() === 502)) return;
     const key = `${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`;
     const i = allowedFailures.indexOf(key);
     if (i >= 0) allowedFailures.splice(i, 1); // each one expected once
@@ -180,14 +221,19 @@ before(async () => {
 
 after(async () => {
   if (browser) await browser.close();
-  if (hub && hub.exitCode === null) {
-    const exited = new Promise((r) => hub.once("exit", r));
-    hub.kill("SIGINT");
-    await exited;
-  }
+  await stopHub();
+  if (proxy) proxy.close();
   if (store) store.close();
   if (process.env.E2E_KEEP) console.log("kept", tmp);
   else fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+});
+
+// A test that failed may have left the server stopped, or a window open: the
+// next one starts afresh.
+beforeEach(async () => {
+  if (!hubRuns()) await startHub();
+  away = false;
+  await page.evaluate(() => { for (const d of document.querySelectorAll("dialog[open]")) d.close(); });
 });
 
 describe("ebook_sync online", () => {
@@ -360,7 +406,71 @@ describe("ebook_sync online", () => {
       /^The disk with your library is almost full/, "the disk of a server can be full too");
   });
 
+  it("says when the server is away, and comes back by itself", async () => {
+    away = true;
+    const offline = page.locator("#offline");
+    await stopHub();
+    await offline.waitFor({ timeout: 15000 });
+    assert.match(await offline.innerText(), /The ebook_sync server is not answering/);
+    await page.setInputFiles("#file-input", path.join(dirs.books, "The Lighthouse Keeper.epub"));
+    await page.locator("#upload-list .up.bad", { hasText: "ebook_sync is not answering." }).waitFor();
+    await page.locator("#books .card", { hasText: "Winter Orchard" }).click();
+    await page.locator(".toast", { hasText: "That did not work: ebook_sync is not answering." }).waitFor();
+    await shot("07-away");
+    await page.locator(".toast", { hasText: "That did not work" }).waitFor({ state: "detached" });
+    await page.click("#sign-out");
+    await page.locator(".toast", { hasText: "That did not work: ebook_sync is not answering." }).waitFor();
+    assert.equal(await page.locator("#books .card").count(), 4, "signing out did not work, and the page does not look as if it had");
+    await startHub();
+    await offline.waitFor({ state: "hidden", timeout: 15000 });
+    away = false;
+    // What changes elsewhere from now on is shown without waiting for the
+    // look that this page takes every minute.
+    const b = (await (await page.request.get(`${origin}/api/state`)).json()).books.find((x) => x.title === "Winter Orchard");
+    await page.waitForTimeout(1500); // the looks at the return are over
+    const r = await page.request.post(`${origin}/api/books/${b.id}/metadata`, { headers: { "X-EBS": "1" }, data: { series: "Seasons", series_index: 2 } });
+    assert.ok(r.ok(), await r.text());
+    await page.locator("#books .card .series", { hasText: "Seasons #2" }).waitFor({ timeout: 5000 });
+    await page.click("#uploads-close");
+  });
+
+  it("names what a proxy in front of the server refuses", async () => {
+    const refused = page.locator("#upload-list .up.bad .up-msg");
+    const answer = (status) => page.route("**/api/books", (r) => r.fulfill({ status, contentType: "text/html", body: "<html>no</html>" }), { times: 1 });
+    const add = () => page.setInputFiles("#file-input", path.join(dirs.books, "The Lighthouse Keeper.epub"));
+    allowedFailures.push("413 POST /api/books", "403 POST /api/books");
+    await answer(413);
+    await add();
+    await refused.filter({ hasText: "The proxy in front of ebook_sync does not let files of this size through." }).waitFor();
+    await answer(403);
+    await add();
+    await refused.filter({ hasText: "A proxy in front of ebook_sync answered in its place: 403 Forbidden." }).waitFor();
+    // Not a page of somebody else's either: a proxy may ask to sign in to it.
+    await answer(200);
+    await add();
+    await refused.filter({ hasText: "ebook_sync is not answering." }).waitFor();
+    await page.locator("#offline").waitFor({ state: "hidden", timeout: 10000 });
+    await page.click("#uploads-close");
+  });
+
+  it("tells when the server took no note of an unpairing", async () => {
+    allowedFailures.push("507 POST /api/kobo/unpair/done");
+    await page.route("**/api/kobo/unpair/done", (r) => r.fulfill({ status: 507, json: { error: "The disk is full." } }), { times: 1 });
+    await page.click("text=Re-pair or unpair over USB");
+    await chooseKobo("Paired with this server");
+    await page.locator(".vol").locator("text=Unpair").click();
+    await page.click("#confirm-ok");
+    await page.locator(".success", { hasText: "Unpaired" }).waitFor();
+    assert.equal((await koboFiles())["Kobo eReader.conf"], stockConf, "the Kobo itself is unpaired");
+    assert.match(await page.locator(".success .note.warn").innerText(), /the server did not take note of it\. Use “Forget this Kobo”/);
+    assert.equal(await page.locator("#devices .device").count(), 1);
+    await chooseKobo("Syncs with the Kobo store");
+    await page.locator(".vol").locator("text=Pair this Kobo").click();
+    await page.locator(".success", { hasText: "Paired" }).waitFor();
+  });
+
   it("unpairs the Kobo from the browser", async () => {
+    await page.reload();
     await page.click("text=Re-pair or unpair over USB");
     await chooseKobo("Paired with this server");
     await page.locator(".vol").locator("text=Unpair").click();

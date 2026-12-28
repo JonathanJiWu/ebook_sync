@@ -35,7 +35,9 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 **The app**
 
 - **It works with a keyboard, a screen reader and large text.** The focus is visible and stays where you are, messages are read out, and nothing sticks out of the page on a small screen.
-- **Nothing you type gets lost** when something else changes in the app at the same time.
+- **Nothing you type gets lost** when something else changes in the app at the same time, and you are asked before you leave the page with something unsaved.
+- **When ebook_sync does not answer, the app says so everywhere,** and never shows an action as done that failed. Before, a book's window hid that message, and so did a server's proxy.
+- **More than six open tabs work.** They blocked each other before.
 - **When a Kobo keeps breaking off downloads,** the app says that the Kobo may be full.
 - **A Help link** at the bottom of the page.
 
@@ -53,10 +55,7 @@ Close the ebook_sync window, extract this zip over the old folder (replace the f
 
 Files in your Kobo folder that an older version could not read are tried once more at the first start.
 
-Two things that only a few will need:
-
-- If your library is empty after the update, and the name of your Windows user folder has a `#` in it: older versions kept the library in a file next to that folder, whose name ends where the `#` is. Close ebook_sync, move that file to `%LOCALAPPDATA%\ebook_sync`, name it `library.db`, and start ebook_sync again.
-- Older versions left a copy of the Kobo's own database, `KoboReader-….sqlite`, in the folder `backups` in `%LOCALAPPDATA%\ebook_sync` each time you paired. ebook_sync does not need those files. They say what is on your Kobo and hold the keys to your Kobo account, so delete them.
+Older versions left a copy of the Kobo's own database, `KoboReader-….sqlite`, in the folder `backups` in `%LOCALAPPDATA%\ebook_sync` each time you paired. ebook_sync does not need those files. They say what is on your Kobo and hold the keys to your Kobo account, so delete them.
 
 ## Updating a home server
 

@@ -112,8 +112,10 @@ async function startHub() {
   link = m[1];
 }
 
+const hubRuns = () => hub && hub.exitCode === null && hub.signalCode === null;
+
 async function stopHub() {
-  if (!hub || hub.exitCode !== null) return;
+  if (!hubRuns()) return;
   const exited = new Promise((r) => hub.once("exit", r));
   hub.kill("SIGINT");
   await exited;
@@ -137,6 +139,18 @@ const card = (title) => page.locator("#books .card", { hasText: title });
 // for the answers that are on their way: Playwright gives those by itself when
 // it does not, and then fails the file, not a test, when they arrive.
 const endRoutes = () => page.unrouteAll({ behavior: "wait" });
+
+// hold keeps requests waiting between the page and the hub. letGo lets the
+// next one go on, or gives it an answer instead of the hub's.
+const held = [];
+const hold = (url) => page.route(url, async (r) => {
+  const answer = await new Promise((f) => { held.push(f); });
+  await (answer ? r.fulfill(answer) : r.continue());
+});
+async function letGo(answer) {
+  await until(() => held.length, 5000, "a request");
+  held.shift()(answer);
+}
 
 async function shot(name, opts) {
   fs.mkdirSync(OUT, { recursive: true });
@@ -196,6 +210,15 @@ function focused() {
   });
 }
 
+// leavingAsks tells whether the browser asks before the page is left or closed.
+function leavingAsks() {
+  return page.evaluate(() => {
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+}
+
 // inFront tells whether nothing covers the middle of a node.
 function inFront(locator) {
   return locator.evaluate((n) => {
@@ -247,15 +270,20 @@ after(async () => {
   else fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 });
 
-// A test that failed may have left a window open, or words in the search box:
-// the next one starts afresh.
-beforeEach(() => page.evaluate(() => {
-  for (const d of document.querySelectorAll("dialog[open]")) d.close();
-  const f = document.querySelector("#filter");
-  if (!f || !f.value) return;
-  f.value = "";
-  f.dispatchEvent(new Event("input"));
-}));
+// A test that failed may have left the hub stopped, requests waiting, a window
+// open, or words in the search box: the next one starts afresh.
+beforeEach(async () => {
+  if (!hubRuns()) await startHub();
+  while (held.length) held.shift()();
+  await endRoutes();
+  await page.evaluate(() => {
+    for (const d of document.querySelectorAll("dialog[open]")) d.close();
+    const f = document.querySelector("#filter");
+    if (!f || !f.value) return;
+    f.value = "";
+    f.dispatchEvent(new Event("input"));
+  });
+});
 
 describe("ebook_sync app", () => {
   it("asks to sign in without the link", async () => {
@@ -381,6 +409,37 @@ describe("ebook_sync app", () => {
     assert.equal(sent, 0);
     await endRoutes();
     await page.evaluate(() => refresh());
+  });
+
+  it("says that a folder cannot be added", async () => {
+    const dir = path.join(tmp, "My books");
+    fs.mkdirSync(dir);
+    const cdp = await page.context().newCDPSession(page);
+    for (const type of ["dragEnter", "dragOver", "drop"]) {
+      await cdp.send("Input.dispatchDragEvent", { type, x: 600, y: 400, data: { items: [], files: [dir], dragOperationsMask: 1 } });
+    }
+    await page.locator("#upload-list li.bad", { hasText: "My books" }).locator(".up-msg", { hasText: "If it is a folder, drop the books in it instead." }).waitFor();
+    assert.equal(await page.isVisible("#offline"), false);
+    await page.locator("#uploads-close").press("Enter");
+    assert.equal(await page.isVisible("#uploads"), false);
+    assert.equal(await focused(), "main", "the list is gone, and the focus is not lost");
+  });
+
+  it("shows what could not be added after the list was closed", async () => {
+    const report = path.join(tmp, "Report.pdf");
+    fs.writeFileSync(report, "%PDF-1.7 not a book");
+    await hold("**/api/books");
+    await page.setInputFiles("#file-input", [path.join(dirs.books, "Salt and Iron.epub"), report]);
+    await until(() => held.length, 5000, "the first file");
+    assert.ok(await leavingAsks(), "the browser asks before the page is left");
+    await page.click("#uploads-close");
+    await letGo();
+    await letGo();
+    await page.locator("#upload-list li.bad", { hasText: "Report.pdf" }).waitFor();
+    assert.deepEqual(await page.locator("#upload-list li strong").allTextContents(), ["Report.pdf"]);
+    await until(async () => !(await leavingAsks()), 2000, "the end of the upload");
+    await endRoutes();
+    await page.click("#uploads-close");
   });
 
   it("imports books put in the Kobo folder", async () => {
@@ -563,6 +622,17 @@ describe("ebook_sync app", () => {
     await waitText("#confirm[open]", "Close without saving?");
     await page.click("#confirm-cancel");
     assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Nov");
+    assert.ok(await leavingAsks(), "the browser asks before the page is left");
+    // The key is held down: a browser heeds only the first objection.
+    await page.focus("#f-title");
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.down("Escape");
+      await page.waitForTimeout(30);
+    }
+    await page.keyboard.up("Escape");
+    if (await page.isVisible("#confirm")) await page.click("#confirm-cancel");
+    assert.ok(await page.isVisible("#detail"), "holding the Escape key closed the window");
+    assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Nov");
     // The book changes in another window.
     await elsewhere("Winter Orchard: A Novel", 4);
     assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Nov");
@@ -574,6 +644,38 @@ describe("ebook_sync app", () => {
     assert.equal(await page.inputValue("#f-title"), "Winter Orchard: A Novel");
     await elsewhere("Winter Orchard: A Novel", 2);
     await closeBook();
+    assert.equal(await leavingAsks(), false);
+  });
+
+  it("does not mix up two books while one is being saved", async () => {
+    const title = "Winter Orchard: A Novel";
+    const form = () => page.$eval("#detail-form", (n) => [...n.querySelectorAll("input[type=text]")].map((i) => i.value).join("|"));
+    const save = async (number, answer) => {
+      await openBook(title);
+      await page.fill("#f-index", number);
+      await page.click("text=Save details");
+      await until(() => held.length, 5000, "the request");
+      await closeBook(); // which asks nothing: the words are being saved
+      await openBook("Salt and Iron");
+      const words = await form();
+      const done = page.waitForResponse("**/metadata");
+      await letGo(answer);
+      await done;
+      await page.waitForTimeout(300);
+      assert.equal(await form(), words);
+      await closeBook(); // nor here: nothing was typed
+    };
+    await hold("**/metadata");
+    await save("3");
+    await card(title).locator(".series", { hasText: "#3" }).waitFor();
+    // Saving fails after the window was closed.
+    allowedFailures.add(`507 POST /api/books/${(await state()).books.find((b) => b.title === title).id}/metadata`);
+    await save("4", { status: 507, json: { error: "The disk is full." } });
+    const failure = page.locator(".toast.error", { hasText: `The changes to “${title}” were not saved. The disk is full.` });
+    await failure.waitFor();
+    await failure.locator("button", { hasText: "Close" }).click();
+    await endRoutes();
+    await elsewhere(title, 2);
   });
 
   it("keeps your place when something changes elsewhere", async () => {
@@ -669,6 +771,36 @@ describe("ebook_sync app", () => {
     await page.locator("#offline").waitFor({ state: "hidden", timeout: 10000 });
   });
 
+  it("works in many tabs at once", async () => {
+    // A browser has at most six connections to one address, for all its tabs
+    // together, and starting the app again opens one more tab. Playwright
+    // shows every tab as if it were in front: the test tells which are not.
+    const inFrontNow = (p, yes) => p.evaluate((yes) => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: !yes });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, yes);
+    const ctx = await browser.newContext();
+    const tabs = [];
+    for (let i = 0; i < 8; i++) {
+      if (i) await inFrontNow(tabs[i - 1], false);
+      const p = await ctx.newPage();
+      tabs.push(p);
+      await p.goto(link, { timeout: 8000 });
+      await p.locator("#books .card", { hasText: "Salt and Iron" }).waitFor({ timeout: 8000 });
+    }
+    // The first tab shows at once what changed while nobody saw it, and then
+    // what changes while somebody does.
+    const [first] = tabs;
+    const number = (n) => first.locator("#books .card .series", { hasText: `Seasons #${n}` }).waitFor({ timeout: 5000 });
+    await elsewhere("Winter Orchard: A Novel", 8);
+    await inFrontNow(tabs.at(-1), false);
+    await inFrontNow(first, true);
+    await number(8);
+    await elsewhere("Winter Orchard: A Novel", 2);
+    await number(2);
+    await ctx.close();
+  });
+
   it("warns before the disk with the library is full", async () => {
     let left = 12;
     await page.route("**/api/state", async (r) => {
@@ -738,6 +870,16 @@ describe("ebook_sync app", () => {
     assert.ok(await page.isVisible("#detail"), "the click began in the window");
     await page.mouse.click(10, 400);
     await page.locator("#detail").waitFor({ state: "hidden" });
+    // The second half of a double click on a book lands beside its window.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const { x: left, y: top } = await page.locator("#books .card").first().boundingBox();
+    await page.mouse.click(left + 40, top + 40);
+    await page.locator("#detail[open]").waitFor();
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(200);
+    assert.ok(await page.isVisible("#detail"), "a double click opens a book and closes it again");
+    await closeBook();
   });
 
   it("offers to convert a book again that an older version converted", async () => {
@@ -835,7 +977,9 @@ describe("ebook_sync app", () => {
     await kobo("delete", "Field Guide");
     await card("A Field Guide to Small Rivers").locator(".pill", { hasText: "Removed on the Kobo" }).waitFor();
     await openBook("A Field Guide to Small Rivers");
-    await page.click("text=Send to this Kobo again");
+    await page.locator("text=Send to this Kobo again").press("Enter");
+    await page.locator("#detail-kobo button", { hasText: "Remove from this Kobo" }).waitFor();
+    assert.equal(await focused(), "On your Kobo", "a second press of the key must not remove the book");
     await closeBook();
     await kobo("sync");
     assert.match(await kobo("list"), /A Field Guide to Small Rivers/);
@@ -935,14 +1079,54 @@ describe("ebook_sync app", () => {
 
   it("says when the hub stops and reconnects when it is back", async () => {
     expectNetErrors = true;
+    const offline = page.locator("#offline");
     await stopHub();
-    await page.locator("#offline").waitFor({ timeout: 15000 });
+    await offline.waitFor({ timeout: 15000 });
     await shot("10-offline");
     await accessible(page, "hub not answering");
     await startHub();
-    await page.locator("#offline").waitFor({ state: "hidden", timeout: 15000 });
-    expectNetErrors = false;
+    await offline.waitFor({ state: "hidden", timeout: 15000 });
     await card("The Lighthouse Keeper").waitFor();
+
+    // The same in a book's window, which covers the page.
+    await openBook("The Lighthouse Keeper");
+    const policy = await page.inputValue("#f-policy");
+    await stopHub();
+    await offline.waitFor({ timeout: 15000 });
+    assert.ok(await inFront(offline), "the book's window hides that ebook_sync is not answering");
+    await shot("10-offline-book");
+    await accessible(page, "hub not answering, in a book's window");
+    const notDone = page.locator(".toast", { hasText: "That did not work: ebook_sync is not answering." });
+    await page.selectOption("#f-policy", policy === "manual" ? "immediate" : "manual");
+    await notDone.waitFor();
+    assert.ok(await inFront(notDone));
+    await page.fill("#f-title", "The Lighthouse Keeper's Daughter");
+    await page.click("text=Save details");
+    await waitText("#f-error", "ebook_sync is not answering.");
+    await page.click("#detail-actions >> text=Delete");
+    await page.locator("#confirm[open]").waitFor();
+    assert.ok(await inFront(offline), "the question hides that ebook_sync is not answering");
+    await page.click("#confirm-cancel");
+    await until(() => inFront(offline), 2000, "the message in the book's window again");
+    await startHub();
+    await offline.waitFor({ state: "hidden", timeout: 15000 });
+    await page.waitForFunction((v) => document.querySelector("#f-policy").value === v, policy);
+    assert.equal(await page.inputValue("#f-title"), "The Lighthouse Keeper's Daughter", "the words are still there to be saved");
+    await page.click("#detail-close");
+    await confirm("Close without saving");
+    // The settings say it too, and blame no field for it.
+    await page.click("#open-settings");
+    await stopHub();
+    await offline.waitFor({ timeout: 15000 });
+    assert.ok(await inFront(offline), "the settings hide that ebook_sync is not answering");
+    await page.click("#settings button[type=submit]");
+    await waitText("#set-error", "ebook_sync is not answering.");
+    assert.equal(await page.locator("#settings [aria-invalid]").count(), 0);
+    await page.click("#settings-cancel");
+    await until(() => inFront(offline), 2000, "the message on the page again");
+    await startHub();
+    await offline.waitFor({ state: "hidden", timeout: 15000 });
+    expectNetErrors = false;
   });
 
   it("opens the running app when started a second time", () => {
