@@ -450,7 +450,12 @@ describe("ebook_sync app", () => {
     await page.click("text=Save details");
     await waitText("#detail-title", "Revised");
     assert.deepEqual(await authors(), names, "the authors were not edited");
-    // A name with a comma in it stays one name.
+    // A name with a comma in it stays one name, among others or alone.
+    assert.equal(await page.inputValue("#f-authors"), names.join("; "));
+    await page.fill("#f-authors", names[0]);
+    await page.click("text=Save details");
+    await waitText("#detail-head .by", /^Martin Luther King, Jr\.$/);
+    assert.deepEqual(await authors(), [names[0]]);
     await page.fill("#f-authors", "Martin Luther King, Jr.; Ann Lee; Bo Diaz");
     await page.click("text=Save details");
     await waitText("#detail-head .by", "Bo Diaz");
@@ -640,11 +645,16 @@ describe("ebook_sync app", () => {
     await page.mouse.move(600, 400);
     await page.mouse.up();
     assert.ok(await page.isVisible("#detail"), "the click was taken back");
-    // Selecting text, the mouse may leave the window.
-    await page.mouse.move(600, 400);
+    // Selecting text, the mouse may leave the window. (The click before it
+    // ends what the mouse selected so far, which would be dragged.)
+    const title = await page.locator("#f-title").boundingBox();
+    const y = title.y + title.height / 2;
+    await page.mouse.click(title.x + 60, y);
+    await page.waitForTimeout(600); // or it is a double click
     await page.mouse.down();
-    await page.mouse.move(10, 400);
+    await page.mouse.move(10, y);
     await page.mouse.up();
+    assert.ok(await page.$eval("#f-title", (n) => n.selectionEnd > n.selectionStart), "the mouse selected text");
     assert.ok(await page.isVisible("#detail"), "the click began in the window");
     await page.mouse.click(10, 400);
     await page.locator("#detail").waitFor({ state: "hidden" });
