@@ -347,7 +347,8 @@ or in a clone without tags, differs from the released one. To check a release, b
 `git checkout vVERSION`.
 
 To publish a release, write its notes in `docs/releases/vVERSION.md` and merge them into main.
-That is all. On main, CI takes the newest version that has notes and no tag yet
+That is all. Notes under another name, such as `draft-VERSION.md`, publish nothing: rename the file
+when the version is to come out. On main, CI takes the newest version that has notes and no tag yet
 (`scripts/release-version.sh`), runs every test, builds the zip as the tag `vVERSION` would,
 runs it on Windows, pushes the container image for x86-64, arm64 and arm/v7 to
 `ghcr.io/<owner>/ebook_sync` (tagged `VERSION`, and `latest` unless it is a pre-release), and
@@ -446,5 +447,5 @@ the release on github.com and change its tag to `vVERSION`.
 | [`docs/SAFETY.md`](SAFETY.md) | What ebook_sync changes on a Kobo, how it checks its work, what can still go wrong, how to undo it, and how to recover a Kobo |
 | [`docs/ONLINE.md`](ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, using it on a phone, the address check, security, moving from the Windows app |
 | [`docs/PRODUCT_PLAN.md`](PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
-| [`docs/releases/`](releases/) | Release notes, one file per version tag, which CI publishes with the release |
+| [`docs/releases/`](releases/) | Release notes, one file per version tag, which CI publishes with the release, and a draft of the next ones |
 | [`docs/schemas/`](schemas/) | JSON Schemas (2020-12) for the library manifest and the book revision record; `check_schemas.py` validates the examples (needs `pip install "jsonschema>=4.18"`) |

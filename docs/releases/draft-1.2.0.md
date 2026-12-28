@@ -1,0 +1,78 @@
+ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Kindle files by itself, looks after your library with daily copies, stays quick with thousands of books, and works with a keyboard and a screen reader. It also fixes faults with which one odd or damaged book could stop ebook_sync, so update from every earlier version.
+
+**Not yet tested with a real Kobo.** ebook_sync has been tested against a simulated Kobo that makes the requests of a Kobo Libra 2 on firmware 4.x. The test suite ran on GitHub's Linux, Windows and macOS runners, and the browser tests of the app on Linux and Windows. The Windows zip was started there by the release checks, and the container image was started as a server starts it. Try it with a Kobo whose library you can download again. [Is it safe for my Kobo?](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/README.md#is-it-safe-for-my-kobo) says what ebook_sync changes on the Kobo, how to undo it, and how to recover a Kobo. Not affiliated with Rakuten Kobo.
+
+## What's new
+
+**Books**
+
+- **Kindle AZW3 files (KF8) are read without another program.** Of a file that holds the book in the old and the new format, the new one is used. A Kindle file that cannot be read says why: copy protection, damage, or another kind of file.
+- **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and a list of contents at the start no longer turns into empty pages. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
+- **One odd or damaged book no longer stops ebook_sync.** Such a file could end the program, and again at every start when it was in your Kobo folder. It is now refused, with the reason, and everything else goes on.
+- **Books are cleaned more thoroughly.** Scripts, forms and links to pictures or fonts on the internet are taken out of every part of a book, without losing its text.
+- **Convert again.** Books already in your library keep the files they have. To give one the better conversion, click it, then *Convert again*: your Kobo gets it as an update.
+- **What you corrected stays corrected.** The title, author, series and cover that you set are kept when you add a new version of the book.
+
+**Your library**
+
+- **A copy of the library's database every day,** kept for the last seven days that ebook_sync ran. If the database is ever damaged, ebook_sync says so when it starts, and puts the newest good copy in its place.
+- **A damaged or missing book file is made again** from the file you added, when a Kobo asks for it.
+- **30 days in the Trash, then gone.** Books you deleted more than 30 days ago could not be restored any more, but their files and details stayed on the disk for good. They are now deleted.
+- **The Kobo folder tells you which files it cannot add,** and why.
+- **Quick with a large library.** With 5,000 books, adding one takes about a sixth of the time it did, and each step of a Sync about a tenth.
+
+**The app**
+
+- **It works with a keyboard, a screen reader and large text.** The focus is visible and stays where you are, messages are read out, and nothing sticks out of the page on a small screen.
+- **Nothing you type gets lost** when something else changes in the app at the same time.
+- **When a Kobo keeps breaking off downloads,** the app says that the Kobo may be full.
+- **A Help link** at the bottom of the page.
+
+**Online**
+
+- **Signing out ends the session on the server too.** A stranger who tries passwords can no longer lock you out of a browser that you have signed in with before.
+- **The app loads faster:** in about half the time with 1,000 books, on a connection of 10 Mbit/s.
+- **A server with 512 MB of memory is enough** for books of up to about 100 MB. A larger one is refused with that reason. Before, it could stop the server.
+
+It is built with a newer version of Go and of the libraries it uses, in which known security faults are fixed. The zip and the container image now carry the licenses of those components.
+
+## Updating the Windows app
+
+Close the ebook_sync window, extract this zip over the old folder (replace the files), and double-click `ebsync.exe`. Your library, settings and pairing are kept in `%LOCALAPPDATA%\ebook_sync`, so the Kobo does not need pairing again, and no book is sent again.
+
+Files in your Kobo folder that an older version could not read are tried once more at the first start.
+
+Two things that only a few will need:
+
+- If your library is empty after the update, and the name of your Windows user folder has a `#` in it: older versions kept the library in a file next to that folder, whose name ends where the `#` is. Close ebook_sync, move that file to `%LOCALAPPDATA%\ebook_sync`, name it `library.db`, and start ebook_sync again.
+- Older versions left a copy of the Kobo's own database, `KoboReader-….sqlite`, in the folder `backups` in `%LOCALAPPDATA%\ebook_sync` each time you paired. ebook_sync does not need those files. They say what is on your Kobo and hold the keys to your Kobo account, so delete them.
+
+## Updating a home server
+
+In the folder with `docker-compose.yml`, run `docker compose pull`, then `docker compose up -d`, or use your NAS app's way to update an image. You stay signed in, and the Kobo does not need pairing again. [Run ebook_sync online](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/ONLINE.md) has the steps for a new server.
+
+## Going back to 1.1.0
+
+The library can still be used with 1.1.0: put the old program back in the same way. Books that were added or converted with 1.2.0 stay as they are.
+
+## Install on Windows
+
+1. Download **ebook_sync-1.2.0-windows-x64.zip** below (64-bit Windows 10 or 11) and extract it to a folder you keep.
+2. Double-click `ebsync.exe`. A window opens, and the app opens in your browser.
+   - The program is not signed, so Windows may say "Windows protected your PC". Click **More info**, then **Run anyway**.
+   - When Windows asks whether ebsync may use the network, allow it on **private** networks. That is how your Kobo reaches this computer.
+3. Follow the setup in the app: connect the Kobo with its USB cable and tap **Connect** on it, click **Find my Kobo**, then **Pair this Kobo**. Eject the Kobo, wait for its Home screen, and tap **Sync**. The first book to arrive is a short welcome book.
+
+## Known limitations
+
+- Not tried on a real Kobo, nor on a real Android phone, nor by people who use a screen reader.
+- The app does not tell you when a new version of ebook_sync is out.
+- The Windows app's Kobo reaches the computer over plain HTTP on your local network, at an address with a secret token in it. Use it on a network you trust.
+- The Kobo's first Sync needs the Kobo store to be reachable once.
+- Books with copy protection (DRM) cannot be added. PDFs are not supported.
+- Online, pairing from the browser needs Chrome or Edge on a computer, and the Kobo needs to trust the address's certificate: see [Check that a Kobo can reach the server](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/ONLINE.md#check-that-a-kobo-can-reach-the-server).
+- More in the [notes for developers](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/DEVELOPMENT.md#known-limitations-and-differences-from-the-plan).
+
+## Checking the download
+
+`SHA256SUMS.txt` lists the zip's SHA-256. In PowerShell, `Get-FileHash ebook_sync-1.2.0-windows-x64.zip` should show the same value. The zip and the container image were built by this repository's [CI](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/.github/workflows/ci.yml) from the `v1.2.0` tag. The zip's build is reproducible: `scripts/release-windows.sh 1.2.0` on that commit, with Go 1.26.12, gives the same zip.
