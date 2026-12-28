@@ -169,6 +169,7 @@ browser ──127.0.0.1:28766──▶ web ──▶ library ◀── watch (Ko
 | `internal/pairing`, `watch`, `web` | Pairing (over USB, or planned for the browser); the folder watcher; the app, local or online behind a password (installable on a phone, with a share target) |
 | `internal/desktop` | Opening the app in the browser and folders in the file manager |
 | `internal/kobosim`, `testbooks`, `schematest` | Test support: a simulated Kobo and store (and the `kobosim` command), generated books (`mkfixtures`), schema validation |
+| `third_party/kepubify-html` | A copy of kepubify's HTML parser with limits, so that a crafted chapter cannot stop the program ([why and what](../third_party/kepubify-html/README.md)) |
 | `e2e/`, `build/windows/`, `scripts/` | Browser tests; the Windows icon, manifest and version template; the release build, the version main is to be released as (`release-version.sh`) and the release's Windows smoke test, the app's icons (`app-icons.js`) and the README's screenshots (`readme-shots.js`, into `docs/images/`) |
 | `Dockerfile`, `deploy/`, `fly.toml` | The container image for running online, and how to run it: on a NAS with Tailscale Funnel, with Caddy, on Fly.io |
 

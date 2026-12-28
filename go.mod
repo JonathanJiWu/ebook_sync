@@ -30,3 +30,7 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
+
+// kepubify's HTML parser, with limits: a crafted chapter could stop the
+// program (third_party/kepubify-html/README.md).
+replace github.com/pgaskin/kepubify/_/html => ./third_party/kepubify-html

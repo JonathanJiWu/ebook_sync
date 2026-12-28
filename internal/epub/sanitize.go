@@ -2,6 +2,7 @@ package epub
 
 import (
 	"bytes"
+	"errors"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -146,7 +147,12 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 		findings = append(findings, model.NewFinding("EPUB-012", model.SevInfo, zpath, "Converted this chapter from %s to UTF-8.", enc))
 	}
 	root, err := ParseHTML(b)
-	if err != nil {
+	switch {
+	case errors.Is(err, html.ErrTooDeep):
+		return nil, nil, model.Rejectf("EPUB-014", model.RejectUnsafe, "The chapter %s nests elements more than %d levels deep.", zpath, DOMMaxDepth)
+	case errors.Is(err, html.ErrTooLarge):
+		return nil, nil, model.Rejectf("EPUB-015", model.RejectTooLarge, "The chapter %s has more than %d elements.", zpath, DOMRejectNodes)
+	case err != nil:
 		return nil, nil, model.Rejectf("EPUB-013", model.RejectDamaged, "The chapter %s cannot be parsed (%v).", zpath, err)
 	}
 	s := &docSanitizer{path: zpath, dir: dirOf(zpath), renames: renames}

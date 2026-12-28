@@ -4,5 +4,6 @@
 !go.sum
 !cmd/
 !internal/
+!third_party/
 # Windows resources the release script makes
 cmd/ebsync/*.syso
