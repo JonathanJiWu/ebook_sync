@@ -514,11 +514,15 @@ func TestDailyCare(t *testing.T) {
 		t.Fatal(err)
 	}
 	half := filepath.Join(h.Dir, "blobs", "tmp", "put-1")
-	if err := os.WriteFile(half, []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(half, now, now.AddDate(0, 0, 1)); err != nil {
-		t.Fatal(err)
+	leaveHalf := func() { // a file from the second day, half-written
+		t.Helper()
+		if err := os.WriteFile(half, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+		if err := os.Chtimes(half, at, at); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -542,19 +546,21 @@ func TestDailyCare(t *testing.T) {
 		t.Errorf("the book in the Trash went too early: %v", err)
 	}
 	for _, day := range []string{"2027-01-01", "2027-01-02"} { // over on two days in a row
+		leaveHalf()
 		mu.Lock()
 		now, _ = time.Parse(time.DateOnly, day)
 		mu.Unlock()
-		wait("no copy on "+day, func() bool { return copied(day) })
+		wait("the half-written file is still there on "+day, func() bool { // it goes last
+			_, err := os.Stat(half)
+			return errors.Is(err, os.ErrNotExist)
+		})
+		if !copied(day) {
+			t.Error("no copy on " + day)
+		}
 	}
-	wait("the deleted book is still there after 32 days", func() bool {
-		_, err := h.L.Book(nil, res.BookID)
-		return errors.Is(err, library.ErrNotFound)
-	})
-	wait("the half-written file is still there", func() bool {
-		_, err := os.Stat(half)
-		return errors.Is(err, os.ErrNotExist)
-	})
+	if _, err := h.L.Book(nil, res.BookID); !errors.Is(err, library.ErrNotFound) {
+		t.Errorf("the deleted book is still there after 32 days: %v", err)
+	}
 
 	// A copy that cannot be made is told in the app.
 	if err := os.Rename(filepath.Join(h.Dir, "library-copies"), filepath.Join(h.Dir, "elsewhere")); err != nil {
