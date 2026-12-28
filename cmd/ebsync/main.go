@@ -29,6 +29,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
+	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/web"
 )
 
@@ -415,14 +416,9 @@ func add(data string, args []string) error {
 	defer h.Close()
 	failed := 0
 	for _, p := range args {
-		b, err := os.ReadFile(p)
+		b, err := pipeline.ReadFile(p)
 		if err != nil {
 			fmt.Printf("%s: %v\n", p, err)
-			failed++
-			continue
-		}
-		if len(b) > pipeline.MaxSourceBytes {
-			fmt.Printf("%s: larger than %d MB\n", p, pipeline.MaxSourceBytes>>20)
 			failed++
 			continue
 		}
@@ -663,19 +659,23 @@ func rollback(data string, args []string) error {
 
 func convert(args []string) error {
 	fs := flag.NewFlagSet("convert", flag.ExitOnError)
-	out := fs.String("o", "", "output file (default: next to the input)")
+	out := fs.String("o", "", "output file, replaced if it is there (default: a new file next to the input)")
 	asEPUB := fs.Bool("epub", false, "write EPUB for the Adobe renderer instead of KEPUB")
+	encoding := fs.String("encoding", "", "encoding of a text file, for one that is not recognized")
 	mobitool := fs.String("mobitool", "", "path to libmobi's mobitool, for KF8-only MOBI/AZW3")
 	_ = fs.Parse(args)
-	if fs.NArg() != 1 {
-		return errors.New("usage: ebsync convert [-o OUT] [--epub] FILE")
-	}
 	in := fs.Arg(0)
-	data, err := os.ReadFile(in)
+	if in != "" {
+		_ = fs.Parse(fs.Args()[1:]) // options may also follow the file
+	}
+	if in == "" || fs.NArg() != 0 {
+		return errors.New("usage: ebsync convert [-o OUT] [--epub] [--encoding NAME] FILE")
+	}
+	data, err := pipeline.ReadFile(in)
 	if err != nil {
 		return err
 	}
-	a, r, err := hub.Convert(data, filepath.Base(in), *asEPUB, *mobitool)
+	a, r, err := hub.Convert(data, filepath.Base(in), *asEPUB, pipeline.Options{TxtEncoding: *encoding, MobiTool: *mobitool})
 	var rej *model.Reject
 	if errors.As(err, &rej) {
 		return fmt.Errorf("%s (%s)", rej.Message, rej.Code)
@@ -685,15 +685,14 @@ func convert(args []string) error {
 	}
 	dest := *out
 	if dest == "" {
-		base := strings.TrimSuffix(in, filepath.Ext(in))
-		base = strings.TrimSuffix(base, ".kepub")
-		if a.Format == model.FormatKEPUB {
-			dest = base + ".kepub.epub"
-		} else {
-			dest = base + ".converted.epub"
+		dest = convertedName(in, a.Format)
+		if _, err := os.Lstat(dest); err == nil {
+			return fmt.Errorf("%s already exists; to replace it, name it with -o", dest)
 		}
+	} else if sameFile(in, dest) {
+		return fmt.Errorf("%s is the book itself; choose another name for the new one", dest)
 	}
-	if err := os.WriteFile(dest, a.Data, 0o644); err != nil {
+	if err := store.WriteFile(dest, a.Data, 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("%s → %s (%s, %d bytes): %q by %s\n", in, dest, a.Format, len(a.Data), r.Metadata.Title, strings.Join(r.Metadata.AuthorNames(), ", "))
@@ -703,6 +702,31 @@ func convert(args []string) error {
 		}
 	}
 	return nil
+}
+
+// convertedName names the book made from the file in, next to it. A Kobo
+// book does not get its own name again.
+func convertedName(in, format string) string {
+	base := strings.TrimSuffix(in, filepath.Ext(in))
+	if ext := filepath.Ext(base); strings.EqualFold(ext, ".kepub") {
+		base = strings.TrimSuffix(base, ext)
+	}
+	if format != model.FormatKEPUB {
+		return base + ".converted.epub"
+	}
+	if name := base + ".kepub.epub"; !strings.EqualFold(name, in) {
+		return name
+	}
+	return base + ".converted.kepub.epub"
+}
+
+func sameFile(a, b string) bool {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 func devices(data string) error {

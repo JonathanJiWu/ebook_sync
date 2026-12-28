@@ -161,6 +161,113 @@ func TestLibraryCommands(t *testing.T) {
 	want(t, "rm of an unknown book", out, code, 1, `no book "nope"`)
 }
 
+// TestConvertCommand: convert writes a new book next to the old one. It never
+// touches the file it reads, nor one it was not told to replace.
+func TestConvertCommand(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name, data string) string {
+		t.Helper()
+		if err := os.WriteFile(path(name), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path(name)
+	}
+	holds := func(what, name, data string) {
+		t.Helper()
+		if b, err := os.ReadFile(path(name)); err != nil || string(b) != data {
+			t.Errorf("%s: %s was changed or lost (%d bytes, %v)", what, name, len(b), err)
+		}
+	}
+	isBook := func(what, name string) string {
+		t.Helper()
+		b, err := os.ReadFile(path(name))
+		if err != nil || !strings.HasPrefix(string(b), "PK\x03\x04") {
+			t.Fatalf("%s: %s is not a book (%d bytes, %v)", what, name, len(b), err)
+		}
+		return string(b)
+	}
+	book := string(testbooks.EPUB(testbooks.Spec{Title: "Harbour Lights", Author: "Mara Ellison", Language: "en",
+		UniqueID: "urn:uuid:00000000-0000-4000-8000-000000000502", Chapters: testbooks.Prose(502, 3, nil)}))
+	in := write("Harbour Lights.epub", book)
+
+	out, code := ebsync(t, nil, "convert", in)
+	want(t, "convert", out, code, 0, `"Harbour Lights" by Mara Ellison`, "Harbour Lights.kepub.epub")
+	kepub := isBook("convert", "Harbour Lights.kepub.epub")
+	holds("convert", "Harbour Lights.epub", book)
+
+	// A Kobo book must not be written over itself.
+	out, code = ebsync(t, nil, "convert", path("Harbour Lights.kepub.epub"))
+	want(t, "converting a Kobo book", out, code, 0, "Harbour Lights.converted.kepub.epub")
+	isBook("converting a Kobo book", "Harbour Lights.converted.kepub.epub")
+	holds("converting a Kobo book", "Harbour Lights.kepub.epub", kepub)
+
+	// A file that is already there stays, unless it is named.
+	write("Harbour Lights.kepub.epub", "mine")
+	out, code = ebsync(t, nil, "convert", in)
+	want(t, "convert with a file in the way", out, code, 1, "already exists", "-o")
+	holds("convert with a file in the way", "Harbour Lights.kepub.epub", "mine")
+	out, code = ebsync(t, nil, "convert", "-o", path("Harbour Lights.kepub.epub"), in)
+	want(t, "replacing a file by name", out, code, 0)
+	isBook("replacing a file by name", "Harbour Lights.kepub.epub")
+
+	// The file it reads is never the one it writes, whatever it is called.
+	link := path("link.epub")
+	if err := os.Link(in, link); err != nil {
+		t.Logf("no hard links here: %v", err)
+		link = in
+	}
+	for _, dest := range []string{in, link, dir + string(filepath.Separator) + "." + string(filepath.Separator) + "Harbour Lights.epub"} {
+		out, code = ebsync(t, nil, "convert", "-o", dest, in)
+		want(t, "convert onto "+dest, out, code, 1, "the book itself")
+		holds("convert onto "+dest, "Harbour Lights.epub", book)
+	}
+
+	// Options may also follow the file.
+	out, code = ebsync(t, nil, "convert", in, "--epub", "-o", path("plain.epub"))
+	want(t, "options after the file", out, code, 0, "epub,")
+	isBook("options after the file", "plain.epub")
+	out, code = ebsync(t, nil, "convert", "--epub", in)
+	want(t, "convert --epub", out, code, 0, "Harbour Lights.converted.epub")
+	isBook("convert --epub", "Harbour Lights.converted.epub")
+
+	// A book that cannot be converted, or written, leaves nothing behind.
+	broken := write("broken.epub", "this is not a book")
+	out, code = ebsync(t, nil, "convert", broken)
+	want(t, "converting a broken book", out, code, 1, "FMT-005")
+	out, code = ebsync(t, nil, "convert", "-o", filepath.Join(dir, "no such folder", "x.epub"), in)
+	want(t, "convert into a folder that is not there", out, code, 1, "no such folder")
+	for _, args := range [][]string{{}, {in, broken}, {"--epub"}} {
+		out, code = ebsync(t, nil, append([]string{"convert"}, args...)...)
+		want(t, fmt.Sprintf("convert %v", args), out, code, 1, "usage: ebsync convert")
+	}
+
+	var names []string
+	left, _ := os.ReadDir(dir)
+	for _, e := range left {
+		if e.Name() != "link.epub" {
+			names = append(names, e.Name())
+		}
+	}
+	if got := strings.Join(names, ", "); got != "Harbour Lights.converted.epub, Harbour Lights.converted.kepub.epub, Harbour Lights.epub, Harbour Lights.kepub.epub, broken.epub, plain.epub" {
+		t.Errorf("files left: %s", got)
+	}
+}
+
+// TestConvertText: a text file whose encoding is not certain is converted
+// once the user names the encoding.
+func TestConvertText(t *testing.T) {
+	in := filepath.Join(t.TempDir(), "Zima.txt")
+	text := strings.Repeat("Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1. ", 40) // Polish, in windows-1250
+	if err := os.WriteFile(in, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, code := ebsync(t, nil, "convert", in)
+	want(t, "convert without an encoding", out, code, 1, "--encoding", "windows-1250")
+	out, code = ebsync(t, nil, "convert", "--encoding", "windows-1250", in)
+	want(t, "convert with an encoding", out, code, 0, "Zima.kepub.epub")
+}
+
 func TestPairCommands(t *testing.T) {
 	data, cfg := dataDir(t)
 	root := t.TempDir()

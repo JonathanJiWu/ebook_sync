@@ -682,13 +682,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "book"
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, pipeline.MaxSourceBytes+1))
+	data, err := pipeline.Read(r.Body, r.ContentLength)
 	if err != nil {
 		fail(w, err)
-		return
-	}
-	if len(data) > pipeline.MaxSourceBytes {
-		fail(w, fmt.Errorf("the file is larger than %d MB", pipeline.MaxSourceBytes>>20))
 		return
 	}
 	res, err := s.H.L.Ingest(library.IngestRequest{Data: data, Filename: name, CreatedBy: "drop"})

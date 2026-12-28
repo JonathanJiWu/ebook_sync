@@ -91,7 +91,7 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 | `ebsync add FILE...` / `resolve INTAKE_ID new\|update\|dismiss\|encoding:NAME` | Add books; answer a question about one |
 | `ebsync list` / `show BOOK` | The library; one book's revisions and delivery status per Kobo |
 | `ebsync rm [--yes] BOOK` / `restore BOOK` / `rollback BOOK REV` | Trash, restore, republish an earlier revision |
-| `ebsync convert FILE [-o OUT] [--epub]` | Convert one file without adding it |
+| `ebsync convert FILE [-o OUT] [--epub] [--encoding NAME]` | Convert one file without adding it. The new book goes next to the old one; a file that is already there is replaced only when `-o` names it |
 | `ebsync devices` / `doctor` | Paired Kobos; a check of ports, addresses, the store and connected Kobos |
 | `ebsync version` / `help` | The version; the list of commands |
 

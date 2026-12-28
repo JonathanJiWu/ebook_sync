@@ -573,13 +573,14 @@ func (h *Hub) AddWelcomeBook() error {
 
 // Convert runs the pipeline on one file without the library (the CLI's
 // convert command).
-func Convert(data []byte, name string, preferEPUB bool, mobitool string) (*pipeline.Artifact, *pipeline.Result, error) {
-	r, err := pipeline.Analyze(data, name, pipeline.Options{MobiTool: mobitool, Log: slog.Default()})
+func Convert(data []byte, name string, preferEPUB bool, opt pipeline.Options) (*pipeline.Artifact, *pipeline.Result, error) {
+	opt.Log = slog.Default()
+	r, err := pipeline.Analyze(data, name, opt)
 	if err != nil {
 		return nil, nil, err
 	}
 	if r.NeedsConfirm != "" {
-		return nil, r, fmt.Errorf("needs input (%s): the text encoding is uncertain; candidates %v", r.NeedsConfirm, r.Encodings)
+		return nil, r, fmt.Errorf("the encoding of this text file is not certain; name the right one with --encoding (perhaps %s)", strings.Join(r.Encodings, ", "))
 	}
 	a, err := r.Build(store.NewUUID(), preferEPUB)
 	return a, r, err

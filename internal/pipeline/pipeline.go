@@ -22,9 +22,6 @@ import (
 // Version identifies this pipeline in revision records.
 const Version = "0.1.0"
 
-// MaxSourceBytes is the largest file accepted (schema limit).
-const MaxSourceBytes = 300 << 20
-
 // Options tune the pipeline.
 type Options struct {
 	TxtEncoding string       // encoding the user confirmed for a TXT file
@@ -146,7 +143,7 @@ func analyze(data []byte, filename string, opt Options) (*Result, error) {
 		return nil, model.Rejectf("FMT-003", model.RejectDamaged, "The file is empty.")
 	}
 	if len(data) > MaxSourceBytes {
-		return nil, model.Rejectf("FMT-004", model.RejectTooLarge, "The file is larger than 300 MB.")
+		return nil, errTooLarge
 	}
 	r := &Result{log: opt.Log}
 	st := &stepper{}

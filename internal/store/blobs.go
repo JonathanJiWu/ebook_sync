@@ -69,7 +69,7 @@ func (b *Blobs) Put(data []byte) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := rename(tmp, dst); err != nil {
 		return "", err
 	}
 	return sum, nil

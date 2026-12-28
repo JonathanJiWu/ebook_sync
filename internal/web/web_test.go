@@ -234,6 +234,30 @@ func TestUploadAndActions(t *testing.T) {
 	}
 }
 
+// TestUploadMemory: a book being uploaded is held in memory once.
+func TestUploadMemory(t *testing.T) {
+	s := newServer(t)
+	const size = 80 << 20
+	r := httptest.NewRequest("POST", "/api/books", io.LimitReader(zeros{}, size))
+	r.Host, r.ContentLength = host, size
+	for k, v := range with(posting, "X-Filename", "zeros.epub") {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	mb := testbooks.PeakMB(func() { s.ServeHTTP(w, r) })
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "FMT-005") {
+		t.Errorf("answer %d %s", w.Code, w.Body)
+	}
+	if mb > 100 {
+		t.Errorf("uploading 80 MB took %d MB", mb)
+	}
+}
+
+// zeros is a file of zero bytes that never ends.
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
 func postJSON(s http.Handler, target string, body any) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(body)
 	return call(s, "POST", target, b, posting)
