@@ -14,7 +14,7 @@ import (
 type markup struct {
 	page  []byte
 	at    int    // where the next piece begins
-	piece []byte // the last one
+	piece []byte // the last one; next needs it as it is
 	kind  pieceKind
 	name  string          // of a tag, in lower case
 	never map[string]bool // ends that do not come any more
@@ -248,6 +248,7 @@ func mark(page []byte, places []int) ([]byte, []string) {
 	for m.next() {
 		end := m.at
 		start := end - len(m.piece)
+		left := m.piece // what is still to be written of it
 		switch {
 		case !inBody:
 			name(end, "")
@@ -273,7 +274,7 @@ func mark(page []byte, places []int) ([]byte, []string) {
 					}
 					n := 1 + nameLength(tag)
 					out = fmt.Appendf(append(out, tag[:n]...), ` id="%s"`, value)
-					m.piece = tag[n:]
+					left = tag[n:]
 				}
 				name(end, value)
 			}
@@ -294,14 +295,14 @@ func mark(page []byte, places []int) ([]byte, []string) {
 				last = at
 				name(places[done]+1, id)
 			}
-			m.piece = page[last:end]
+			left = page[last:end]
 		case m.kind == pieceEnd && (m.name == "body" || m.name == "html") && done < len(places):
 			// The end of the page: nothing comes next.
 			id := fresh(places[done])
 			out = fmt.Appendf(out, `<a id="%s"></a>`, id)
 			name(len(page)+1, id)
 		}
-		out = append(out, m.piece...)
+		out = append(out, left...)
 	}
 	if done < len(places) {
 		id := fresh(places[done])

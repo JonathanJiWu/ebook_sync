@@ -203,6 +203,30 @@ func TestMarkup(t *testing.T) {
 	}
 }
 
+// TestMarkTextOnly: a link can lead to an element that holds text only. Its
+// text stays as it is, wherever it ends.
+func TestMarkTextOnly(t *testing.T) {
+	for _, c := range []struct {
+		page   string
+		places []string // what stands at each place
+		want   string
+	}{
+		{`<style>p > a {}<b></style>x`, []string{"<style", "x"}, `<style id="ebsync-0">p > a {}<b></style><a id="ebsync-1a"></a>x`},
+		{`<title>1 <b> 2</title>x`, []string{"<title", "<b>"}, `<title id="ebsync-0">1 <b> 2</title><a id="ebsync-9"></a>x`},
+		{`<STYLE id="a b">q</STYLE>`, []string{"<STYLE"}, `<STYLE id="ebsync-0">q</STYLE>`},
+		{`<style>p`, []string{"<style"}, `<style id="ebsync-0">p`},
+		{`<script>`, []string{"<script"}, `<script id="ebsync-0">`},
+	} {
+		var places []int
+		for _, s := range c.places {
+			places = append(places, strings.Index(c.page, s))
+		}
+		if got, _ := mark([]byte(c.page), places); string(got) != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.page, got, c.want)
+		}
+	}
+}
+
 // TestKF8LinksToTheEnd: a new chapter begins on a new page, but the place that
 // links to it mean can be left behind, at the end of the page before. calibre
 // makes such files.
@@ -591,6 +615,7 @@ func FuzzPages(f *testing.F) {
 	} {
 		f.Add(page, uint16(3), uint16(40))
 	}
+	f.Add("<p>a</p><style>p", uint16(3), uint16(8))
 	ours := regexp.MustCompile(`<a id="ebsync[0-9]*-[0-9a-f]+"></a>| id="ebsync[0-9]*-[0-9a-f]+"`)
 	f.Fuzz(func(t *testing.T, page string, a, b uint16) {
 		places := []int{min(int(a), int(b)), max(int(a), int(b))}
