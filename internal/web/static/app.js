@@ -83,6 +83,7 @@ function show(box, ...kids) {
 
 const idOf = (n) => (n.dataset && n.dataset.id) || "";
 const HANDLERS = ["onclick", "onchange", "oninput", "onsubmit"];
+const looks = new WeakMap(); // what a book's card was made from
 
 function become(o, n) {
   if (o.nodeType !== Node.ELEMENT_NODE) {
@@ -93,6 +94,7 @@ function become(o, n) {
   for (const a of [...o.attributes]) if (a.name !== "open" && !n.hasAttribute(a.name)) o.removeAttribute(a.name);
   for (const a of n.attributes) if (a.name !== "open" && o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
   for (const h of HANDLERS) if (o[h] !== n[h]) o[h] = n[h];
+  if (looks.has(n)) looks.set(o, looks.get(n));
   show(o, ...n.childNodes);
   if (n.matches("select, input:not([type=file])") && o.value !== n.value) o.value = n.value;
 }
@@ -1315,6 +1317,18 @@ function bookCard(b) {
     el("div", { class: "pills" }, devicePills(b))));
 }
 
+// cardOf gives a book's card. One that would look the same is used again: with
+// thousands of books, making all of them anew after every change takes long.
+const cards = new Map();
+function cardOf(b) {
+  const now = JSON.stringify([b, Math.min(state.devices.length, 2)]);
+  const old = cards.get(b.id);
+  if (old && looks.get(old) === now) return old;
+  const card = bookCard(b);
+  looks.set(card, now);
+  return card;
+}
+
 function renderBooks() {
   const q = $("#filter").value.trim().toLowerCase();
   const all = state.books;
@@ -1324,7 +1338,13 @@ function renderBooks() {
   $(".tools").hidden = all.length === 0;
   $("#matches").textContent = !q || !all.length ? "" : list.length ? `${plural(list.length, "book")} found` : "No book matches your search.";
   $("#empty-folder").textContent = state.folder;
-  show($("#books"), list.map(bookCard));
+  show($("#books"), list.map(cardOf));
+  // A card that changed is still the element that was there.
+  for (const c of $("#books").children) cards.set(c.dataset.id, c);
+  if (cards.size > all.length) {
+    const ids = new Set(all.map((b) => b.id));
+    for (const id of cards.keys()) if (!ids.has(id)) cards.delete(id);
+  }
 }
 
 // ---- Kobos ----

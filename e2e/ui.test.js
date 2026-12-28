@@ -600,6 +600,43 @@ describe("ebook_sync app", () => {
     assert.equal(most, 1, "an older answer could replace a newer one");
   });
 
+  it("draws only the books that changed", async () => {
+    // A large library was drawn anew after every change: half a second for
+    // 5,000 books, in which the page did not answer.
+    const made = await page.evaluate(() => {
+      const real = state;
+      const books = Array.from({ length: 400 }, (_, i) => ({ ...real.books[i % real.books.length], id: `book-${i}`, title: `Book ${i}`, rev: 1 }));
+      state = { ...real, books };
+      const card = (id) => document.querySelector(`#books [data-id="${id}"]`);
+      const create = document.createElement;
+      let n = 0;
+      document.createElement = function (...a) { n++; return create.apply(this, a); };
+      const count = (change) => { n = 0; change(); return n; };
+      const type = (text) => { const f = document.querySelector("#filter"); f.value = text; f.dispatchEvent(new Event("input")); };
+      const out = { all: count(render), nothing: count(render) };
+      out.one = count(() => { state = { ...state, books: books.map((b, i) => (i === 7 ? { ...b, title: "A new name", rev: 2 } : b)) }; render(); });
+      out.shown = card("book-7").innerText;
+      out.back = count(() => { state = { ...state, books }; render(); });
+      out.shownBack = card("book-7").innerText;
+      out.search = count(() => { type("Book 39"); type(""); });
+      out.cards = document.querySelectorAll("#books .card").length;
+      out.kobos = count(() => { state = { ...state, devices: [...real.devices, { ...real.devices[0], id: "another" }] }; render(); });
+      out.pills = card("book-9").querySelector(".pills").innerText;
+      document.createElement = create;
+      state = real;
+      render();
+      return out;
+    });
+    assert.ok(made.all > 2000, `${made.all} elements for 400 books`);
+    const few = made.nothing + 40;
+    assert.ok(made.nothing < 400 && made.one < few && made.back < few && made.search < 2 * few, JSON.stringify(made));
+    assert.match(made.shown, /A new name[^]*version 2/);
+    assert.match(made.shownBack, /Book 7\n/);
+    assert.doesNotMatch(made.shownBack, /version 2/);
+    assert.equal(made.cards, 400);
+    assert.match(made.pills, /^Kobo.*: /, "with two Kobos, a book says which one it is on");
+  });
+
   it("goes on showing the library when an answer is cut off", async () => {
     const books = await page.locator("#books .card").count();
     await page.route("**/api/state", (r) => r.fulfill({ contentType: "application/json", body: '{"books": [' }), { times: 1 });
