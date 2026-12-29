@@ -31,7 +31,8 @@ Windows app.
   Railway give you one; with a [domain name](#with-a-domain-name) of your own, Caddy gets one.
 - A password of at least 12 characters.
 - Chrome or Edge on a computer, to pair the Kobo. Other browsers can show the line to type in by
-  hand.
+  hand. For everything else, any current browser will do: the app was also tried in Firefox and in
+  WebKit, the engine of Safari, but not yet in Safari itself.
 
 The server reads its settings from the environment:
 
@@ -274,7 +275,7 @@ offered for every link.
   the book again.
 - **On an iPhone or iPad,** Safari can add the app to the Home Screen (*Share*, then *Add to Home
   Screen*), but iOS does not let web apps receive shares: use **Add books**, which picks files
-  from the Files app.
+  from the Files app. Nobody has tried ebook_sync on a real one yet.
 
 ## Check that a Kobo can reach the server
 

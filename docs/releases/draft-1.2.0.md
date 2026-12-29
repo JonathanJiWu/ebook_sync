@@ -1,6 +1,6 @@
 ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Kindle files by itself, looks after your library with daily copies, stays quick with thousands of books, and works with a keyboard and a screen reader. It also fixes faults with which one odd or damaged book could stop ebook_sync, so update from every earlier version.
 
-**Not yet tested with a real Kobo.** ebook_sync has been tested against a simulated Kobo that makes the requests of a Kobo Libra 2 on firmware 4.x. The test suite ran on GitHub's Linux, Windows and macOS runners, and the browser tests of the app on Linux and Windows. The Windows zip was started there by the release checks, and the container image was started as a server starts it. Try it with a Kobo whose library you can download again: [this list](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/KOBO_TEST.md) says what to do, step by step, and what should happen. [Is it safe for my Kobo?](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/README.md#is-it-safe-for-my-kobo) says what ebook_sync changes on the Kobo, how to undo it, and how to recover a Kobo. Not affiliated with Rakuten Kobo.
+**Not yet tested with a real Kobo.** ebook_sync has been tested against a simulated Kobo that makes the requests of a Kobo Libra 2 on firmware 4.x. The test suite ran on GitHub's Linux, Windows and macOS runners, and the browser tests of the app, in Chromium, on Linux and Windows. The app was also gone through in Firefox and in WebKit, the engine of Safari. The Windows zip was started there by the release checks, and the container image was started as a server starts it. Try it with a Kobo whose library you can download again: [this list](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/KOBO_TEST.md) says what to do, step by step, and what should happen. [Is it safe for my Kobo?](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/README.md#is-it-safe-for-my-kobo) says what ebook_sync changes on the Kobo, how to undo it, and how to recover a Kobo. Not affiliated with Rakuten Kobo.
 
 ## What's new
 
@@ -10,6 +10,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and neither a list of contents at the start nor the numbers of pages turn into chapters. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
 - **Web pages, RTF and FB2 files are refused,** with the advice to save them as EPUB. Before, they became text books full of codes.
 - **One odd or damaged book no longer stops ebook_sync.** Such a file could end the program, and again at every start when it was in your Kobo folder. It is now refused, with the reason, and everything else goes on.
+- **Copy-protected books from the Kobo store are recognized.** Many went to the Kobo as empty or odd pages before. ebook_sync cannot send them; a book that you bought from Kobo is in your Kobo library already.
 - **Books are cleaned more thoroughly.** Scripts, forms and links to pictures or fonts on the internet are taken out of every part of a book, without losing its text.
 - **Damaged pictures and fonts stay behind.** Of a damaged picture, the part that is left is shown. A book that begins with a picture instead of a page is no longer taken for a protected one.
 - **A long table of contents no longer strains the Kobo.** One with more than 2,000 entries is shortened evenly: a Kobo Libra 2 has restarted over a book with more than 5,000.
@@ -34,13 +35,14 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 
 **Your Kobo**
 
-- **Pairing a Kobo again changes only the way to it.** Before, it got every book again, those that you had removed from it too, and the update of a chapter that you were reading was no longer held back.
+- **Pairing a Kobo again changes only the way to it,** also when you type the new address in by hand, or pair it after weeks. Before, it got every book again, those that you had removed from it too, and the update of a chapter that you were reading was no longer held back.
+- **Highlights should show up in more books.** Others found that a Kobo hides the highlights of a chapter if the book's list of contents gives anything but the plain address of its page. ebook_sync now writes the list that way wherever a chapter begins its page. Nobody has checked this on a real Kobo yet: see [what can still go wrong](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/SAFETY.md#what-can-still-go-wrong).
 - **The first Sync also works when the Kobo's sign-in at the store has run out.** The Kobo renews it by itself, now that it is told.
 
 **The app**
 
 - **It works with a keyboard, a screen reader and large text.** The focus is visible and stays where you are, messages are read out, and nothing sticks out of the page on a small screen.
-- **Nothing you type gets lost** when something else changes in the app at the same time, and you are asked before you leave the page with something unsaved.
+- **Nothing you type gets lost** when something else changes in the app at the same time, when saving fails after you closed the book's window, or when you are signed out in the meantime. You are asked before you leave the page with something unsaved.
 - **When ebook_sync does not answer, the app says so everywhere,** and never shows an action as done that failed. Before, a book's window hid that message, and so did a server's proxy.
 - **More than six open tabs work.** They blocked each other before.
 - **When a Kobo keeps breaking off downloads,** the app says that the Kobo may be full.
@@ -80,7 +82,7 @@ The library can still be used with 1.1.0: put the old program back in the same w
 
 ## Known limitations
 
-- Not tried on a real Kobo, nor on a real Android phone, nor by people who use a screen reader.
+- Not tried on a real Kobo, nor in Safari, nor on a real phone, nor by people who use a screen reader.
 - The app does not tell you when a new version of ebook_sync is out.
 - The Windows app's Kobo reaches the computer over plain HTTP on your local network, at an address with a secret token in it. Use it on a network you trust.
 - The Kobo's first Sync needs the Kobo store to be reachable once.

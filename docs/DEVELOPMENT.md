@@ -61,7 +61,8 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 - **Formats.** EPUB 2/3, TXT (encoding detection that asks when it is not sure, reflow of
   hard-wrapped lines, verse, English and Chinese chapter headings) and Kindle books are converted
   to KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
-  A chapter is read in the encoding that its letters are in, whatever it says about itself.
+  A chapter whose letters are UTF-8 is read as UTF-8, whatever it says about itself. Only for
+  the others does the encoding that it names count.
   Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
   holds both, the KF8 half is used. Their own list of contents is used; one that is missing or
   damaged is made of the headings. KFX, Topaz, PalmDOC and Print Replica files (a PDF inside)
@@ -347,6 +348,10 @@ Node 22:
 cd e2e && npm ci && npx playwright install chromium && npm test
 ```
 
+They use Chromium only. Before 1.2.0 the main steps, and the same look for barriers, were also gone
+through in Firefox 162 and in WebKitGTK 2.52 (the engine of Safari, on Linux), at home and online.
+Do that again after larger changes to the page. Safari itself, and phones, are still to be tried.
+
 `scripts/readme-shots.js` takes the README's screenshots the same way, with the sample books the
 tests use. Run it from the repository root after changing how the app looks:
 `node scripts/readme-shots.js`.
@@ -410,7 +415,7 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | AT-04 TXT in Windows-1252 | `txt.TestWesternBook`, `pipeline.TestTXT` | Covered, except on a Kobo |
 | AT-05 TXT in GB18030 | `txt.TestChineseBook` | Covered, except on a Kobo |
 | AT-06 MOBI | `pipeline.TestMOBI`, `pipeline.TestKF8`, `mobi.TestHybrid`, `mobi.TestLinks`, `mobi.TestContents`, `mobi.TestKF8Links` | Covered, except on a Kobo. Ten KF8 books from Project Gutenberg, compared by hand with their EPUB editions, have the same text, contents and links |
-| AT-07 DRM | `epub.TestRejections`, `pipeline.TestMOBI` | Synthetic DRM files; no real protected files |
+| AT-07 DRM | `epub.TestCopyProtection`, `epub.TestRejections`, `pipeline.TestMOBI` | Synthetic DRM files; no real protected files |
 | AT-08 Batch | `gateway.TestNewBookCap` | Simulated |
 | AT-09 Update unopened (U2) | `gateway.TestUpdateUnopenedBook` | Simulated |
 | AT-10/11 Update mid-read | `gateway.TestHoldWhileReading`, `library.TestDeliveryPolicies` | Simulated hold logic; annotations and position need hardware |
@@ -438,6 +443,10 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   the pairing token cannot be shown again: pair again to get a new one.
 - KF8 files are read by ebook_sync itself (`internal/mobi`), not by libmobi in a process of its
   own (plan section 4.8). A crash in it is caught like one anywhere in the pipeline.
+- On Windows computers whose processor has AMX (new servers), Go cannot catch every use of a nil
+  pointer: the program can end instead (https://go.dev/issue/81238). The pipeline makes sure of
+  the room that Go needs there (`withRoom` in `internal/pipeline`); the rest of the program does
+  not. No such fault is known in either.
 - Some limits are not those of the plan (section 4.3): a Kindle file may have 300 MB instead of
   100, a description 8,000 characters instead of 4,000, and a chapter 250,000 elements instead of
   50,000. The text and drawings of a book may have 128 MB together. A server with little memory
@@ -449,6 +458,10 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   plan's test for plausible chapters (section 4.7) is only made for numbers on their own lines.
 - A text file's language is not detected (section 4.7): the book says English, and the app has no
   field for it. Project Gutenberg's license stays where the file has it.
+- Kindle dictionaries and periodicals are converted like books; the plan refuses them (section
+  4.8). A dictionary has its text, but no lookup.
+- A picture that a chapter shows with `<object>` instead of `<img>` is left out. None of the books
+  used for testing has one.
 - The cover that is drawn for a book without one (section 4.10) names no series, and shows only
   Latin, Greek and Cyrillic letters, which are those of the built-in fonts. Of a title in another
   script it shows nothing.
