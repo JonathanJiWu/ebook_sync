@@ -112,7 +112,7 @@ func tooMany() error {
 }
 
 func protected() error {
-	return model.Rejectf("DRM-010", model.RejectDRM, "This book is DRM-protected (Mobipocket/Kindle). ebook_sync only syncs books you can open freely; remove the protection with software you are entitled to use, or buy a DRM-free copy.")
+	return model.Rejectf("DRM-010", model.RejectDRM, "This book is copy-protected (Kindle DRM), so ebook_sync cannot send it.")
 }
 
 func palmDOC() error {

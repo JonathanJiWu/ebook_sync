@@ -70,7 +70,7 @@ func TestOtherKindleFiles(t *testing.T) {
 	for _, c := range []struct {
 		name, data, code, says string
 	}{
-		{"B00EXAMPLE_EBOK.azw", "\xeaDRMION\xee" + strings.Repeat("\x01\x9c", 500), "DRM-010", "DRM-protected"},
+		{"B00EXAMPLE_EBOK.azw", "\xeaDRMION\xee" + strings.Repeat("\x01\x9c", 500), "DRM-010", "copy-protected"},
 		{"Harbor.azw3", "CONT\x02\x00" + strings.Repeat("\x00\x01", 500), "MOBI-013", "KFX"},
 		{"Harbor.kfx", "CONT\x01\x00" + strings.Repeat("\x00\x01", 500), "MOBI-013", "KFX"},
 		{"Harbor.azw1", "TPZ0" + strings.Repeat("\x00\x01", 500), "MOBI-002", "Topaz"},

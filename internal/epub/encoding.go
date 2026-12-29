@@ -19,12 +19,7 @@ var xmlEncodingRE = regexp.MustCompile(`(?i)^\s*<\?xml[^>]*encoding\s*=\s*["']([
 // because many documents say what they are not. It reports the encoding, and
 // how many letters were not in it.
 func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
-	order := unicode.LittleEndian
-	switch {
-	case bytes.HasPrefix(b, []byte{0xFE, 0xFF}), bytes.HasPrefix(b, []byte("\x00<")):
-		order = unicode.BigEndian
-		fallthrough
-	case bytes.HasPrefix(b, []byte{0xFF, 0xFE}), bytes.HasPrefix(b, []byte("<\x00")):
+	if order, ok := utf16Order(b); ok {
 		text, _, err = transform.Bytes(unicode.UTF16(order, unicode.UseBOM).NewDecoder(), b)
 		return text, "utf-16", 0, err
 	}
@@ -48,6 +43,18 @@ func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
 	enc, _ := charset.Lookup(name)
 	text, _, err = transform.Bytes(enc.NewDecoder(), b)
 	return text, name, 0, err
+}
+
+// utf16Order reports whether a document is in UTF-16, by the mark at its start
+// or by the zero beside its first "<", and which byte of a letter comes first.
+func utf16Order(b []byte) (order unicode.Endianness, ok bool) {
+	switch {
+	case bytes.HasPrefix(b, []byte{0xFE, 0xFF}), bytes.HasPrefix(b, []byte("\x00<")):
+		return unicode.BigEndian, true
+	case bytes.HasPrefix(b, []byte{0xFF, 0xFE}), bytes.HasPrefix(b, []byte("<\x00")):
+		return unicode.LittleEndian, true
+	}
+	return order, false
 }
 
 // mostlyUTF8 decodes a text that is in UTF-8, but not everywhere. Its odd
