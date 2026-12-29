@@ -3,9 +3,9 @@
 //
 //   - axe-core's rules for WCAG 2.2, levels A and AA, and its good practices,
 //     in light and in dark;
-//   - what axe-core does not check: that fields, their hints and the mark of
-//     the focus stand out, and that nothing with the focus is hidden behind
-//     something else (one round with the Tab key);
+//   - what axe-core does not check: that fields, their hints, icons and the
+//     mark of the focus stand out, and that nothing with the focus is hidden
+//     behind something else (one round with the Tab key);
 //   - that nothing sticks out sideways or is cut in a window 320 pixels wide
 //     (as large text or zoom makes it), also with wider text spacing.
 //
@@ -31,7 +31,7 @@ async function accessible(page, where) {
     await settled(page);
     const { violations } = await page.evaluate((tags) => window.axe.run(document, { runOnly: { type: "tag", values: tags } }), RULES);
     add(violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(" ")}: ${n.failureSummary.replace(/\s+/g, " ")}`)), colorScheme);
-    add(await page.evaluate(() => [...window.a11y.fields(), ...window.a11y.marks()]), colorScheme);
+    add(await page.evaluate(() => [...window.a11y.fields(), ...window.a11y.icons(), ...window.a11y.marks()]), colorScheme);
   }
   await page.emulateMedia({ colorScheme: before });
 
@@ -114,6 +114,17 @@ function helpers() {
     return found;
   };
 
+  // icons: an icon needs a contrast of 3 to what is behind it.
+  const icons = () => {
+    const found = [];
+    for (const n of document.querySelectorAll("svg.icon")) {
+      if (!shown(n) || n.closest(":disabled")) continue;
+      const c = contrast(getComputedStyle(n).color, grounds(n));
+      if (c < 3) found.push(`the icon in ${label(n.parentElement)}: its contrast is ${c.toFixed(2)}`);
+    }
+    return found;
+  };
+
   let visited = new Set();
   let began = null;
   const goBack = () => {
@@ -181,7 +192,7 @@ function helpers() {
     p { margin-bottom: 2em !important; }`);
   const space = (on) => { document.adoptedStyleSheets = on ? [sheet] : []; };
 
-  window.a11y = { fields, fits, marks, space, start, stop, end: goBack };
+  window.a11y = { fields, fits, icons, marks, space, start, stop, end: goBack };
 }
 
 module.exports = { accessible, barriers };

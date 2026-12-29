@@ -760,6 +760,7 @@ describe("ebook_sync app", () => {
     await failure.waitFor();
     await page.waitForTimeout(200);
     assert.ok(await leavingAsks(), "the words are only in the message");
+    await accessible(page, "a message about something that went wrong");
     await failure.locator("button", { hasText: "Close" }).click();
     assert.equal(await leavingAsks(), false);
     await endRoutes();
@@ -1132,6 +1133,8 @@ describe("ebook_sync app", () => {
     await second.click();
     await page.locator("#detail[open]").waitFor();
     await page.click("#detail-actions >> text=Delete");
+    await page.locator("#confirm[open]").waitFor();
+    await accessible(page, "a question before a book is deleted");
     await confirm("Delete");
     await waitText(".toast", "Moved");
     await page.locator(".toast >> text=Undo").click();
