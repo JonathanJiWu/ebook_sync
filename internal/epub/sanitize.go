@@ -36,6 +36,7 @@ type Doc struct {
 	Images     []string // zip paths of referenced images, in document order
 	Styles     []string // zip paths of the stylesheets it uses
 	TextChars  int
+	Top        map[string]bool // IDs of places with nothing to see before them
 }
 
 // ParseHTML parses a content document the way kepubify does, but keeps the
@@ -181,7 +182,7 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 	if s.nodes > DOMWarnNodes {
 		findings = append(findings, model.NewFinding("EPUB-018", model.SevWarn, zpath, "This chapter has %d elements; page turns may be slow.", s.nodes))
 	}
-	d := &Doc{Path: zpath, Bytes: out, Nodes: s.nodes, Depth: s.depth, Images: s.images, Styles: s.styles}
+	d := &Doc{Path: zpath, Bytes: out, Nodes: s.nodes, Depth: s.depth, Images: s.images, Styles: s.styles, Top: topOf(root)}
 	d.Paragraphs, d.Title = extractText(root)
 	for _, p := range d.Paragraphs {
 		d.TextChars += utf8.RuneCountInString(p)
@@ -702,6 +703,41 @@ func extractText(doc *html.Node) ([]string, string) {
 		title = heading
 	}
 	return paras, title
+}
+
+// topOf returns the IDs in a chapter that come before anything there is to
+// see: a link to one of them leads to the top of its page.
+func topOf(doc *html.Node) map[string]bool {
+	const most = 100 // more are no work of a person
+	top := map[string]bool{}
+	var walk func(n *html.Node) bool // reports whether there is still nothing to see
+	walk = func(n *html.Node) bool {
+		switch n.Type {
+		case html.TextNode:
+			return strings.TrimSpace(n.Data) == ""
+		case html.ElementNode:
+			for _, a := range n.Attr {
+				switch qnameOf(a) {
+				case "id", "name", "xml:id":
+					top[a.Val] = true
+				}
+			}
+			switch n.Data {
+			case "head", "style":
+				return true
+			case "img", "svg", "hr", "math":
+				return false
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if !walk(c) {
+				return false
+			}
+		}
+		return len(top) < most
+	}
+	walk(doc)
+	return top
 }
 
 func findElement(n *html.Node, a atom.Atom) *html.Node {

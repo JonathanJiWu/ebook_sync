@@ -324,9 +324,11 @@ func TestKF8(t *testing.T) {
 	// follow returns the file at the end of a link, and its text from there on,
 	// without spaces.
 	follow := func(from, link string) (string, string) {
-		name := epub.Resolve(path.Dir(from), link)
-		_, id, _ := strings.Cut(link, "#")
-		_, text, _ := strings.Cut(string(files.Get(name)), `id="`+id+`"`)
+		name, start := epub.Resolve(path.Dir(from), link), "<body"
+		if _, id, linked := strings.Cut(link, "#"); linked {
+			start = `id="` + id + `"`
+		}
+		_, text, _ := strings.Cut(string(files.Get(name)), start)
 		_, text, _ = strings.Cut(text, ">")
 		return name, strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(text, "")), "")
 	}

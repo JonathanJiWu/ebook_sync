@@ -189,10 +189,9 @@ func (b *Book) cleanManifest() error {
 			gone[it.Node] = true
 			continue
 		}
-		if real != it.Path {
-			it.Node.Set("href", Relative(b.Pkg.Dir, real))
-			it.Path = real
-		}
+		// The table of contents spells the name the same way (see leadsTo).
+		it.Node.Set("href", Relative(b.Pkg.Dir, real))
+		it.Path = real
 		if f := first[real]; f != nil {
 			for _, p := range strings.Fields(it.Properties) {
 				if !f.HasProperty(p) {

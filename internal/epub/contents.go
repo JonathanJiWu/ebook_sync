@@ -37,7 +37,8 @@ func (b *Book) makeContents() {
 		inSpine[it.Path] = true
 	}
 	places := map[string]map[string]bool{} // zip path of a chapter -> the IDs in it
-	lead := func(target string) string { return b.leadsTo(target, inSpine, places) }
+	toPage := func(target string) string { return b.leadsTo(target, inSpine, places, true) }
+	lead := func(target string) string { return b.leadsTo(target, inSpine, places, false) }
 
 	var entries, pages []TOCEntry
 	if ncx != nil {
@@ -48,7 +49,7 @@ func (b *Book) makeContents() {
 				entries = tidyContents(ncxEntries(first.Parent, "navPoint", dir), 1, lead)
 			}
 			if list := doc.Find("", "pageList"); list != nil && len(list.Children) <= 2*maxPageList {
-				pages = tidyContents(ncxEntries(list, "pageTarget", dir), 1, lead)
+				pages = tidyContents(ncxEntries(list, "pageTarget", dir), 1, toPage)
 			}
 		}
 	}
@@ -73,9 +74,11 @@ func (b *Book) makeContents() {
 		return
 	}
 	zp := path.Join(b.Pkg.Dir, "toc.ncx")
-	if ncx != nil {
+	if ncx != nil && dirOf(ncx.Path) == b.Pkg.Dir {
 		zp = ncx.Path
 	} else {
+		// It goes beside the package document, so that both call a chapter by
+		// the same name. The reader compares the names.
 		for i := 2; b.Files.Taken(zp); i++ {
 			zp = path.Join(b.Pkg.Dir, "toc-"+itoa(i)+".ncx")
 		}
@@ -93,8 +96,12 @@ func (b *Book) makeContents() {
 		uid = cleanText(u.Text())
 	}
 	b.put(zp, buildNCX(uid, title, dirOf(zp), entries, pages))
-	if ncx == nil {
+	switch {
+	case ncx == nil:
 		ncx = b.Pkg.AddItem(b.Pkg.UniqueID("ncx"), zp, "application/x-dtbncx+xml", "")
+	case ncx.Path != zp:
+		b.Files.Delete(ncx.Path)
+		ncx.Node.Set("href", Relative(b.Pkg.Dir, zp))
 	}
 	b.Pkg.Spine.Set("toc", ncx.ID)
 	if made {
@@ -162,8 +169,11 @@ func targetOf(dir, self, href string) string {
 var idRE = regexp.MustCompile(`\s(?:id|name|xml:id)="([^"]*)"`)
 
 // leadsTo returns where a link from the table of contents leads in the
-// finished book, or "" if the reader cannot go there.
-func (b *Book) leadsTo(target string, inSpine map[string]bool, places map[string]map[string]bool) string {
+// finished book, or "" if the reader cannot go there. A Kobo keeps the
+// highlights of a chapter under the address in this list, and shows them only
+// if that is the address of the page (docs/SAFETY.md). So a place at the top of
+// its page is left out, except in the list of printed pages.
+func (b *Book) leadsTo(target string, inSpine map[string]bool, places map[string]map[string]bool, printed bool) string {
 	name, id, _ := strings.Cut(target, "#")
 	if page := b.pages[name]; page != "" {
 		return page
@@ -181,10 +191,14 @@ func (b *Book) leadsTo(target string, inSpine map[string]bool, places map[string
 			places[name][html.UnescapeString(string(m[1]))] = true
 		}
 	}
-	if plain, err := url.PathUnescape(id); places[name][id] || err == nil && places[name][plain] {
-		return name + "#" + id
+	plain := id
+	if !places[name][id] {
+		plain, _ = url.PathUnescape(id)
 	}
-	return name // the place is not there, but the chapter is
+	if !places[name][plain] || b.Docs[name].Top[plain] && !printed {
+		return name
+	}
+	return name + "#" + id
 }
 
 // tidyContents leaves out the entries that have no name or lead nowhere, and

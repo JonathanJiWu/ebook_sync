@@ -24,7 +24,7 @@ func tocOf(t *testing.T, ncx string) (b *Book, toc string) {
 		"a.xhtml": `<html><body><h1 id="top">A</h1><p>x</p><p id="caf&#233;">y</p></body></html>`, "t/b c.xhtml": `<html><body><h1>B</h1><a name="s&quot;1"></a></body></html>`,
 		"x.xhtml": onePage, "p.png": pngOf(t, 10, 10), "t/n.ncx": ncx,
 	}), true)
-	data := b.Files.Get("t/n.ncx")
+	data := b.Files.Get(b.Pkg.ItemByID(b.Pkg.Spine.Get("toc")).Path)
 	if err := CheckXML(bytes.NewReader(data)); err != nil {
 		t.Fatalf("%v: %s", err, data)
 	}
@@ -71,29 +71,90 @@ func TestContents(t *testing.T) {
 	first := navPoint("One", "../a.xhtml", "")
 	lol := `<!DOCTYPE ncx [<!ENTITY a "lollollol"><!ENTITY b "&a;&a;&a;&a;&a;&a;"><!ENTITY e SYSTEM "http://evil.example/x">]>`
 	for name, c := range map[string]struct{ ncx, want string }{
-		"as it should be":           {ncxOf(first + navPoint("Two", "b%20c.xhtml", navPoint("Three", "../a.xhtml#top", ""))), "One > ../a.xhtml\nTwo > b%20c.xhtml\n Three > ../a.xhtml#top\n"},
-		"odd white space":           {ncxOf(navPoint("\n  One\n  half ", " ../a.xhtml ", "")), "One half > ../a.xhtml\n"},
-		"entities of its own":       {strings.Replace(ncxOf(navPoint("x&b;&e;", "../a.xhtml", "")), "<ncx", lol+"<ncx", 1), "x&b;&e; > ../a.xhtml\n"},
-		"a bare ampersand":          {ncxOf(navPoint("Tom & Jerry&nbsp;1", "../a.xhtml", "")), "Tom & Jerry 1 > ../a.xhtml\n"},
-		"not closed":                {strings.ReplaceAll(ncxOf(first), "</navPoint>", ""), "One > ../a.xhtml\n"},
-		"text after":                {ncxOf(first) + "garbage", "One > ../a.xhtml\n"},
-		"a file that is not there":  {ncxOf(first + navPoint("Gone", "../gone.xhtml", "")), "One > ../a.xhtml\n"},
-		"on the internet":           {ncxOf(first + navPoint("Evil", "http://evil.example/", "") + navPoint("Evil", "javascript:alert(1)", "") + navPoint("Evil", "", "")), "One > ../a.xhtml\n"},
-		"outside the reading order": {ncxOf(first + navPoint("Notes", "../x.xhtml", "") + navPoint("Package", "../content.opf", "")), "One > ../a.xhtml\n"},
-		"a part without a page":     {ncxOf(navPoint("Part 1", "../gone.xhtml", navPoint("One", "../a.xhtml#top", ""))), "Part 1 > ../a.xhtml#top\n One > ../a.xhtml#top\n"},
-		"a part without a name":     {ncxOf(navPoint(" ", "../a.xhtml", first) + navPoint("Two", "b%20c.xhtml", "")), "One > ../a.xhtml\nTwo > b%20c.xhtml\n"},
-		"a place that is not there": {ncxOf(navPoint("One", "../a.xhtml#nowhere", "") + navPoint("Two", "../a.xhtml#caf%C3%A9", "") + navPoint("Three", "b%20c.xhtml#s%221", "")), "One > ../a.xhtml\nTwo > ../a.xhtml#caf%C3%A9\nThree > b%20c.xhtml#s%221\n"},
-		"other letter case":         {ncxOf(navPoint("One", "../A.XHTML", "")), "One > ../a.xhtml\n"},
-		"a picture":                 {ncxOf(navPoint("Map", "../p.png", "")), "Map > ../ebsync-page-p.xhtml\n"},
+		"as it should be":           {ncxOf(first + navPoint("Two", "b%20c.xhtml", navPoint("Three", "../a.xhtml#top", ""))), "One > a.xhtml\nTwo > t/b%20c.xhtml\n Three > a.xhtml\n"},
+		"odd white space":           {ncxOf(navPoint("\n  One\n  half ", " ../a.xhtml ", "")), "One half > a.xhtml\n"},
+		"entities of its own":       {strings.Replace(ncxOf(navPoint("x&b;&e;", "../a.xhtml", "")), "<ncx", lol+"<ncx", 1), "x&b;&e; > a.xhtml\n"},
+		"a bare ampersand":          {ncxOf(navPoint("Tom & Jerry&nbsp;1", "../a.xhtml", "")), "Tom & Jerry 1 > a.xhtml\n"},
+		"not closed":                {strings.ReplaceAll(ncxOf(first), "</navPoint>", ""), "One > a.xhtml\n"},
+		"text after":                {ncxOf(first) + "garbage", "One > a.xhtml\n"},
+		"a file that is not there":  {ncxOf(first + navPoint("Gone", "../gone.xhtml", "")), "One > a.xhtml\n"},
+		"on the internet":           {ncxOf(first + navPoint("Evil", "http://evil.example/", "") + navPoint("Evil", "javascript:alert(1)", "") + navPoint("Evil", "", "")), "One > a.xhtml\n"},
+		"outside the reading order": {ncxOf(first + navPoint("Notes", "../x.xhtml", "") + navPoint("Package", "../content.opf", "")), "One > a.xhtml\n"},
+		"a part without a page":     {ncxOf(navPoint("Part 1", "../gone.xhtml", navPoint("One", "../a.xhtml#top", ""))), "Part 1 > a.xhtml\n One > a.xhtml\n"},
+		"a part without a name":     {ncxOf(navPoint(" ", "../a.xhtml", first) + navPoint("Two", "b%20c.xhtml", "")), "One > a.xhtml\nTwo > t/b%20c.xhtml\n"},
+		"a place that is not there": {ncxOf(navPoint("One", "../a.xhtml#nowhere", "") + navPoint("Two", "../a.xhtml#caf%C3%A9", "") + navPoint("Three", "b%20c.xhtml#s%221", "")), "One > a.xhtml\nTwo > a.xhtml#caf%C3%A9\nThree > t/b%20c.xhtml#s%221\n"},
+		"other letter case":         {ncxOf(navPoint("One", "../A.XHTML", "")), "One > a.xhtml\n"},
+		"a picture":                 {ncxOf(navPoint("Map", "../p.png", "")), "Map > ebsync-page-p.xhtml\n"},
 		"pages": {strings.Replace(ncxOf(first), "</navMap>", `</navMap><pageList><navLabel><text>Pages</text></navLabel><pageTarget type="normal" value="1"><navLabel><text>1</text></navLabel><content src="../a.xhtml#top"/></pageTarget>`+
-			`<pageTarget><navLabel><text>2</text></navLabel><content src="gone.xhtml"/></pageTarget></pageList>`, 1), "One > ../a.xhtml\npages\n1 > ../a.xhtml#top\n"},
-		"nothing in it":               {ncxOf(""), "A > ../a.xhtml\nB > b%20c.xhtml\n"},
-		"no XML at all":               {"not found", "A > ../a.xhtml\nB > b%20c.xhtml\n"},
-		"nothing that leads anywhere": {ncxOf(navPoint("Gone", "gone.xhtml", "")), "A > ../a.xhtml\nB > b%20c.xhtml\n"},
+			`<pageTarget><navLabel><text>2</text></navLabel><content src="gone.xhtml"/></pageTarget></pageList>`, 1), "One > a.xhtml\npages\n1 > a.xhtml#top\n"},
+		"nothing in it":               {ncxOf(""), "A > a.xhtml\nB > t/b%20c.xhtml\n"},
+		"no XML at all":               {"not found", "A > a.xhtml\nB > t/b%20c.xhtml\n"},
+		"nothing that leads anywhere": {ncxOf(navPoint("Gone", "gone.xhtml", "")), "A > a.xhtml\nB > t/b%20c.xhtml\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if b, toc := tocOf(t, c.ncx); toc != c.want {
-				t.Errorf("read as\n%swant\n%s%s", toc, c.want, b.Files.Get("t/n.ncx"))
+				t.Errorf("read as\n%swant\n%s%s", toc, c.want, b.Files.Get("toc.ncx"))
+			}
+		})
+	}
+}
+
+// A Kobo keeps a highlight under the name of the page that the list of contents
+// gives. It shows only highlights under a page's own name, and so not those
+// under "page.xhtml#place". So a place at the top of its page is left out, and
+// the list names pages as the package document does.
+func TestPlacesInContents(t *testing.T) {
+	for name, c := range map[string]struct {
+		body string
+		top  bool
+	}{
+		"the heading":                  {`<h1 id="x">A</h1>`, true},
+		"an empty link before it":      {`<h1><a id="x"></a>A</h1>`, true},
+		"an old link":                  {`<p><a name="x"></a></p><h1>A</h1>`, true},
+		"the chapter around it":        {`<section id="x"><h1>A</h1></section>`, true},
+		"after nothing to see":         {"<div>\n<!-- c --><p>&#160;</p><br/><span id=\"page1\"></span><h1 id=\"x\">A</h1></div>", true},
+		"the picture":                  {`<p><img id="x" src="p.png"/></p><p>A</p>`, true},
+		"the drawing":                  {`<svg xmlns="http://www.w3.org/2000/svg" id="x"><path d="M0 0"/></svg><p>A</p>`, true},
+		"the body":                     {`x`, true},
+		"after a style":                {`<style>p { color: red }</style><h1 id="x">A</h1>`, true},
+		"after a word":                 {`<p>A</p><h1 id="x">B</h1>`, false},
+		"after a word of its own line": {`<p>A <a id="x"></a>B</p>`, false},
+		"after a picture":              {`<p><img src="p.png"/></p><h1 id="x">A</h1>`, false},
+		"after a drawing":              {`<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg><h1 id="x">A</h1>`, false},
+		"after a line":                 {`<hr/><h1 id="x">A</h1>`, false},
+		"after a thousand places":      {repeat(1000, func(i int) string { return `<a id="a` + strconv.Itoa(i) + `"></a>` }) + `<h1 id="x">A</h1>`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := "<body>"
+			if name == "the body" {
+				body = `<body id="x">`
+			}
+			for list, content := range map[string]string{ // of EPUB 2 and of EPUB 3
+				`href="lists/n.ncx" media-type="application/x-dtbncx+xml"`:                 ncxOf(navPoint("One", "../ab.xhtml#x", navPoint("End", "../ab.xhtml#end", ""))),
+				`href="lists/n.xhtml" media-type="application/xhtml+xml" properties="nav"`: `<html><body><nav epub:type="toc"><ol><li><a href="../ab.xhtml#x">One</a><ol><li><a href="../ab.xhtml#end">End</a></li></ol></li></ol></nav></body></html>`,
+			} {
+				name := strings.Split(list, `"`)[1]
+				b, _ := finish(t, bookOf(t, opfOf("", `<item id="a" href="./t/../a%62.xhtml" media-type="application/xhtml+xml"/><item id="p" href="p.png" media-type="image/png"/><item id="n" `+list+`/>`, `<itemref idref="a"/>`), map[string]string{
+					"ab.xhtml": `<html><head><title>T</title></head>` + body + c.body + `<p id="end">end</p></body></html>`, "p.png": pngOf(t, 10, 10), name: content,
+				}), true)
+				ncx := b.Pkg.ItemByID(b.Pkg.Spine.Get("toc"))
+				want := `<content src="ab.xhtml#x"/>`
+				if c.top {
+					want = `<content src="ab.xhtml"/>`
+				}
+				got := string(b.Files.Get(ncx.Path))
+				if !strings.Contains(got, want) || !strings.Contains(got, `<content src="ab.xhtml#end"/>`) {
+					t.Errorf("want %s in\n%s", want, got)
+				}
+				if href := b.Pkg.ItemByID("a").Href; href != "ab.xhtml" {
+					t.Errorf("the package document calls the page %s", href)
+				}
+				if dirOf(ncx.Path) != "" || b.Files.Has("lists/n.ncx") {
+					t.Errorf("the list is in %s", ncx.Path)
+				}
+				if slices.ContainsFunc(b.Findings, func(f model.Finding) bool { return f.Code == "EPUB-029" }) {
+					t.Errorf("it says that a file is left out: %+v", b.Findings)
+				}
 			}
 		})
 	}
@@ -138,7 +199,7 @@ func TestHugeContents(t *testing.T) {
 	}
 	// The chapters that are left lie at even distances.
 	_, toc := tocOf(t, ncxOf(many(5000, "")))
-	if want := "1 > ../a.xhtml\n4 > ../a.xhtml\n7 > ../a.xhtml\n"; !strings.HasPrefix(toc, want) || !strings.Contains(toc, "\n4999 > ") {
+	if want := "1 > a.xhtml\n4 > a.xhtml\n7 > a.xhtml\n"; !strings.HasPrefix(toc, want) || !strings.Contains(toc, "\n4999 > ") {
 		t.Errorf("the chapters are\n%.200s", toc)
 	}
 }
