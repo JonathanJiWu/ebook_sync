@@ -22,6 +22,9 @@ const barriers = [];
 async function accessible(page, where) {
   const found = new Set();
   const add = (list, when) => list.forEach((f) => found.add(`${where}${when ? `, ${when}` : ""}: ${f}`));
+  // What the hub knows is on the page first: if it came in between, it could
+  // push away what has the focus. (The sign-in page has nothing to ask for.)
+  await page.evaluate(() => (typeof refresh === "function" ? refresh() : null));
   const before = await page.evaluate(() => (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
   await page.evaluate(axe);
   await page.evaluate(helpers);
