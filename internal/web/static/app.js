@@ -1084,7 +1084,7 @@ const koboFiles = (() => {
     for (const r of plan.retire || []) await rename(cur.dir, r.from, r.to).catch(() => {});
     // The Kobo is unpaired even if the server does not hear of it: it no
     // longer syncs with it. But its old address still works there.
-    let warning = "";
+    let { warning } = plan;
     try {
       await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from, device_id: plan.device_id });
     } catch {

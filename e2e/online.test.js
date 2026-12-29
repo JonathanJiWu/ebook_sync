@@ -601,6 +601,28 @@ describe("ebook_sync online", () => {
     assert.equal((await koboFiles())["Kobo eReader.conf"], stockConf);
   });
 
+  it("says when it cannot tell which of two Kobos it unpaired", async () => {
+    await page.reload();
+    await page.click("text=Change the setting by hand instead");
+    await page.click("text=Show the line to type in");
+    const line = (await page.locator(".manual-out .ins").textContent()).replace("New line: ", "");
+    fs.writeFileSync(path.join(dirs.vol, ".kobo", "Kobo", "Kobo eReader.conf"), stockConf.replace(/^api_endpoint=.*$/m, line));
+    await kobo("-state", path.join(tmp, "third.json"), "sync");
+    const another = await fetch(line.replace("api_endpoint=", "") + "/v1/initialization", { headers: { "X-Kobo-DeviceId": "another" } });
+    assert.equal(another.status, 403, "a second Kobo with the same line");
+    await plugIn();
+    await page.locator("#device-chip", { hasText: "Last Sync" }).waitFor();
+    await page.click("text=Re-pair or unpair over USB");
+    await chooseKobo("Paired with this server");
+    await page.locator(".vol").locator("text=Unpair").click();
+    await page.click("#confirm-ok");
+    await page.locator(".success", { hasText: "Unpaired" }).waitFor();
+    assert.match(await page.locator(".success .note.warn").innerText(), /Two Kobos had this line .* “Forget this Kobo”/);
+    await page.click("text=Forget this Kobo");
+    await page.click("#confirm-ok");
+    await page.locator("#device-chip", { hasText: "No Kobo paired yet" }).waitFor();
+  });
+
   it("works on a phone", async () => {
     const phone = await browser.newContext({ ...devices["Pixel 7"] });
     const p = await phone.newPage();

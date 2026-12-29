@@ -120,12 +120,18 @@ func ResetLedger(q store.Queryer, deviceID string) error {
 	return err
 }
 
-// SameKobo picks, for device ?1, the other pairings of its Kobo: those with
-// its serial number. Nobody knows that of a Kobo whose settings were changed by
-// hand. There, the ID counts that a Kobo gives itself in its requests.
-const SameKobo = `EXISTS (SELECT 1 FROM devices d WHERE d.device_id = ?1 AND d.device_id != devices.device_id
-	AND CASE WHEN d.serial != '' AND devices.serial != '' THEN d.serial = devices.serial
-		ELSE d.kobo_device_id = devices.kobo_device_id END)`
+// sameKobo compares two pairings: they are of the same Kobo if they have its
+// serial number. Nobody knows that of a Kobo whose settings were changed by
+// hand. There, the ID counts that a Kobo gives itself in its requests. A new
+// pairing in the browser, or over USB, does not know that before the Kobo calls:
+// then unclear is the answer.
+func sameKobo(a, b, unclear string) string {
+	return `CASE WHEN ` + a + `.serial != '' AND ` + b + `.serial != '' THEN ` + a + `.serial = ` + b + `.serial
+		ELSE COALESCE(` + a + `.kobo_device_id = ` + b + `.kobo_device_id, ` + unclear + `) END`
+}
+
+// SameKobo picks, for device ?1, the other pairings of its Kobo.
+var SameKobo = `EXISTS (SELECT 1 FROM devices d WHERE d.device_id = ?1 AND d.device_id != devices.device_id AND ` + sameKobo("d", "devices", "0") + `)`
 
 // EndPairings ends the pairings that a condition on ?1 picks: their tokens stop
 // working. A Kobo that is paired again goes on where the last one ended (see
@@ -137,22 +143,36 @@ func EndPairings(q store.Queryer, which, arg, at string) error {
 }
 
 // TakeOver ends the earlier pairings of a device's Kobo, and has the device go
-// on where the last of them ended: what is on the Kobo, what the user removed
-// there and what is being read do not change with its address. Once the device
-// has synced, or knows what is on the Kobo, it only ends the others.
+// on where they ended: what is on the Kobo, what the user removed there and what
+// is being read do not change with its address. Once the device has synced, or
+// knows what is on the Kobo, what the others knew is out of date.
 func TakeOver(q store.Queryer, deviceID, at string) error {
-	const records = `EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = devices.device_id)`
-	var last string
-	err := q.QueryRow(`SELECT device_id FROM devices WHERE `+SameKobo+` AND (last_sync_at IS NOT NULL OR `+records+`)
-		AND NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1 AND last_sync_at IS NOT NULL)
-		AND NOT EXISTS (SELECT 1 FROM device_books WHERE device_id = ?1 AND state = 'acked')
-		ORDER BY `+records+` DESC, MAX(created_at, COALESCE(bound_at, ''), COALESCE(last_sync_at, '')) DESC, rowid DESC LIMIT 1`, deviceID).Scan(&last)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	// A line that was typed in is known by the ID of the Kobo that called with it.
+	// If it has a serial number, that is of a Kobo with the line in its settings,
+	// and there may be two of them. The one of the ID is what a pairing in the
+	// browser, or over USB, has.
+	const known = ` FROM devices d WHERE d.kobo_device_id = devices.kobo_device_id AND d.serial != ''
+		AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || d.device_id) ORDER BY d.last_sync_at DESC, d.rowid DESC LIMIT 1`
+	if _, err := q.Exec(`UPDATE devices SET serial = COALESCE((SELECT d.serial` + known + `), ''), name = COALESCE((SELECT d.name` + known + `), 'Kobo')
+		WHERE kobo_device_id IS NOT NULL AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || device_id))`); err != nil {
 		return err
 	}
-	if last != "" {
+	// One of them knows what is on the Kobo. Newer ones, which it did not call
+	// with, may know what the user chose since.
+	for {
+		var last string
+		err := q.QueryRow(`SELECT device_id FROM devices WHERE `+SameKobo+` AND (EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = devices.device_id)
+				OR EXISTS (SELECT 1 FROM reading_states r WHERE r.device_id = devices.device_id))
+			AND NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1 AND last_sync_at IS NOT NULL)
+			AND NOT EXISTS (SELECT 1 FROM device_books WHERE device_id = ?1 AND state = 'acked')
+			ORDER BY MAX(created_at, COALESCE(last_sync_at, '')) DESC, rowid DESC LIMIT 1`, deviceID).Scan(&last)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
 		for _, change := range []string{
-			`UPDATE devices SET (serial, name) = (SELECT serial, name FROM devices WHERE device_id = ?2) WHERE device_id = ?1 AND serial = ''`,
 			// What the user, or the Kobo, has done with a book since it has the
 			// new address counts. But a book that is on the Kobo is still there
 			// when the user has only chosen what to do with it.
@@ -173,6 +193,11 @@ func TakeOver(q store.Queryer, deviceID, at string) error {
 			if _, err := q.Exec(change, deviceID, last); err != nil {
 				return err
 			}
+		}
+	}
+	for _, table := range []string{"device_books", "reading_states"} {
+		if _, err := q.Exec(`DELETE FROM `+table+` WHERE device_id IN (SELECT device_id FROM devices WHERE `+SameKobo+`)`, deviceID); err != nil {
+			return err
 		}
 	}
 	return EndPairings(q, SameKobo, deviceID, at)

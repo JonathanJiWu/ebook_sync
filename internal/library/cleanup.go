@@ -53,7 +53,7 @@ func (l *Library) CleanUp() error {
 			}
 			changed = true
 		}
-		return forgetRecords(tx, before)
+		return forgetRecords(tx, model.FormatTime(now), before)
 	})
 	if changed {
 		l.Changed()
@@ -226,9 +226,12 @@ func (o *over) forget(tx *sql.Tx) error {
 
 // forgetRecords deletes records from before the given time, and the pairings
 // that were over by then.
-func forgetRecords(tx *sql.Tx, before string) error {
+func forgetRecords(tx *sql.Tx, now, before string) error {
 	for _, q := range []string{
-		`DELETE FROM events WHERE at < ?1`,
+		// That a second Kobo was refused is needed as long as the pairing (see
+		// hub.PlanBrowserUnpair).
+		`DELETE FROM events WHERE at < ?1 AND NOT (kind = 'foreign_device' AND device_id IN (SELECT device_id FROM devices)
+			AND id = (SELECT MAX(o.id) FROM events o WHERE o.device_id = events.device_id AND o.kind = 'foreign_device'))`,
 		// The last batch of a Kobo stays, and one it has not confirmed.
 		`DELETE FROM sync_batches WHERE created_at < ?1 AND (acked_at IS NOT NULL OR discarded = 1)
 			AND seq < (SELECT MAX(o.seq) FROM sync_batches o WHERE o.device_id = sync_batches.device_id)`,
@@ -237,7 +240,7 @@ func forgetRecords(tx *sql.Tx, before string) error {
 			return err
 		}
 	}
-	over, err := endedPairings(tx, before)
+	over, err := endedPairings(tx, now, before)
 	if err != nil {
 		return err
 	}
@@ -266,17 +269,24 @@ func forgetRecords(tx *sql.Tx, before string) error {
 	return nil
 }
 
-// endedPairings lists the pairings that ended before the given time, and the
-// addresses that could not be used any more by then and that maybe no Kobo ever
-// got: lines shown for typing in, and pairings that a browser did not finish.
+// endedPairings lists the pairings that ended before the given time, and those
+// that could not be used any more by then and that no Kobo has used: lines shown
+// for typing in, and pairings in the browser, or over USB.
+//
 // What a Kobo was paired with before stays until it has synced with its new
-// pairing: it still shows the token that it got there.
-func endedPairings(tx *sql.Tx, before string) ([]string, error) {
+// pairing, or that one is over as well: only the earlier one knows what is on the
+// Kobo, or which ID it has, and the Kobo still shows the token that it got there.
+// As long as nobody can tell whose the earlier pairing was, it stays, too.
+func endedPairings(tx *sql.Tx, now, before string) ([]string, error) {
 	rows, err := tx.Query(`SELECT device_id FROM devices d WHERE
-		(revoked = 1 AND COALESCE(last_contact_at, created_at) < ?1
-			AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.revoked = 0 AND n.last_sync_at IS NULL AND n.serial = d.serial AND n.serial != ''))
-		OR (bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?1
-			AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'pending_pair:' || device_id)))`, before)
+		CASE WHEN revoked = 1 THEN COALESCE(last_contact_at, created_at) < ?2 AND NOT EXISTS (SELECT 1 FROM devices n
+			WHERE n.device_id != d.device_id AND n.last_sync_at IS NULL AND (n.revoked = 0 OR n.last_contact_at >= ?2)
+			AND NOT (n.serial = '' AND n.bound_at IS NULL AND COALESCE(n.bind_deadline, n.created_at) < ?1) AND `+sameKobo("n", "d", "1")+`)
+		ELSE bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?2
+			AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'pending_pair:' || device_id)
+				OR NOT EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = d.device_id)
+					AND NOT EXISTS (SELECT 1 FROM devices o WHERE o.revoked = 1 AND o.last_sync_at IS NOT NULL AND `+sameKobo("d", "o", "1")+`))
+		END`, now, before)
 	if err != nil {
 		return nil, err
 	}

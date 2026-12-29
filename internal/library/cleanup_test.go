@@ -293,7 +293,7 @@ func TestCleanUpRecords(t *testing.T) {
 	run(`UPDATE events SET at = ?`, old)
 	// No Kobo has called for a long time, and one was unpaired just now.
 	quiet := l.now().AddDate(0, 0, -100).Format(time.RFC3339)
-	run(`UPDATE devices SET created_at = ?, bound_at = ?, last_contact_at = ?`, quiet, quiet, quiet)
+	run(`UPDATE devices SET created_at = ?1, bound_at = ?1, last_contact_at = ?1, last_sync_at = ?1`, quiet)
 	unpair := func() {
 		t.Helper()
 		if err := EndPairings(l.S.DB, `device_id = ?1`, "unpaired", l.now().Format(time.RFC3339)); err != nil {
@@ -301,8 +301,11 @@ func TestCleanUpRecords(t *testing.T) {
 		}
 	}
 	unpair()
-	run(`UPDATE devices SET bound_at = NULL, last_contact_at = NULL, bind_deadline = ? WHERE device_id = 'never used'`, old)
+	run(`UPDATE devices SET bound_at = NULL, last_contact_at = NULL, last_sync_at = NULL, bind_deadline = ? WHERE device_id = 'never used'`, old)
 	run(`INSERT INTO kv(key, value) VALUES ('pending_pair:never used', '1')`)
+	for _, device := range []string{"paired", "unpaired"} {
+		run(`INSERT INTO reading_states(device_id, book_id, received_seq, received_at, raw_json) VALUES (?, ?, 1, ?, '{}')`, device, book, old)
+	}
 	for i, c := range []struct {
 		device string
 		acked  bool
@@ -318,7 +321,8 @@ func TestCleanUpRecords(t *testing.T) {
 		return n
 	}
 	state := func() string {
-		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, batches %d, kv %d", count("events"), count("intake"), count("devices"), count("device_books"), count("sync_batches"), count("kv WHERE key LIKE '%pair:%'"))
+		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, places %d, batches %d, kv %d", count("events"), count("intake"), count("devices"),
+			count("device_books"), count("reading_states"), count("sync_batches"), count("kv WHERE key LIKE '%pair:%'"))
 	}
 	full := state()
 	for _, d := range []time.Duration{29 * 24 * time.Hour, 24*time.Hour - time.Minute} {
@@ -336,7 +340,7 @@ func TestCleanUpRecords(t *testing.T) {
 	cleanUp(t, l)
 	// Left are the new event, the question, the paired Kobo, and of its
 	// syncs the one it has not confirmed and the last one.
-	if got, want := state(), "events 1, intake 1, devices 1, ledger 0, batches 2, kv 0"; got != want {
+	if got, want := state(), "events 1, intake 1, devices 1, ledger 0, places 1, batches 2, kv 0"; got != want {
 		t.Errorf("left: %s, want %s", got, want)
 	}
 	if rows, err := l.Intake(10); err != nil || len(rows) != 1 || rows[0].ID != waiting.IntakeID {
@@ -352,67 +356,119 @@ func TestCleanUpRecords(t *testing.T) {
 }
 
 // TestCleanUpPairings: of pairings, only those go that are over and that no Kobo
-// may come back to.
+// may come back to, with what was known about them.
 func TestCleanUpPairings(t *testing.T) {
-	l, clock := newTestLib(t)
-	long, never := l.now().Format(time.RFC3339), ""
-	for _, d := range []struct {
-		name, serial, bound, sync string
-		revoked                   bool
-		key                       string
-	}{
-		{name: "in use, but away", serial: "1", bound: long, sync: long},
-		{name: "over", serial: "2", bound: long, sync: long, revoked: true},
-		{name: "paired again since", serial: "3", bound: long, sync: long, revoked: true},
-		{name: "used since", serial: "3", bound: long, sync: long},
-		{name: "paired again, but not used since", serial: "4", bound: long, sync: long, revoked: true},
-		{name: "not used yet", serial: "4", bound: never, sync: never},
-		{name: "called, but has not synced yet", serial: "5", bound: long, sync: never},
-		{name: "what that one had before", serial: "5", bound: long, sync: long, revoked: true},
-		{name: "over, by hand", bound: long, sync: long, revoked: true},
-		{name: "by hand, has not synced yet", bound: long, sync: never},
-		{name: "a line that no Kobo used", bound: never, sync: never, key: "manual_pair:"},
-		{name: "a line from an older version", bound: never, sync: never},
-		{name: "not finished in the browser", serial: "6", bound: never, sync: never, key: "pending_pair:"},
+	// When something was, in days after the start; 0 is never. A pairing that
+	// was made can be used for a week.
+	type pairing struct {
+		name                     string
+		serial, id               string
+		made, called, sync, over int
+		key                      string
+		books                    int // of which it has a record
+		goes                     int // the day of the clean-up that deletes it
+	}
+	const start, stays = 100, 0
+	for what, pairings := range map[string][]pairing{
+		"a Kobo that is away":            {{name: "in use", serial: "1", id: "a", made: 1, called: 1, sync: 1, books: 1, goes: stays}},
+		"a Kobo that was unpaired":       {{name: "over", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: 131}},
+		"one that was set up by hand":    {{name: "over", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: 131}},
+		"one that has called, not more":  {{name: "called", id: "a", made: 1, called: 1, goes: stays}},
+		"a line that nobody typed in":    {{name: "shown", made: 100, key: "manual_pair:", goes: 138}},
+		"a line of an older version":     {{name: "shown", made: 100, goes: 138}},
+		"not finished in the browser":    {{name: "begun", serial: "1", made: 100, key: "pending_pair:", goes: 138}},
+		"paired, and then never used":    {{name: "unused", serial: "1", made: 100, goes: 138}},
+		"never used, but with a choice":  {{name: "unused", serial: "1", made: 100, books: 1, goes: stays}},
+		"paired twice, and never used":   {{name: "first", serial: "1", made: 99, over: 100, goes: 138}, {name: "unused", serial: "1", made: 100, goes: 138}},
+		"never used, and both are over":  {{name: "first", serial: "1", made: 99, over: 100, goes: 141}, {name: "unused", serial: "1", made: 100, over: 110, goes: 141}},
+		"paired again, and used since":   {{name: "before", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: 131}, {name: "now", serial: "1", id: "a", made: 100, called: 100, sync: 100, books: 1, goes: stays}},
+		"paired again, not used since":   {{name: "before", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: stays}, {name: "now", serial: "1", made: 100, books: 1, goes: stays}},
+		"paired again, called since":     {{name: "before", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: stays}, {name: "now", serial: "1", id: "a", made: 100, called: 100, books: 1, goes: stays}},
+		"by hand again, called since":    {{name: "before", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: stays}, {name: "now", id: "a", made: 100, called: 100, books: 1, goes: stays}},
+		"by hand, then in the browser":   {{name: "before", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: stays}, {name: "now", serial: "1", made: 100, goes: stays}},
+		"an empty library, paired again": {{name: "before", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: stays}, {name: "now", serial: "1", made: 100, goes: stays}},
+		"another Kobo is not used yet":   {{name: "over", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: 131}, {name: "another", serial: "2", made: 100, goes: 138}},
+		"another Kobo has called":        {{name: "over", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: 131}, {name: "another", id: "b", made: 100, called: 100, goes: stays}},
+		"over, and a line shown since":   {{name: "over", id: "a", made: 1, called: 1, sync: 1, over: 100, books: 1, goes: 136}, {name: "shown", made: 128, key: "manual_pair:", goes: 166}},
+		"paired again, then over": {{name: "before", serial: "1", id: "a", made: 1, called: 1, sync: 1, over: 100, goes: 151},
+			{name: "after", serial: "1", made: 100, over: 120, books: 1, goes: 151}},
 	} {
-		addDevice(t, l, d.name)
-		if _, err := l.S.DB.Exec(`UPDATE devices SET serial = ?1, created_at = ?2, bind_deadline = ?2, bound_at = NULLIF(?3, ''), last_contact_at = NULLIF(?3, ''),
-			last_sync_at = NULLIF(?4, ''), revoked = ?5 WHERE device_id = ?6`, d.serial, long, d.bound, d.sync, d.revoked, d.name); err != nil {
-			t.Fatal(err)
-		}
-		if d.key != "" {
-			if err := store.KVSet(l.S.DB, d.key+d.name, "1"); err != nil {
-				t.Fatal(err)
+		t.Run(what, func(t *testing.T) {
+			l, clock := newTestLib(t)
+			begin := l.now()
+			day := func(n int) any {
+				if n == 0 {
+					return nil
+				}
+				return begin.AddDate(0, 0, n-start).Format(time.RFC3339)
 			}
-		}
-	}
-	list := func(q string) (out []string) {
-		t.Helper()
-		rows, err := l.S.DB.Query(q)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var s string
-			if err := rows.Scan(&s); err != nil {
-				t.Fatal(err)
+			book := ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(1, 5, nil)), "harbor.epub", OutcomePublished).BookID
+			add := func(p pairing) {
+				t.Helper()
+				addDevice(t, l, p.name)
+				_, err := l.S.DB.Exec(`UPDATE devices SET serial = ?2, kobo_device_id = NULLIF(?3, ''), created_at = ?4, bind_deadline = ?5, bound_at = ?6, last_contact_at = ?6, last_sync_at = ?7
+					WHERE device_id = ?1`, p.name, p.serial, p.id, day(p.made), day(p.made+7), day(p.called), day(p.sync))
+				if err == nil && p.key != "" {
+					err = store.KVSet(l.S.DB, p.key+p.name, "1")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.books > 0 {
+					deliver(t, l, p.name, book)
+				}
+				// Another Kobo has tried it, twice.
+				for range 2 {
+					if _, err := l.S.DB.Exec(`INSERT INTO events(at, device_id, kind) VALUES (?, ?, 'foreign_device')`, day(p.made), p.name); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			out = append(out, s)
-		}
-		return out
-	}
-	for range 40 {
-		cleanUp(t, l)
-		clock.advance(24 * time.Hour)
-	}
-	want := []string{"in use, but away", "used since", "paired again, but not used since", "not used yet",
-		"called, but has not synced yet", "what that one had before", "by hand, has not synced yet"}
-	if got := list(`SELECT device_id FROM devices ORDER BY rowid`); !slices.Equal(got, want) {
-		t.Errorf("pairings left: %q\nwant %q", got, want)
-	}
-	if got := list(`SELECT key FROM kv WHERE key LIKE '%pair:%'`); len(got) != 0 {
-		t.Errorf("left of the others: %q", got)
+			there := func(name string) (yes bool) {
+				t.Helper()
+				if err := l.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM devices WHERE device_id = ?)`, name).Scan(&yes); err != nil {
+					t.Fatal(err)
+				}
+				return yes
+			}
+			gone := map[string]int{}
+			for today := start; today <= start+100; today++ {
+				for _, p := range pairings {
+					if p.made == today || p.made < start && today == start {
+						add(p)
+					}
+					if p.over == today {
+						if err := EndPairings(l.S.DB, `device_id = ?1`, p.name, day(today).(string)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				clock.advance(time.Minute)
+				cleanUp(t, l)
+				for _, p := range pairings {
+					if p.made <= today && gone[p.name] == 0 && !there(p.name) {
+						gone[p.name] = today
+					}
+				}
+				clock.advance(24*time.Hour - time.Minute)
+			}
+			for _, p := range pairings {
+				// A clean-up goes by the time of the one before.
+				if d := gone[p.name]; d != p.goes && d != p.goes+1 || d != 0 && p.goes == 0 {
+					t.Errorf("%q was deleted on day %d, want %d (0: never)", p.name, d, p.goes)
+				}
+				// As long as it is there, it is known that another Kobo tried it.
+				var tried int
+				if err := l.S.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE device_id = ?`, p.name).Scan(&tried); err != nil || tried == 1 != there(p.name) || tried > 1 {
+					t.Errorf("%q: %d notes that another Kobo tried it, %v", p.name, tried, err)
+				}
+			}
+			var left string
+			if err := l.S.DB.QueryRow(`SELECT COALESCE(group_concat(what), '') FROM (SELECT key AS what FROM kv WHERE key LIKE '%pair:%'
+				UNION ALL SELECT device_id FROM device_books WHERE device_id NOT IN (SELECT device_id FROM devices))`).Scan(&left); err != nil || left != "" {
+				t.Errorf("left of the others: %q %v", left, err)
+			}
+		})
 	}
 }
 

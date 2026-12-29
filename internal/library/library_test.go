@@ -466,6 +466,33 @@ func TestDeliveryPolicies(t *testing.T) {
 	}
 }
 
+// TestTakeOverPlaces: a Kobo that was reset is sent every book again. What was
+// being read stays known, even if it is paired again before it has one of them.
+func TestTakeOverPlaces(t *testing.T) {
+	l, _ := newTestLib(t)
+	book := ingest(t, l, epubBook("The Quiet Harbor", uidA, prose(1, 5, nil)), "harbor.epub", OutcomePublished).BookID
+	for _, id := range []string{"before", "now"} {
+		addDevice(t, l, id)
+	}
+	if _, err := l.S.DB.Exec(`UPDATE devices SET serial = '1'`); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, l, "before", book)
+	if _, err := l.RecordReadingState(l.S.DB, "before", book, ReadingState{Status: "Reading", Progress: 0.4}, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetLedger(l.S.DB, "before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := TakeOver(l.S.DB, "now", "2026-12-02T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	var places string
+	if err := l.S.DB.QueryRow(`SELECT group_concat(device_id || ' ' || progress) FROM reading_states`).Scan(&places); err != nil || places != "now 0.4" {
+		t.Errorf("known places: %s, %v", places, err)
+	}
+}
+
 func TestTXTNeedsEncoding(t *testing.T) {
 	l, _ := newTestLib(t)
 	// Short Latin-1 text: too little evidence to be sure of the encoding.

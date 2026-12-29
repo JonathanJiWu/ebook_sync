@@ -242,7 +242,9 @@ type BrowserUnpairPlan struct {
 	Endpoint     string `json:"endpoint"` // api_endpoint once unpaired
 	// DeviceID is the pairing that ends with this, if only the settings tell
 	// which one it is: the hub does not know the serial number of its Kobo.
+	// Warning says so if the settings do not tell that, either.
 	DeviceID string `json:"device_id"`
+	Warning  string `json:"warning"`
 }
 
 // PlanBrowserUnpair works out how to put back the keys pairing changed in
@@ -288,9 +290,16 @@ func (h *Hub) PlanBrowserUnpair(k BrowserKobo, backups []BackupFile) (*BrowserUn
 	}
 	out.Endpoint, _ = pairing.GetKey(restored, pairing.Section, "api_endpoint")
 	if _, id := h.ConfStatus(k.Conf); id != "" {
-		// Once a second Kobo was refused there, this one can be either.
-		err = h.S.DB.QueryRow(`SELECT IIF(serial = '' AND NOT EXISTS (SELECT 1 FROM events WHERE device_id = ?1 AND kind = 'foreign_device'), device_id, '')
-			FROM devices WHERE device_id = ?1`, id).Scan(&out.DeviceID)
+		var known, shared bool
+		err = h.S.DB.QueryRow(`SELECT serial != '', EXISTS (SELECT 1 FROM events WHERE device_id = ?1 AND kind = 'foreign_device')
+			FROM devices WHERE device_id = ?1`, id).Scan(&known, &shared)
+		switch {
+		case known:
+		case shared: // once a second Kobo was refused there, this one can be either
+			out.Warning = "Two Kobos had this line in their settings, and only one of them could sync. If it was this one, end its pairing here too, with “Forget this Kobo”."
+		default:
+			out.DeviceID = id
+		}
 	}
 	return out, err
 }
