@@ -101,6 +101,34 @@ func TestContents(t *testing.T) {
 	}
 }
 
+// Whatever a book names as its list of contents, no chapter and no picture is
+// written over.
+func TestContentsOverChapter(t *testing.T) {
+	const chapter = `<html><body><h1>A</h1><p>The words of A.</p></body></html>`
+	pic := pngOf(t, 10, 10)
+	for name, c := range map[string]struct{ kind, toc string }{
+		"the chapter itself":       {"application/xhtml+xml", "a"},
+		"a picture":                {"application/xhtml+xml", "p"},
+		"a chapter, called a list": {"application/x-dtbncx+xml", "a"},
+		"the same, not named":      {"application/x-dtbncx+xml", ""},
+		"nothing":                  {"application/xhtml+xml", "gone"},
+	} {
+		opf := opfOf("", `<item id="a" href="a.xhtml" media-type="`+c.kind+`"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/><item id="p" href="p.png" media-type="image/png"/>`, `<itemref idref="a"/><itemref idref="b"/>`)
+		b, pkg := finish(t, bookOf(t, strings.Replace(opf, "<spine", `<spine toc="`+c.toc+`"`, 1), map[string]string{"a.xhtml": chapter, "b.xhtml": `<html><body><h1>B</h1><img src="p.png"/></body></html>`, "p.png": pic}), true)
+		spine := pkg.SpineItems()
+		if len(spine) != 2 || !strings.Contains(string(b.Files.Get(spine[0].Path)), "The words of A.") {
+			t.Errorf("%s: the chapter is gone: %s", name, b.Files.Get("a.xhtml"))
+		}
+		if string(b.Files.Get("p.png")) != pic {
+			t.Errorf("%s: the picture is gone", name)
+		}
+		list := pkg.ItemByID(pkg.Spine.Get("toc"))
+		if list == nil || list.MediaType != "application/x-dtbncx+xml" || strings.Count(string(b.Files.Get(list.Path)), "<navPoint") != 2 {
+			t.Errorf("%s: the list of contents is %+v", name, list)
+		}
+	}
+}
+
 // The list of contents of EPUB 3 is a page of the book. Not all are as strict
 // as the standard.
 func TestContentsOfEPUB3(t *testing.T) {

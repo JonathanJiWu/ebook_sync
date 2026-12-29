@@ -4,6 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +50,79 @@ func unzip(t *testing.T, data []byte) map[string]string {
 		out[f.Name] = b.String()
 	}
 	return out
+}
+
+// TestLint: the last look at a finished book finds what a reader would stop at.
+// A damaged chapter is worth a warning; with everything else, the book stays.
+func TestLint(t *testing.T) {
+	b, book := build(t, testbooks.EPUB(testbooks.Spec{Title: "T", Author: "A", Chapters: []string{testbooks.Chapter("One", "x"), testbooks.Chapter("Two", "y")}}), true)
+	opf, chapter := b.Pkg.Path, b.Pkg.SpineItems()[1].Path
+	list := b.Pkg.ItemByID(b.Pkg.Spine.Get("toc")).Path
+	// with changes one file of the book; an empty one is left out.
+	with := func(name string, change func(string) string) []byte {
+		all := map[string][]byte{}
+		for n, s := range unzip(t, book) {
+			all[n] = []byte(s)
+		}
+		if s := change(string(all[name])); s != "" {
+			all[name] = []byte(s)
+		} else {
+			delete(all, name)
+		}
+		data, err := WriteZip(all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	to := func(s string) func(string) string { return func(string) string { return s } }
+	without := func(what string) func(string) string {
+		return func(s string) string {
+			if !strings.Contains(s, what) {
+				t.Fatalf("there is no %q in %s", what, s)
+			}
+			return strings.ReplaceAll(s, what, "")
+		}
+	}
+	var packed bytes.Buffer
+	w := zip.NewWriter(&packed)
+	for _, name := range append([]string{"mimetype"}, slices.Sorted(maps.Keys(unzip(t, book)))...) {
+		if name != "mimetype" || packed.Len() == 0 {
+			f, err := w.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Write([]byte(unzip(t, book)[name]))
+			w.Flush()
+		}
+	}
+	w.Close()
+	for name, c := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"as it should be":         {book, ""},
+		"no ZIP":                  {[]byte("hello"), "LINT-001 error"},
+		"mimetype is packed":      {packed.Bytes(), "LINT-002 error"},
+		"a file outside the book": {with("../x", to("x")), "LINT-003 error"},
+		"no package document":     {with(opf, to("")), "LINT-004 error"},
+		"no reading order":        {with(opf, func(s string) string { return regexp.MustCompile(`<itemref[^>]*>`).ReplaceAllString(s, "") }), "LINT-005 error"},
+		"a missing chapter":       {with(chapter, to("")), "LINT-006 error"},
+		"no identifier":           {with(opf, without(BookIDElementID)), "LINT-007 error"},
+		"a damaged list":          {with(list, without("</navMap>")), "LINT-008 error"},
+		"a damaged drawing":       {with("OEBPS/a.SVG", to("<svg><g></svg>")), "LINT-008 error"},
+		"a damaged XML file":      {with("OEBPS/a.xml", to("<a b=c/>")), "LINT-008 error"},
+		"a damaged chapter":       {with(chapter, without("</body>")), "LINT-009 warn"},
+		"another file, damaged":   {with("OEBPS/a.txt", to("<a b=c/>")), ""},
+	} {
+		got := ""
+		for _, f := range Lint(c.data, opf) {
+			got = strings.TrimSpace(got + " " + f.Code + " " + string(f.Severity))
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
 }
 
 func TestKEPUBConversion(t *testing.T) {
