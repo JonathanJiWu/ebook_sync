@@ -85,6 +85,7 @@ The library can still be used with 1.1.0: put the old program back in the same w
 - The Windows app's Kobo reaches the computer over plain HTTP on your local network, at an address with a secret token in it. Use it on a network you trust.
 - The Kobo's first Sync needs the Kobo store to be reachable once.
 - Books with copy protection (DRM) cannot be added. PDFs are not supported.
+- A book without a cover gets a plain one with its title and author. Letters other than Latin, Greek and Cyrillic ones are missing there, so the cover of a Chinese book is empty. You can choose a picture for it in the app.
 - Online, pairing from the browser needs Chrome or Edge on a computer, and the Kobo needs to trust the address's certificate: see [Check that a Kobo can reach the server](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/ONLINE.md#check-that-a-kobo-can-reach-the-server).
 - More in the [notes for developers](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/DEVELOPMENT.md#known-limitations-and-differences-from-the-plan).
 

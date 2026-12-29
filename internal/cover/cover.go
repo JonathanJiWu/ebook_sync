@@ -10,6 +10,8 @@ import (
 	"image/color"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/image/draw"
 	"golang.org/x/image/font"
@@ -17,6 +19,7 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/imaging"
 )
@@ -69,7 +72,8 @@ func loadFonts() {
 	})
 }
 
-// Generate draws a plain typographic cover from the title and author.
+// Generate draws a plain typographic cover from the title and author, as far
+// as they are in Latin, Greek or Cyrillic letters.
 func Generate(title, author string) (*Image, error) {
 	loadFonts()
 	const w, h = MaxWidth, MaxHeight
@@ -90,6 +94,7 @@ func Generate(title, author string) (*Image, error) {
 	}
 	defer titleFace.Close()
 	size := 96.0
+	title, author = inFont(boldFace, title), inFont(regFace, author)
 	lines := wrap(titleFace, title, inner.Dx())
 	for len(lines) > 6 && size > 40 {
 		size -= 8
@@ -120,6 +125,33 @@ func Generate(title, author string) (*Image, error) {
 		return nil, err
 	}
 	return &Image{JPEG: out, SHA256: sum(out), Width: w, Height: h, Generated: true}, nil
+}
+
+// inFont leaves out the letters that a font does not have: it would draw a box
+// in the place of each. A letter with a mark is better without it than not
+// there. If more is lost than left, the text is in another script: then all of
+// it goes.
+func inFont(f *opentype.Font, text string) string {
+	has := func(r rune) bool {
+		i, err := f.GlyphIndex(nil, r)
+		return err == nil && i != 0
+	}
+	lost := 0
+	text = strings.Map(func(r rune) rune {
+		if has(r) || unicode.IsSpace(r) {
+			return r
+		}
+		if letter, _ := utf8.DecodeRuneInString(norm.NFD.String(string(r))); has(letter) {
+			return letter
+		}
+		lost++
+		return -1
+	}, text)
+	text = strings.Join(strings.Fields(text), " ")
+	if lost > utf8.RuneCountInString(text) {
+		return ""
+	}
+	return text
 }
 
 func wrap(face font.Face, text string, width int) []string {
