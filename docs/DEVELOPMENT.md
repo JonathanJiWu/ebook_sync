@@ -359,9 +359,10 @@ tests use. Run it from the repository root after changing how the app looks:
 **CI** (`.github/workflows/ci.yml`) runs `go vet` and the tests on Linux, Windows and macOS (on an
 ARM processor), the race detector and a 32-bit build on Linux, and the browser tests on Linux and
 Windows. It builds the container image and starts it as a host would, and builds the Windows
-release zip and runs it on Windows with `scripts/smoke-windows.ps1`. The tests of 1.1.0 also passed
-on 64-bit and 32-bit ARM Linux, under emulation (`GOARCH=arm64 go test ./...` with QEMU); CI does
-not run them there.
+release zip and runs it on Windows with `scripts/smoke-windows.ps1`. CI does not test on ARM Linux,
+the processor of many home servers. Before 1.2.0, all Go tests passed there on an emulated 64-bit and
+32-bit processor (`GOARCH=arm64 go test ./...` with QEMU), once the time limits for hostile books were
+raised tenfold (`testbooks.Within`): the emulation is that slow.
 
 **Known vulnerabilities** (`.github/workflows/vulnerabilities.yml`) asks every Monday, and when a
 version in `go.mod` changes, whether ebook_sync uses code with a published security hole. If it
