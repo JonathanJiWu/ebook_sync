@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"html"
+	"iter"
 	"regexp"
 	"strings"
 )
@@ -170,49 +171,52 @@ type attribute struct {
 	valueEnd   int
 }
 
-func attributes(tag []byte) []attribute {
-	var out []attribute
-	end := len(tag) - 1 // the ">"
-	skip := func(i int) int {
-		for i < end && isSpace(tag[i]) {
-			i++
-		}
-		return i
-	}
-	for i := 1 + nameLength(tag); i < end; {
-		a := attribute{from: i}
-		for i < end && (isSpace(tag[i]) || tag[i] == '/') {
-			i++
-		}
-		if i >= end {
-			break
-		}
-		start := i
-		for i++; i < end && !isSpace(tag[i]) && tag[i] != '=' && tag[i] != '/'; i++ {
-		}
-		a.name, a.to = strings.ToLower(string(tag[start:i])), i
-		a.valueStart, a.valueEnd = i, i
-		if j := skip(i); j < end && tag[j] == '=' {
-			i = skip(j + 1)
-			if i < end && (tag[i] == '"' || tag[i] == '\'') {
-				n := bytes.IndexByte(tag[i+1:end], tag[i])
-				if n < 0 {
-					n = end - i - 1
-				}
-				a.valueStart, a.valueEnd = i+1, i+1+n
-				i = min(end, i+n+2)
-			} else {
-				a.valueStart = i
-				for i < end && !isSpace(tag[i]) {
-					i++
-				}
-				a.valueEnd = i
+// attributes goes through the attributes of a tag. There can be millions.
+func attributes(tag []byte) iter.Seq[attribute] {
+	return func(yield func(attribute) bool) {
+		end := len(tag) - 1 // the ">"
+		skip := func(i int) int {
+			for i < end && isSpace(tag[i]) {
+				i++
 			}
-			a.to = i
+			return i
 		}
-		out = append(out, a)
+		for i := 1 + nameLength(tag); i < end; {
+			a := attribute{from: i}
+			for i < end && (isSpace(tag[i]) || tag[i] == '/') {
+				i++
+			}
+			if i >= end {
+				return
+			}
+			start := i
+			for i++; i < end && !isSpace(tag[i]) && tag[i] != '=' && tag[i] != '/'; i++ {
+			}
+			a.name, a.to = strings.ToLower(string(tag[start:i])), i
+			a.valueStart, a.valueEnd = i, i
+			if j := skip(i); j < end && tag[j] == '=' {
+				i = skip(j + 1)
+				if i < end && (tag[i] == '"' || tag[i] == '\'') {
+					n := bytes.IndexByte(tag[i+1:end], tag[i])
+					if n < 0 {
+						n = end - i - 1
+					}
+					a.valueStart, a.valueEnd = i+1, i+1+n
+					i = min(end, i+n+2)
+				} else {
+					a.valueStart = i
+					for i < end && !isSpace(tag[i]) {
+						i++
+					}
+					a.valueEnd = i
+				}
+				a.to = i
+			}
+			if !yield(a) {
+				return
+			}
+		}
 	}
-	return out
 }
 
 var (
@@ -255,7 +259,7 @@ func mark(page []byte, places []int) ([]byte, []string) {
 			inBody = m.kind == pieceStart && m.name == "body"
 		case m.kind == pieceStart:
 			var id *attribute
-			for _, a := range attributes(m.piece) {
+			for a := range attributes(m.piece) {
 				if a.name == "id" {
 					id = &a
 					break

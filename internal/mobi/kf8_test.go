@@ -565,6 +565,7 @@ func TestHostileKF8(t *testing.T) {
 	cases = append(cases,
 		hostile{"a drawing used 100,000 times", testbooks.KF8Spec{Title: "T", Flows: []string{big}, Pages: pages(1, strings.Repeat(`<img src="`+testbooks.KindleFlow(1, "image/svg+xml")+`"/>`, 100_000))}},
 		hostile{"a drawing in itself", testbooks.KF8Spec{Title: "T", Flows: []string{`<svg><img src="` + testbooks.KindleFlow(1, "image/svg+xml") + `"/></svg>`}, Pages: pages(1, `<img src="`+testbooks.KindleFlow(1, "image/svg+xml")+`"/>`)}},
+		hostile{"eight million attributes, and a link to them", testbooks.KF8Spec{Title: "T", Pages: append(pages(1, "<p "+strings.Repeat("a ", 8<<20)+">x</p>"), pages(1, `<a href="`+testbooks.KindlePos(0, 5)+`">x</a>`)...)}},
 		hostile{"12,000 pages", testbooks.KF8Spec{Title: "T", Pages: pages(12_000, "<p>x</p>")}},
 		hostile{"a font that unpacks without an end", testbooks.KF8Spec{Title: "T", Pages: pages(1, "<p>x</p>"), Resources: [][]byte{testbooks.KindleFont(append([]byte("OTTO"), make([]byte, 200<<20)...))}}},
 	)

@@ -223,6 +223,10 @@ func TestHostileFiles(t *testing.T) {
 			toc := slices.Repeat([]testbooks.KindleEntry{{Label: "b", Offset: len(markup)}}, 19000)
 			return testbooks.MOBI(testbooks.MOBISpec{HTML: markup + strings.Repeat("long ", 200000) + "</h1>", TOC: toc})
 		}, ""},
+		{"four million attributes, below a heading that the list of contents leaves out", func() []byte {
+			markup := strings.Repeat("<h1>a</h1><mbp:pagebreak/>", 100) + "<h1>b</h1><p " + strings.Repeat("a ", 4<<20) + ">x</p>"
+			return testbooks.MOBI(testbooks.MOBISpec{HTML: markup, TOC: []testbooks.KindleEntry{{Label: "x", Offset: 1}, {Label: "y", Offset: 2600}}})
+		}, ""},
 		{"a book made of pictures of pages", func() []byte {
 			return textFile("%MOP\x00\x00\x00\x02%PDF-1.4", func(h []byte) { put32(h, 4, 1<<30) })
 		}, "MOBI-013"},

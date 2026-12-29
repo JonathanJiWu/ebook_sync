@@ -788,13 +788,15 @@ func withHeading(c epub.GenChapter, entries []epub.TOCEntry) []epub.TOCEntry {
 	}
 	place := map[string]int{} // where the tags with these IDs end; 0 is the top of the page
 	for _, e := range entries {
-		place[id(e)] = 0
+		if id := id(e); id != "" {
+			place[id] = 0
+		}
 	}
-	for m := (&markup{page: page}); m.next(); {
+	for m := (&markup{page: page}); len(place) > 0 && m.next(); {
 		if m.kind != pieceStart {
 			continue
 		}
-		for _, a := range attributes(m.piece) {
+		for a := range attributes(m.piece) {
 			if a.name == "id" {
 				value := string(m.piece[a.valueStart:a.valueEnd])
 				if at, wanted := place[value]; wanted && at == 0 {

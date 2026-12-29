@@ -593,7 +593,7 @@ func (k *kf8Book) shows(tag []byte) []byte {
 // tag finishes a start tag.
 func (k *kf8Book) tag(out, tag []byte) []byte {
 	done := 0
-	for _, a := range attributes(tag) {
+	for a := range attributes(tag) {
 		value := tag[a.valueStart:a.valueEnd]
 		if bytes.Contains(value, []byte("kindle:")) {
 			found := true
