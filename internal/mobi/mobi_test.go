@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,11 @@ func TestHostileFiles(t *testing.T) {
 				toc[i] = testbooks.KindleEntry{Label: "x", Offset: len(markup) - 5*(len(toc)-i), Parent: min(i, 1)}
 			}
 			return testbooks.MOBI(testbooks.MOBISpec{HTML: markup, TOC: toc})
+		}, ""},
+		{"a list of 19,000 contents, all at one long heading", func() []byte {
+			markup := strings.Repeat("<h1>a</h1><mbp:pagebreak/>", 9800) + "<h1>"
+			toc := slices.Repeat([]testbooks.KindleEntry{{Label: "b", Offset: len(markup)}}, 19000)
+			return testbooks.MOBI(testbooks.MOBISpec{HTML: markup + strings.Repeat("long ", 200000) + "</h1>", TOC: toc})
 		}, ""},
 		{"a book made of pictures of pages", func() []byte {
 			return textFile("%MOP\x00\x00\x00\x02%PDF-1.4", func(h []byte) { put32(h, 4, 1<<30) })

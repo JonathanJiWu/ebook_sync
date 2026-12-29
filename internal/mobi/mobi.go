@@ -803,17 +803,18 @@ func withHeading(c epub.GenChapter, entries []epub.TOCEntry) []epub.TOCEntry {
 			}
 		}
 	}
-	below := len(entries) // the first entry that leads further down than the heading
-	var same []int        // those that lead to the heading
+	title := words(c.Title) // once: it can be long, and so can the list
+	below := len(entries)   // the first entry that leads further down than the heading
+	var same []int          // those that lead to the heading
 	for i, e := range entries {
-		at := place[id(e)]
+		at, label := place[id(e)], words(e.Label)
 		switch {
 		case at > heading[1]:
-			if words(e.Label) == words(c.Title) {
+			if label == title {
 				return entries
 			}
 			below = min(below, i)
-		case bothNames(c.Title, e.Label) == e.Label:
+		case strings.Contains(label, title):
 			return entries
 		case at == 0 || at > above:
 			same = append(same, i)
@@ -827,9 +828,13 @@ func withHeading(c epub.GenChapter, entries []epub.TOCEntry) []epub.TOCEntry {
 	return slices.Insert(entries, below, epub.TOCEntry{Label: c.Title, Target: "OEBPS/text/" + c.ID + ".xhtml"})
 }
 
-// words returns the words of a name in small letters, with a space between them.
+// words returns the words of a name in small letters, with a space around each.
 func words(name string) string {
-	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) }), " ")
+	list := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) })
+	if len(list) == 0 {
+		return ""
+	}
+	return " " + strings.Join(list, " ") + " "
 }
 
 // bothNames joins the heading of a page and its name in the list of contents. If
@@ -838,9 +843,9 @@ func words(name string) string {
 func bothNames(heading, label string) string {
 	a, b := words(heading), words(label)
 	switch {
-	case a == "", strings.Contains(" "+b+" ", " "+a+" "):
+	case strings.Contains(b, a):
 		return label
-	case b == "", strings.Contains(" "+a+" ", " "+b+" "):
+	case strings.Contains(a, b):
 		return heading
 	}
 	return heading + " – " + label
