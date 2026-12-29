@@ -11,9 +11,6 @@ import (
 
 	"github.com/pgaskin/kepubify/_/html/golang.org/x/net/html"
 	"github.com/pgaskin/kepubify/_/html/golang.org/x/net/html/atom"
-	"golang.org/x/net/html/charset"
-	"golang.org/x/text/encoding/unicode"
-	"golang.org/x/text/transform"
 
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
 )
@@ -57,37 +54,6 @@ func RenderHTML(doc *html.Node) ([]byte, error) {
 	var b bytes.Buffer
 	err := html.RenderWithOptions(&b, doc, html.RenderOptionAllowXMLDeclarations(true), html.RenderOptionPolyglot(true))
 	return b.Bytes(), err
-}
-
-var xmlEncodingRE = regexp.MustCompile(`(?i)^\s*<\?xml[^>]*encoding\s*=\s*["']([A-Za-z0-9._:-]+)["']`)
-
-// ToUTF8 converts a markup document to UTF-8, honouring a BOM, the XML
-// declaration and <meta charset>. It reports the encoding it decoded from.
-func ToUTF8(b []byte) ([]byte, string, error) {
-	switch {
-	case bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}):
-		return bytes.ToValidUTF8(b[3:], []byte("\uFFFD")), "utf-8", nil
-	case bytes.HasPrefix(b, []byte{0xFF, 0xFE}), bytes.HasPrefix(b, []byte{0xFE, 0xFF}):
-		out, _, err := transform.Bytes(unicode.BOMOverride(unicode.UTF8.NewDecoder()), b)
-		return out, "utf-16", err
-	}
-	if utf8.Valid(b) {
-		return b, "utf-8", nil
-	}
-	label := ""
-	if m := xmlEncodingRE.FindSubmatch(b); m != nil {
-		label = string(m[1])
-	}
-	if label == "" {
-		_, name, _ := charset.DetermineEncoding(b, "")
-		label = name
-	}
-	enc, name := charset.Lookup(label)
-	if enc == nil {
-		enc, name = charset.Lookup("windows-1252")
-	}
-	out, _, err := transform.Bytes(enc.NewDecoder(), b)
-	return out, name, err
 }
 
 // Elements removed together with their content.
@@ -167,14 +133,17 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 	if len(raw) > XHTMLRejectBytes {
 		return nil, nil, model.Rejectf("EPUB-010", model.RejectTooLarge, "The chapter %s is %d MB; chapters over %d MB can crash the reader.", zpath, len(raw)>>20, XHTMLRejectBytes>>20)
 	}
-	b, enc, err := ToUTF8(raw)
+	b, enc, odd, err := ToUTF8(raw)
 	if err != nil {
 		return nil, nil, model.Rejectf("EPUB-011", model.RejectDamaged, "The chapter %s uses an unreadable text encoding.", zpath)
 	}
 	if enc != "utf-8" {
 		findings = append(findings, model.NewFinding("EPUB-012", model.SevInfo, zpath, "Converted this chapter from %s to UTF-8.", enc))
 	}
-	root, err := ParseHTML(b)
+	if odd > 0 {
+		findings = append(findings, model.NewFinding("EPUB-030", model.SevWarn, zpath, "%d letter(s) of this chapter are damaged in the file and may look wrong.", odd))
+	}
+	root, err := ParseHTML(ownEntities(b))
 	switch {
 	case errors.Is(err, html.ErrTooDeep):
 		return nil, nil, model.Rejectf("EPUB-014", model.RejectUnsafe, "The chapter %s nests elements more than %d levels deep.", zpath, DOMMaxDepth)

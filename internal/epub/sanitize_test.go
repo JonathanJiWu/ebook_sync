@@ -173,14 +173,15 @@ func unsafeParts(t *testing.T, chapter []byte) []string {
 		case xml.StartElement:
 			open = append(open, tok.Name.Local)
 			for _, a := range tok.Attr {
-				if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
+				isNS := a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns"
+				if isNS {
 					declared[a.Value] = true
 				}
 				if a.Name.Space == "xmlns" && (a.Name.Local == "xml" || a.Name.Local == "xmlns") {
 					bad = append(bad, "XML: xmlns:"+a.Name.Local+" is not allowed")
 				}
 				// Go does not mind, but browsers stop at a namespace that is no URI.
-				if u, err := url.Parse(a.Value); (a.Name.Space == "xmlns" || a.Name.Local == "xmlns") && (err != nil || u.Scheme == "" || strings.ContainsFunc(a.Value, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune(`<>"{}|\^`+"`", r) })) {
+				if u, err := url.Parse(a.Value); isNS && (err != nil || u.Scheme == "" || strings.ContainsFunc(a.Value, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune(`<>"{}|\^`+"`", r) })) {
 					bad = append(bad, fmt.Sprintf("XML: the namespace %q is not a URI", a.Value))
 				}
 			}
@@ -296,6 +297,7 @@ var sloppyChapters = map[string]string{
 	"HTML's empty tags in SVG":     `<body><svg><col>x</col></svg>y</body>`,
 	"namespaces that XML forbids":  `<body xmlns:a="" xmlns:xml="x" xmlns:xmlns="y" xmlns:b="http://www.w3.org/XML/1998/namespace"><a:p>x</a:p><b:p b:q="r">y</b:p><p xmlns="http://www.w3.org/2000/svg">z</p></body>`,
 	"namespaces that are no URI":   `<body xmlns:a="‡ttp://x/" xmlns:b="a b" xmlns:c="http://x:y:z/" xmlns:d="none" xmlns:e="http://x/%zz"><a:p a:q="r">x</a:p><b:p b:q="r">y</b:p><c:p c:q="r">z</c:p><d:p>1</d:p><e:p>2</e:p></body>`,
+	"what only looks like one":     `<body xml:xmlns="y"><p>x</p></body>`,
 	"a comment with two dashes":    `<body><!-- a -- b --->x</body>`,
 	"an attribute named <":         `<body><p <=1 >x</p><p a<b=1>y</p><p =z>w</p></body>`,
 	"numbers as names":             `<body><p 1=2>x</p><p -a=2>y</p></body>`,
@@ -380,7 +382,9 @@ func TestChapterSaysItIsUTF8(t *testing.T) {
 // Whatever the chapter: what comes out is safe and well-formed, reads the
 // same as HTML and as XML, and stays as it is when it is sanitized again.
 func FuzzSanitizeDoc(f *testing.F) {
-	f.Add("0<svg><xmp>00") // HTML takes a <pre> out of a drawing
+	f.Add("0<svg><xmp>00")                                                  // HTML takes a <pre> out of a drawing
+	f.Add("<!DOCTYPE html [<!ENTITY a 'b&#62;'>]><p title=\"&a;\">&a;</p>") // see ownEntities
+	f.Add("<p>\u2014 caf\xe9 \x93x\x94</p>")                                // see mostlyUTF8
 	for _, m := range []map[string]string{trickyChapters, sloppyChapters} {
 		for _, c := range m {
 			f.Add(c)

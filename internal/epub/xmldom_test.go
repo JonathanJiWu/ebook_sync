@@ -32,15 +32,15 @@ func TestParseXMLIsLenient(t *testing.T) {
 		return out
 	}
 	for name, c := range map[string]struct{ doc, text string }{
-		"plain":                            {`<a>été</a>`, "été"},
-		"Latin-1, as declared":             {enc(charmap.ISO8859_1.NewEncoder(), `<?xml version="1.0" encoding="ISO-8859-1"?><a>été</a>`), "été"},
-		"UTF-8 that says it is Latin-1":    {`<?xml version="1.0" encoding="ISO-8859-1"?><a>été</a>`, "été"},
-		"UTF-16":                           {enc(unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder(), `<?xml version="1.0" encoding="UTF-16"?><a>été</a>`), "été"},
-		"UTF-8 with a BOM and broken text": {"\xEF\xBB\xBF<a>x\xE9y</a>", "x\uFFFDy"},
-		"control characters":               {"<a>one\x01\x1a two\x0bthree\x0cfour\uFFFE</a>", "one two three four"},
-		"CDATA between text":               {`<a>one <![CDATA[<two>]]> three</a>`, "one <two> three"},
-		"an entity of HTML":                {`<a>x&nbsp;y</a>`, "x\u00a0y"},
-		"comments that end in dashes":      {`<a>x<!-- a -- b ---><!-- c - --><!-----></a>`, "x"},
+		"plain":                              {`<a>été</a>`, "été"},
+		"Latin-1, as declared":               {enc(charmap.ISO8859_1.NewEncoder(), `<?xml version="1.0" encoding="ISO-8859-1"?><a>été</a>`), "été"},
+		"UTF-8 that says it is Latin-1":      {`<?xml version="1.0" encoding="ISO-8859-1"?><a>été</a>`, "été"},
+		"UTF-16":                             {enc(unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder(), `<?xml version="1.0" encoding="UTF-16"?><a>été</a>`), "été"},
+		"UTF-8 with a BOM and an odd letter": {"\xEF\xBB\xBF<a>x\xE9y</a>", "xéy"},
+		"control characters":                 {"<a>one\x01\x1a two\x0bthree\x0cfour\uFFFE</a>", "one two three four"},
+		"CDATA between text":                 {`<a>one <![CDATA[<two>]]> three</a>`, "one <two> three"},
+		"an entity of HTML":                  {`<a>x&nbsp;y</a>`, "x\u00a0y"},
+		"comments that end in dashes":        {`<a>x<!-- a -- b ---><!-- c - --><!-----></a>`, "x"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc, err := ParseXML([]byte(c.doc))

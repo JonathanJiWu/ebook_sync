@@ -61,6 +61,7 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
 - **Formats.** EPUB 2/3, TXT (encoding detection that asks when it is not sure, reflow of
   hard-wrapped lines, verse, English and Chinese chapter headings) and Kindle books are converted
   to KEPUB, with an EPUB option per book for the Adobe renderer. Fixed-layout books stay EPUB.
+  A chapter is read in the encoding that its letters are in, whatever it says about itself.
   Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
   holds both, the KF8 half is used. Their own list of contents is used; one that is missing or
   damaged is made of the headings. KFX, Topaz, PalmDOC and Print Replica files (a PDF inside)

@@ -316,7 +316,7 @@ func (b *Book) processStylesheets() {
 			tooLarge()
 			continue
 		}
-		src, _, err := ToUTF8(b.Files.Get(name))
+		src, _, _, err := ToUTF8(b.Files.Get(name))
 		if err != nil {
 			src = b.Files.Get(name)
 		}

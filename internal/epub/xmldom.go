@@ -82,7 +82,7 @@ func parseXML(data []byte, maxNodes int) (*XNode, error) {
 	if len(data) > MaxXMLBytes {
 		return nil, errXMLTooLarge
 	}
-	data, _, err := ToUTF8(data)
+	data, _, _, err := ToUTF8(data)
 	if err != nil {
 		return nil, err
 	}
