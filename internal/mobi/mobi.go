@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -724,26 +725,37 @@ func (p *pdb) convert(b *Book, resources [][]byte) (*epub.Files, []model.Finding
 }
 
 // addContents gives the book the list of contents that the file has. One that
-// is made of the headings is better than none, and than one that names little
-// more than the cover and the start.
+// is made of the headings is better than none, and than one that leaves most of
+// them out, such as "Cover, Contents, Start".
 func (b *Book) addContents(g *epub.GenBook) {
-	entries, headings := 0, 0
+	entries, listed := 0, map[string]bool{} // listed: the pages that an entry leads to
 	for _, e := range b.toc {
 		if e.label != "" && e.target != "" {
+			page, _, _ := strings.Cut(path.Base(e.target), ".")
+			listed[page] = true
 			entries++
 		}
 	}
+	headings, names := 0, map[string]bool{} // names: the headings that differ
+	left, most := 0, 0                      // headings in a row that no entry leads to, and the most of them
 	for i := range g.Chapters {
 		c := &g.Chapters[i]
 		if c.Page != nil {
 			c.Title = heading(string(c.Page))
 		}
 		if c.Title != "" {
+			names[c.Title] = true
 			headings++
+			left++
 		}
+		if listed[c.ID] {
+			left = 0
+		}
+		most = max(most, left)
 	}
+	complete := 2*headings <= entries || len(names) <= 2*entries && 2*most < headings
 	switch {
-	case entries > 1 && 2*entries >= headings || entries == 1 && len(g.Chapters) == 1:
+	case entries > 1 && complete, entries == 1 && len(g.Chapters) == 1:
 		g.TOC = nest(b.toc)
 	case headings == 0:
 		for i := range g.Chapters {

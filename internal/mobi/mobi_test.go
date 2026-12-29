@@ -394,6 +394,24 @@ func TestContents(t *testing.T) {
 		many += fmt.Sprintf("<mbp:pagebreak/><h2>No.%d</h2><p>Text.</p>", i)
 		headings += fmt.Sprintf("(No.%d=ch%03d:No.%d)", i, i, i)
 	}
+	five := "<html><head></head><body><p>Cover</p><mbp:pagebreak/><p>Rights</p><mbp:pagebreak/><p>Thanks</p><mbp:pagebreak/><p>Contents</p>"
+	for _, name := range []string{"I", "II", "III", "IV", "About"} {
+		five += "<mbp:pagebreak/><h2>" + name + "</h2><p>Text.</p>"
+	}
+	const theFive = "(I=ch005:I)(II=ch006:II)(III=ch007:III)(IV=ch008:IV)(About=ch009:About)"
+	sections, chapters, theChapters := "<html><head></head><body>", "<html><head></head><body>", ""
+	for i, part := range []string{"Pier", "Boats", "Lamp"} {
+		sections += "<p>" + part + "</p>"
+		chapters += "<p>" + part + "</p>"
+		for n := 1; n <= 3; n++ {
+			sections += fmt.Sprintf("<mbp:pagebreak/><h3>%d</h3><p>Text.</p>", n)
+			chapters += fmt.Sprintf("<mbp:pagebreak/><h3>%d</h3><p>Text.</p>", 3*i+n)
+			theChapters += fmt.Sprintf("(%d=ch%03d:%[1]d)", 3*i+n, 4*i+n+1)
+		}
+		sections += "<mbp:pagebreak/>"
+		chapters += "<mbp:pagebreak/>"
+	}
+	const notes = `<html><head></head><body><p>First.</p><mbp:pagebreak/><p>Second.</p><mbp:pagebreak/><h2>Notes</h2><p>Text.</p></body></html>`
 	at := func(s string) int {
 		i := strings.Index(plain, s)
 		if i < 0 {
@@ -402,6 +420,21 @@ func TestContents(t *testing.T) {
 		return i
 	}
 	type entries = []testbooks.KindleEntry
+	// list has an entry for each name, where the name stands or what is after "=".
+	list := func(markup string, names ...string) (out entries) {
+		for _, name := range names {
+			label, place, found := strings.Cut(name, "=")
+			if !found {
+				place = "<p>" + label
+			}
+			i := strings.Index(markup, place)
+			if i < 0 {
+				i = strings.Index(markup, "<h2>"+label)
+			}
+			out = append(out, testbooks.KindleEntry{Label: label, Offset: i})
+		}
+		return out
+	}
 	for _, c := range []struct {
 		name   string
 		markup string
@@ -426,6 +459,12 @@ func TestContents(t *testing.T) {
 		{"one name for all, and no headings", bare, entries{{Label: "License", Offset: strings.Index(bare, "Second")}}, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
 		{"one name for one page", "<html><body><p>First.</p></body></html>", entries{{Label: "Story", Offset: 12}}, "(Story=ch001:First.)"},
 		{"far fewer names than headings", many, entries{{Label: "Cover", Offset: strings.Index(many, "<p>Cover")}, {Label: "Table of Contents", Offset: strings.Index(many, "<h2>")}, {Label: "Start", Offset: strings.Index(many, "<h2>")}}, headings},
+		{"a cover, a list and a start", five, list(five, "Cover", "Contents", "Start=<h2>"), theFive},
+		{"a cover, a start and an end", five, list(five, "Cover", "Start=<h2>", "About"), theFive},
+		{"a name for every page before the start", five, list(five, "Cover", "Rights", "Thanks", "Contents", "Start=<h2>"), theFive},
+		{"parts whose sections have the same headings", sections, list(sections, "Pier", "Boats", "Lamp"), "(Pier=ch001:Pier)(Boats=ch005:Boats)(Lamp=ch009:Lamp)"},
+		{"parts whose chapters go on counting", chapters, list(chapters, "Pier", "Boats", "Lamp"), theChapters},
+		{"a heading that has no name, and pages without headings", notes, list(notes, "First", "Second"), "(First=ch001:First.)(Second=ch002:Second.)"},
 		{"half as many names as headings", many, entries{{Label: "I", Offset: strings.Index(many, "<h2>No.2")}, {Label: "II", Offset: strings.Index(many, "<h2>No.4")}, {Label: "III", Offset: strings.Index(many, "<h2>No.6")}, {Label: "IV", Offset: strings.Index(many, "<h2>No.8")}},
 			"(I=ch002:No.2)(II=ch004:No.4)(III=ch006:No.6)(IV=ch008:No.8)"},
 	} {
