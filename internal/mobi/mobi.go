@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/encoding/charmap"
 
@@ -724,15 +725,15 @@ func (p *pdb) convert(b *Book, resources [][]byte) (*epub.Files, []model.Finding
 	return epub.Generate(g), findings, nil
 }
 
-// addContents gives the book the list of contents that the file has. One that
-// is made of the headings is better than none, and than one that leaves most of
-// them out, such as "Cover, Contents, Start".
+// addContents gives the book the list of contents that the file has. If that
+// leaves out most of the headings, as "Cover, Contents, Start" does, they are
+// added to it.
 func (b *Book) addContents(g *epub.GenBook) {
-	entries, listed := 0, map[string]bool{} // listed: the pages that an entry leads to
+	entries, listed := 0, map[string][]epub.TOCEntry{} // listed: those that lead to a page
 	for _, e := range b.toc {
 		if e.label != "" && e.target != "" {
 			page, _, _ := strings.Cut(path.Base(e.target), ".")
-			listed[page] = true
+			listed[page] = append(listed[page], epub.TOCEntry{Label: e.label, Target: e.target})
 			entries++
 		}
 	}
@@ -748,7 +749,7 @@ func (b *Book) addContents(g *epub.GenBook) {
 			headings++
 			left++
 		}
-		if listed[c.ID] {
+		if len(listed[c.ID]) > 0 {
 			left = 0
 		}
 		most = max(most, left)
@@ -761,7 +762,35 @@ func (b *Book) addContents(g *epub.GenBook) {
 		for i := range g.Chapters {
 			g.Chapters[i].Title = fmt.Sprintf("Section %d", i+1)
 		}
+	case entries > 0:
+		for _, c := range g.Chapters {
+			found := listed[c.ID]
+			switch {
+			case len(found) == 1:
+				found[0].Label = bothNames(c.Title, found[0].Label)
+			case len(found) == 0 && c.Title != "":
+				found = []epub.TOCEntry{{Label: c.Title, Target: "OEBPS/text/" + c.ID + ".xhtml"}}
+			}
+			g.TOC = append(g.TOC, found...)
+		}
 	}
+}
+
+// bothNames joins the heading of a page and its name in the list of contents. If
+// one of them says all that the other does, that one is enough, such as
+// "1. The Pier" for "The Pier".
+func bothNames(heading, label string) string {
+	words := func(s string) string {
+		return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) }), " ")
+	}
+	a, b := words(heading), words(label)
+	switch {
+	case a == "", strings.Contains(" "+b+" ", " "+a+" "):
+		return label
+	case b == "", strings.Contains(" "+a+" ", " "+b+" "):
+		return heading
+	}
+	return heading + " – " + label
 }
 
 // addChapters adds the text of a MOBI 6 file to the book.

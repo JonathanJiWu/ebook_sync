@@ -283,9 +283,9 @@ func TestKF8Contents(t *testing.T) {
 	for _, name := range []string{"A", "B", "C", "D", "E"} {
 		five = append(five, page8("<h1>"+name+"</h1>"))
 	}
-	nav := string(kf8(t, testbooks.KF8Spec{Title: "T", TOC: []testbooks.KindleEntry{{Label: "Cover"}, {Label: "Start", Fragment: 1}}, Pages: five}).Get("OEBPS/nav.xhtml"))
-	if strings.Contains(nav, "Cover") || strings.Contains(nav, "Start") || strings.Count(nav, "<li>") != 5 {
-		t.Errorf("two names for five headings: %s", nav)
+	nav := kf8(t, testbooks.KF8Spec{Title: "T", TOC: []testbooks.KindleEntry{{Label: "Cover"}, {Label: "Start", Fragment: 1}}, Pages: five})
+	if got, want := contents(t, nav), "(A – Cover=part0001:A)(B – Start=part0002:B)(C=part0003:C)(D=part0004:D)(E=part0005:E)"; got != want {
+		t.Errorf("two names for five headings: %s, want %s", got, want)
 	}
 	for _, c := range []struct {
 		name    string
@@ -297,7 +297,7 @@ func TestKF8Contents(t *testing.T) {
 			"(part0001.xhtml#a A)(part0002.xhtml#b B(part0002.xhtml#c C))"},
 		{"an entity", []testbooks.KindleEntry{{Label: "Q&amp;A &#233;"}, {Label: "B", Fragment: 1}}, "(part0001.xhtml#a Q&amp;A é)(part0002.xhtml#b B)"},
 		{"nothing", nil, "(part0001.xhtml A)(part0002.xhtml B)"},
-		{"one name for all", []testbooks.KindleEntry{{Label: "Start"}}, "(part0001.xhtml A)(part0002.xhtml B)"},
+		{"one name for all", []testbooks.KindleEntry{{Label: "Start"}}, "(part0001.xhtml#a A – Start)(part0002.xhtml B)"},
 		{"a place that is not there", []testbooks.KindleEntry{{Label: "A"}, {Label: "Z", Fragment: 9}, {Label: "C", Fragment: 1, Offset: h2}}, "(part0001.xhtml#a A)(part0002.xhtml#c C)"},
 	} {
 		if got := list(c.entries...); got != c.want {

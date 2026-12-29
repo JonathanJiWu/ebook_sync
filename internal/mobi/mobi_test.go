@@ -392,17 +392,20 @@ func TestContents(t *testing.T) {
 	many, headings := `<html><head></head><body><p>Cover</p>`, ""
 	for i := 2; i < 10; i++ {
 		many += fmt.Sprintf("<mbp:pagebreak/><h2>No.%d</h2><p>Text.</p>", i)
-		headings += fmt.Sprintf("(No.%d=ch%03d:No.%d)", i, i, i)
+		if i > 2 {
+			headings += fmt.Sprintf("(No.%d=ch%03d:No.%d)", i, i, i)
+		}
 	}
 	five := "<html><head></head><body><p>Cover</p><mbp:pagebreak/><p>Rights</p><mbp:pagebreak/><p>Thanks</p><mbp:pagebreak/><p>Contents</p>"
 	for _, name := range []string{"I", "II", "III", "IV", "About"} {
 		five += "<mbp:pagebreak/><h2>" + name + "</h2><p>Text.</p>"
 	}
-	const theFive = "(I=ch005:I)(II=ch006:II)(III=ch007:III)(IV=ch008:IV)(About=ch009:About)"
+	const theFive = "(I – Start=ch005:I)(II=ch006:II)(III=ch007:III)(IV=ch008:IV)(About=ch009:About)"
 	sections, chapters, theChapters := "<html><head></head><body>", "<html><head></head><body>", ""
 	for i, part := range []string{"Pier", "Boats", "Lamp"} {
 		sections += "<p>" + part + "</p>"
 		chapters += "<p>" + part + "</p>"
+		theChapters += fmt.Sprintf("(%s=ch%03d:%[1]s)", part, 4*i+1)
 		for n := 1; n <= 3; n++ {
 			sections += fmt.Sprintf("<mbp:pagebreak/><h3>%d</h3><p>Text.</p>", n)
 			chapters += fmt.Sprintf("<mbp:pagebreak/><h3>%d</h3><p>Text.</p>", 3*i+n)
@@ -412,6 +415,10 @@ func TestContents(t *testing.T) {
 		chapters += "<mbp:pagebreak/>"
 	}
 	const notes = `<html><head></head><body><p>First.</p><mbp:pagebreak/><p>Second.</p><mbp:pagebreak/><h2>Notes</h2><p>Text.</p></body></html>`
+	const bold = `<html><head></head><body><h2>Rights</h2><mbp:pagebreak/><h2>Thanks</h2><mbp:pagebreak/><p>One</p><mbp:pagebreak/><p>Two</p><mbp:pagebreak/><p>Three</p>` +
+		`<mbp:pagebreak/><h2>Author</h2><mbp:pagebreak/><h2>Newsletter</h2></body></html>`
+	const numbered = `<html><head></head><body><h2>1</h2><p>Pier</p><mbp:pagebreak/><h2>2</h2><p>Lamp</p><mbp:pagebreak/><h2>Notes 1</h2><mbp:pagebreak/><h2>Notes 2</h2><mbp:pagebreak/><h2>Index</h2></body></html>`
+	const together = `<html><head></head><body><h2>Boats</h2><p>One</p><p>Two</p><p>Three</p><mbp:pagebreak/><h2>Thanks</h2><mbp:pagebreak/><h2>Author</h2></body></html>`
 	at := func(s string) int {
 		i := strings.Index(plain, s)
 		if i < 0 {
@@ -456,16 +463,24 @@ func TestContents(t *testing.T) {
 		{"what only begins like such a mark", plain, entries{{Label: "Rock&reggae", Offset: at("<p><b>TWO")}, {Label: "&copyright; &amp", Offset: at("Third.")}},
 			"(Rock&amp;reggae=ch003:TWO)(&amp;copyright; &amp;amp=ch003:Third.)"},
 		{"no list, but headings", headed, nil, "(Un=ch001:Un)(Deux=ch002:Deux)"},
-		{"one name for all, but headings", headed, entries{{Label: "Start", Offset: strings.Index(headed, "<h1>")}}, "(Un=ch001:Un)(Deux=ch002:Deux)"},
+		{"one name for all, but headings", headed, entries{{Label: "Start", Offset: strings.Index(headed, "<h1>")}}, "(Un – Start=ch001:Un)(Deux=ch002:Deux)"},
 		{"neither a list nor headings", bare, nil, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
 		{"one name for all, and no headings", bare, entries{{Label: "License", Offset: strings.Index(bare, "Second")}}, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
 		{"one name for one page", "<html><body><p>First.</p></body></html>", entries{{Label: "Story", Offset: 12}}, "(Story=ch001:First.)"},
-		{"far fewer names than headings", many, entries{{Label: "Cover", Offset: strings.Index(many, "<p>Cover")}, {Label: "Table of Contents", Offset: strings.Index(many, "<h2>")}, {Label: "Start", Offset: strings.Index(many, "<h2>")}}, headings},
-		{"a cover, a list and a start", five, list(five, "Cover", "Contents", "Start=<h2>"), theFive},
-		{"a cover, a start and an end", five, list(five, "Cover", "Start=<h2>", "About"), theFive},
-		{"a name for every page before the start", five, list(five, "Cover", "Rights", "Thanks", "Contents", "Start=<h2>"), theFive},
+		{"far fewer names than headings", many, list(many, "Cover", "Table of Contents=<h2>", "Start=<h2>"),
+			"(Cover=ch001:Cover)(Table of Contents=ch002:No.2)(Start=ch002:No.2)" + headings},
+		{"a cover, a list and a start", five, list(five, "Cover", "Contents", "Start=<h2>"), "(Cover=ch001:Cover)(Contents=ch004:Contents)" + theFive},
+		{"a cover, a start and an end", five, list(five, "Cover", "Start=<h2>", "About"), "(Cover=ch001:Cover)" + theFive},
+		{"a name for every page before the start", five, list(five, "Cover", "Rights", "Thanks", "Contents", "Start=<h2>"),
+			"(Cover=ch001:Cover)(Rights=ch002:Rights)(Thanks=ch003:Thanks)(Contents=ch004:Contents)" + theFive},
 		{"parts whose sections have the same headings", sections, list(sections, "Pier", "Boats", "Lamp"), "(Pier=ch001:Pier)(Boats=ch005:Boats)(Lamp=ch009:Lamp)"},
 		{"parts whose chapters go on counting", chapters, list(chapters, "Pier", "Boats", "Lamp"), theChapters},
+		{"all chapters, which have no headings, but not what is around them", bold, list(bold, "One", "Two", "Three"),
+			"(Rights=ch001:Rights)(Thanks=ch002:Thanks)(One=ch003:One)(Two=ch004:Two)(Three=ch005:Three)(Author=ch006:Author)(Newsletter=ch007:Newsletter)"},
+		{"better names than the headings, but not for the notes", numbered, list(numbered, "The Pier=<h2>1", "The Lamp=<h2>2"),
+			"(1 – The Pier=ch001:1)(2 – The Lamp=ch002:2)(Notes 1=ch003:Notes)(Notes 2=ch004:Notes)(Index=ch005:Index)"},
+		{"several chapters in one page, but not what comes after it", together, list(together, "One", "Two", "Three"),
+			"(One=ch001:One)(Two=ch001:Two)(Three=ch001:Three)(Thanks=ch002:Thanks)(Author=ch003:Author)"},
 		{"a heading that has no name, and pages without headings", notes, list(notes, "First", "Second"), "(First=ch001:First.)(Second=ch002:Second.)"},
 		{"half as many names as headings", many, entries{{Label: "I", Offset: strings.Index(many, "<h2>No.2")}, {Label: "II", Offset: strings.Index(many, "<h2>No.4")}, {Label: "III", Offset: strings.Index(many, "<h2>No.6")}, {Label: "IV", Offset: strings.Index(many, "<h2>No.8")}},
 			"(I=ch002:No.2)(II=ch004:No.4)(III=ch006:No.6)(IV=ch008:No.8)"},
@@ -520,6 +535,26 @@ func TestContents(t *testing.T) {
 		}
 		if got := contents(t, files); got != c.want || code != c.code {
 			t.Errorf("%s: %s and %q, want %s and %q", name, got, code, c.want, c.code)
+		}
+	}
+}
+
+// TestBothNames: a page's heading and its name in the list of contents are only
+// joined if neither says all that the other does.
+func TestBothNames(t *testing.T) {
+	for _, c := range [][3]string{
+		{"1", "The Pier", "1 – The Pier"},
+		{"I", "In the Beginning", "I – In the Beginning"},
+		{"In the Beginning", "I", "In the Beginning – I"},
+		{"The Pier", "the pier", "the pier"},
+		{"CHAPTER 1", "Chapter 1: The Pier", "Chapter 1: The Pier"},
+		{"Chapter 1. The Pier", "“The Pier”", "Chapter 1. The Pier"},
+		{"", "The Pier", "The Pier"},
+		{"* * *", "The Pier", "The Pier"},
+		{"The Pier", "* * *", "The Pier"},
+	} {
+		if got := bothNames(c[0], c[1]); got != c[2] {
+			t.Errorf("%q and %q: %q, want %q", c[0], c[1], got, c[2])
 		}
 	}
 }
