@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -319,20 +320,35 @@ func TestNumbers(t *testing.T) {
 		return b.String()
 	}
 	const stanza = "The lamp is low,\nthe water grey,\nand all the boats\nhave gone away.\n\n"
-	stanzas, chapters, scanned := "The Lamp\n\n", "The Lamp\n\nby Ines Calder\n\n", ""
-	for _, n := range roman {
+	stanzas, chapters, narrators := "The Lamp\n\n", "The Lamp\n\nby Ines Calder\n\n", ""
+	for i, n := range roman {
 		stanzas += n + "\n\n" + stanza
 		chapters += n + "\n\n" + chapter
+		narrators += n + "\n\n" + []string{"MARGARET", "JOHN"}[i%2] + "\n\n" + chapter
 	}
-	line := 0
-	for _, n := range roman {
-		scanned += "\n" + n + "\n\n"
-		for _, s := range strings.Split(wrap(strings.Repeat(evening+" "+morning+" ", 20), 60, ""), "\n") {
-			scanned += s + "\n"
-			if line++; line%30 == 0 {
-				scanned += fmt.Sprintf("\n%d\n\n", 6+line/30)
+	// Twelve chapters on 33 pages, with something between two pages.
+	scanned := func(between func(n int) string) string {
+		var b strings.Builder
+		line := 0
+		for _, n := range roman {
+			b.WriteString("\n" + n + "\n\n")
+			for _, s := range strings.Split(wrap(strings.Repeat(evening+" "+morning+" ", 20), 60, ""), "\n") {
+				b.WriteString(s + "\n")
+				if line++; line%30 == 0 {
+					b.WriteString("\n" + between(6+line/30) + "\n\n")
+				}
 			}
 		}
+		return b.String()
+	}
+	below := func(n int) string { return strconv.Itoa(n) + "\n\nTHE LAMP" }
+	above := func(n int) string { return "THE LAMP\n\n" + strconv.Itoa(n) }
+	inTurns := func(n int) string { return []func(int) string{below, above}[n%2](n) }
+	two := func(n int) string {
+		return strconv.Itoa(n) + "\n\n" + []string{"INES CALDER", "The Lamp on the Pier."}[n%2]
+	}
+	both := func(n int) string {
+		return "The Lamp on the Pier.\n\n" + strconv.Itoa(n) + "\n\nINES CALDER\n\nThe Lamp"
 	}
 	// Twelve chapters that end and begin in unusual ways.
 	odd := func(text, start, end string, numbers ...int) string {
@@ -377,7 +393,13 @@ func TestNumbers(t *testing.T) {
 		{"Chinese pages", odd(cut, "", ""), []string{"Part 1"}, 0, 0, 12},
 		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
 		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
-		{"pages in chapters", scanned, roman, 12, 0, 32},
+		{"pages in chapters", scanned(strconv.Itoa), roman, 12, 0, 32},
+		{"pages with a running title below the number", scanned(below), roman, 12, 0, 32},
+		{"pages with a running title above the number", scanned(above), roman, 12, 0, 32},
+		{"pages with a running title in turns", scanned(inTurns), roman, 12, 0, 32},
+		{"pages with two running titles in turns", scanned(two), roman, 12, 0, 32},
+		{"pages with running titles on both sides", scanned(both), roman, 12, 0, 32},
+		{"chapters told by two people", narrators, roman, 12, 0, 0},
 		{"any numbers", strings.Repeat("12\n\n"+chapter+"7\n\n"+chapter+"365\n\n"+chapter, 4), []string{"Part 1"}, 0, 0, 12},
 	} {
 		var labels []string

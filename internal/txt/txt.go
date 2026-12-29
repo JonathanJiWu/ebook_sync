@@ -405,14 +405,30 @@ func (s *numbers) are() kind {
 	return heading
 }
 
+// titles are the last lines that stood above or below a number.
+type titles [8]string
+
+// add reports whether a line is a running title: the last numbers had it, too.
+func (t *titles) add(line string) bool {
+	known := slices.Contains(t[:], line)
+	copy(t[1:], t[:])
+	t[0] = line
+	return known
+}
+
 // findNumbers finds out what the numbers on lines of their own are, and
 // counts the chapters and the breaks between scenes.
 func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	l.arabic, l.roman = number, number
 	var arabic, roman numbers
-	var asked *numbers  // the text is not known yet that follows its last one
-	at, before := 0, "" // before: the end of the text before
+	var running titles
+	var asked *numbers      // the text is not known yet that follows its last one
+	at, before := 0, ""     // before: the end of the text before
+	single, above := "", "" // the part before, if it is a single line, and the end of the text above it
+	beyond := ""            // the end of the text above the running title that stands above the number
 	l.walk(text, func(p part) bool {
+		last := single
+		single = ""
 		switch p.kind {
 		case sceneBreak:
 			breaks++
@@ -428,15 +444,26 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 				asked = &roman
 			}
 			asked.add(n, at)
-		default:
-			if asked != nil && insideSentence(before, p.lines[0]) {
-				asked.inside++
+			if beyond = ""; last != "" && running.add(last) {
+				beyond = above
 			}
-			asked = nil
+		default:
+			first, isSingle := p.lines[0], len(p.lines) == 1
 			for _, line := range p.lines {
 				at += utf8.RuneCountInString(line)
 			}
-			if before = p.lines[len(p.lines)-1]; len(p.lines) == 1 && columns(before, 20) < 20 {
+			switch {
+			case asked == nil:
+			case insideSentence(before, first), insideSentence(beyond, first):
+				asked.inside++
+			case isSingle && running.add(first):
+				return true // the text comes below it
+			}
+			asked = nil
+			if isSingle {
+				single, above = first, before
+			}
+			if before = p.lines[len(p.lines)-1]; isSingle && columns(before, 20) < 20 {
 				before = "" // a name below a letter, or "To be continued": it ends here
 			}
 		}
