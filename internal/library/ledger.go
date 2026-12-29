@@ -33,6 +33,11 @@ func ApplyEnvelope(q store.Queryer, deviceID string, e LedgerEnvelope, at string
 			at, deviceID, e.BookID)
 		return err
 	}
+	// A book that comes back has no file on the Kobo: that went when the book did.
+	if _, err := q.Exec(`UPDATE device_books SET downloaded_content_rev = NULL, downloaded_at = NULL, opened_at = NULL, `+noDownload+`
+		WHERE device_id = ? AND book_id = ? AND state = 'removed'`, deviceID, e.BookID); err != nil {
+		return err
+	}
 	_, err := q.Exec(`INSERT INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, first_announced_at, acked_at)
 		VALUES (?, ?, 'acked', ?, ?, ?, ?, ?)
 		ON CONFLICT(device_id, book_id) DO UPDATE SET state = 'acked', delivered_rev = excluded.delivered_rev,
@@ -73,11 +78,13 @@ func AckBatch(q store.Queryer, deviceID, from, batchID, at string) (bool, error)
 	return err == nil, err
 }
 
+// noDownload says that no download is under way, and none was broken off.
+const noDownload = `download_state = 'none', download_content_rev = NULL, download_ranges = '[]', interrupted_count = 0`
+
 // announceAgain is for a Kobo that was paired again as device ?1. A file that it
 // has not downloaded yet has to be announced once more: the address that it knows
-// for it is one of an earlier pairing.
-const announceAgain = `UPDATE device_books SET delivered_content_rev = COALESCE(downloaded_content_rev, 0),
-	download_state = 'none', download_content_rev = NULL, download_ranges = '[]', interrupted_count = 0
+// for it is one of an earlier pairing. Version 0 stands for that (see decide).
+const announceAgain = `UPDATE device_books SET delivered_content_rev = 0, ` + noDownload + `
 	WHERE device_id = ?1 AND state = 'acked' AND downloaded_content_rev IS NOT delivered_content_rev`
 
 // ImplicitAck applies the newest unacknowledged envelope for a book: a

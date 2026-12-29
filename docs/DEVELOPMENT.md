@@ -479,6 +479,12 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   duplicates.
 - Oversized XHTML files are not split; external links are kept; sort titles use the
   "Title, The" form; sync responses are not gzip-compressed.
+- After a Kobo was paired again, the books whose files it has are not announced once more, so that
+  none arrives twice. If such a file is removed on the Kobo later, but not the book, the Kobo needs
+  the file's new address to download it again. The book's details have it
+  (`GET /v1/library/{id}/metadata`), and a Kobo Libra Colour was seen asking for them right before
+  a download. Whether a Libra 2 does so too is open: step 17 of [KOBO_TEST.md](KOBO_TEST.md) tries
+  it, and says what to do if not.
 - The download formats sent for fixed-layout books ([H8]) are a best guess. Kobo collections that
   include hub books may not keep them ([H]).
 - A Kobo's first Sync needs the Kobo store: until the hub has its settings list once, it answers

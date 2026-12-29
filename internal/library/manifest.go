@@ -228,6 +228,8 @@ func (l *Library) decide(q store.Queryer, e *Entry) {
 	reading := rs != nil && l.isReading(rs.Status, rs.ReceivedAt)
 	finished := rs != nil && rs.Status == "Finished"
 	switch {
+	case led.DeliveredContentRev == 0:
+		return // the Kobo lists the book, but the address that it has for the file is dead
 	case b.ForceRev == b.CurrentRev:
 		return // "Update now"
 	case b.UserHold == "manual":

@@ -2,7 +2,8 @@
 
 ebook_sync has only been tested with a simulated Kobo. This is the list for the first tries with
 a real one: what to do, and what should happen. It takes about an hour, and then a few days of
-normal reading. The simulated Kobo passes every step that it can take part in.
+normal reading. The simulated Kobo passes every step that it can take part in. What a real one does
+with the download in step 17 is not known.
 
 If something goes wrong, stop, and [undo the pairing](SAFETY.md#how-to-undo-it).
 [If the Kobo is stuck](SAFETY.md#if-the-kobo-is-stuck-or-will-not-start) has Kobo's own steps.
@@ -45,7 +46,8 @@ step belongs to. The plan has exact limits for each.
 | 14 | Get a free book from the Kobo store, and tap **Sync** | It arrives as before | D10 |
 | 15 | In *Pride and Prejudice*, highlight a sentence in each of the first three chapters. Close the book, tap **Sync**, and look at the three again. (Several of its chapters share one page, where a Kobo may hide highlights. Write down which ones are gone) | All three are still there | H12 |
 | 16 | Use the Kobo as usual for a few days | Nothing appears twice, your highlights stay, and the battery lasts about as long as before | AT-19 |
-| 17 | Connect it by USB and click **Unpair**. Eject it, and tap **Sync** | The line is `api_endpoint=https://storeapi.kobo.com` again, and the Kobo syncs with the store | AT-01 |
+| 17 | On the Kobo, remove the download of a book, but keep the book in My Books. Connect the Kobo by USB, click **Pair again**, and eject it. Tap **Sync**, and then that book | No book arrives twice. The Kobo downloads the book again, and it opens. (If not, write that down. **Remove from this Kobo** in the book's window, a Sync, **Send to this Kobo again** and one more Sync bring it back) | AT-26 |
+| 18 | Connect it by USB and click **Unpair**. Eject it, and tap **Sync** | The line is `api_endpoint=https://storeapi.kobo.com` again, and the Kobo syncs with the store | AT-01 |
 
 ## What to write down
 

@@ -468,6 +468,18 @@ func TestUpdateUnopenedBook(t *testing.T) {
 	if l := e.ledger()[id]; l.DeliveredContentRev != 2 || l.DownloadedContentRev != 2 {
 		t.Fatalf("ledger %+v", l)
 	}
+	// New details leave the file on the Kobo as it is.
+	title := "Serial, corrected"
+	if _, err := e.lib.EditMetadata(id, library.MetadataPatch{Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.lib.Decide(id, library.DecisionPushMetadata); err != nil {
+		t.Fatal(err)
+	}
+	e.sync()
+	if l := e.ledger()[id]; b.Changed != 2 || l.DownloadState != "complete" || l.DownloadedContentRev != 2 {
+		t.Errorf("after new details: changed %d, ledger %+v", b.Changed, l)
+	}
 	// The old URL still serves the old bytes: URLs are immutable.
 	resp, _, _ := e.dev.Do(http.MethodGet, oldURL, nil, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -597,6 +609,12 @@ func TestDeleteAndRestore(t *testing.T) {
 	e := setup(t, nil)
 	keep, gone := e.add("Keep", 21, nil), e.add("Gone", 22, nil)
 	e.sync()
+	if err := e.dev.Download(gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dev.PutState(gone, "Reading", "OEBPS/text/ch1.xhtml", 10); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.lib.Trash(gone, true); err != nil {
 		t.Fatal(err)
 	}
@@ -616,6 +634,10 @@ func TestDeleteAndRestore(t *testing.T) {
 	e.sync()
 	if b := e.dev.Books[gone]; b.Removed || b.Announced != 2 {
 		t.Fatalf("restored book: %+v", b)
+	}
+	// Its file went with it: the Kobo has to download the book once more.
+	if l := e.ledger()[gone]; l.DownloadState != "none" || l.DownloadedContentRev != 0 || l.DownloadedAt != "" || l.OpenedAt != "" {
+		t.Errorf("restored book: ledger %+v", l)
 	}
 	e.checkConsistent()
 }

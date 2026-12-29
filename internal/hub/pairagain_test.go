@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -33,7 +35,9 @@ type koboInUse struct {
 
 	onIt      string // on the Kobo, with its file
 	listed    string // on the Kobo, but not downloaded yet
+	returned  string // on the Kobo again after it was deleted and restored in the app, but not downloaded yet
 	outdated  string // on the Kobo; its update was sent but not downloaded yet
+	overtaken string // the same, but it is being read, and the next update is held back
 	unwanted  string // removed on the Kobo
 	takenOff  string // removed from this Kobo in the app, and gone
 	leaving   string // removed from this Kobo in the app since the last Sync
@@ -117,26 +121,56 @@ func newKoboInUse(t *testing.T) *koboInUse {
 
 	k.onIt, k.outdated, k.unwanted = k.add("On it", nil), k.add("Outdated", nil), k.add("Unwanted", nil)
 	k.takenOff, k.leaving, k.deleted, k.reading = k.add("Taken off", nil), k.add("Leaving", nil), k.add("Deleted", nil), k.add("Reading", nil)
+	k.returned, k.overtaken = k.add("Returned", nil), k.add("Overtaken", nil)
 	k.sync()
-	for _, id := range []string{k.onIt, k.outdated, k.unwanted, k.takenOff, k.leaving, k.deleted, k.reading} {
+	for _, id := range []string{k.onIt, k.outdated, k.unwanted, k.takenOff, k.leaving, k.deleted, k.reading, k.returned, k.overtaken} {
 		k.download(id)
 	}
 	k.listed = k.add("Listed", nil)
 	k.must(k.dev.Delete(k.unwanted))
 	k.must(h.L.RemoveFromDevice(k.takenOff, k.device()))
-	k.must(k.dev.PutState(k.reading, "Reading", "OEBPS/text/ch3.xhtml", 43))
+	k.must(h.L.Trash(k.returned, true))
+	for _, id := range []string{k.reading, k.overtaken} {
+		k.must(k.dev.PutState(id, "Reading", "OEBPS/text/ch3.xhtml", 43))
+	}
 	k.add("Reading", map[int]int{3: 2})
 	k.add("Outdated", map[int]int{2: 1})
+	k.add("Overtaken", map[int]int{2: 1})
+	k.sync()
+	if !k.dev.Books[k.takenOff].Removed || !k.dev.Books[k.returned].Removed {
+		t.Fatal("the Kobo has not removed what it should")
+	}
+	k.must(h.L.Restore(k.returned))
+	k.add("Overtaken", map[int]int{2: 1, 3: 2})
 	k.sync()
 	k.readingAt = k.dev.Books[k.reading].FileURL
-	if k.dev.Books[k.outdated].File != nil || k.dev.Books[k.reading].File == nil || !k.dev.Books[k.takenOff].Removed {
-		t.Fatal("the Kobo is not as it should be before it is paired again")
+	for id := range k.toDownload() {
+		if b := k.dev.Books[id]; b == nil || b.Removed || b.File != nil {
+			t.Fatalf("before the Kobo is paired again, it should list this book without its file: %+v", b)
+		}
+	}
+	if k.dev.Books[k.reading].File == nil {
+		t.Fatal("the update of the chapter that is being read was not held back")
 	}
 	// The computer has a new address, so the Kobo hears nothing of these.
 	k.must(h.L.Trash(k.deleted, true))
 	k.must(h.L.RemoveFromDevice(k.leaving, k.device()))
 	k.night = func() {}
 	return k
+}
+
+// toDownload are the books that the Kobo lists but has not downloaded yet, with
+// the version that it gets when it is paired again before it does.
+func (k *koboInUse) toDownload() map[string]int {
+	return map[string]int{k.listed: 1, k.returned: 1, k.outdated: 2, k.overtaken: 3}
+}
+
+// downloadAll has the Kobo download what it lists.
+func (k *koboInUse) downloadAll() {
+	k.Helper()
+	for id := range k.toDownload() {
+		k.download(id)
+	}
 }
 
 // lieAround has so many days go by in which nobody uses the Kobo: what was
@@ -446,7 +480,7 @@ func TestPairAgain(t *testing.T) {
 			}
 			// What is still to be downloaded has an address that works, and was
 			// sent for that once.
-			for id, rev := range map[string]int{k.listed: 1, k.outdated: 2} {
+			for id, rev := range k.toDownload() {
 				if b := k.dev.Books[id]; b.Announced+b.Changed != before[id]+1 {
 					t.Errorf("%s was sent %d times more, want once", b.Title, b.Announced+b.Changed-before[id])
 				}
@@ -494,6 +528,38 @@ func TestPairAgain(t *testing.T) {
 	}
 }
 
+// TestPairAgainWithoutTheFile: a book whose file was removed on the Kobo is not
+// sent again with the new address of the file. The Kobo finds that in the book's
+// details, and else the user can remove the book and send it again.
+func TestPairAgainWithoutTheFile(t *testing.T) {
+	k := newKoboInUse(t)
+	k.sync()
+	before := k.counts()
+	k.overUSB("192.168.1.21")
+	k.sync()
+	k.wantNotAgain(before, slices.Collect(maps.Keys(k.toDownload()))...)
+	b := k.dev.Books[k.onIt]
+	b.File = nil
+	if k.dev.Download(k.onIt) == nil {
+		t.Error("the address from the last pairing still works")
+	}
+	_, body, err := k.dev.Do(http.MethodGet, "/v1/library/"+k.onIt+"/metadata", nil, nil)
+	k.must(err)
+	var details []struct{ DownloadUrls []struct{ Url string } }
+	k.must(json.Unmarshal(body, &details))
+	old := b.URL
+	b.URL = details[0].DownloadUrls[0].Url
+	k.download(k.onIt)
+
+	b.URL, b.File = old, nil
+	k.must(k.h.L.RemoveFromDevice(k.onIt, k.device()))
+	k.sync()
+	k.must(k.h.L.SendAgain(k.onIt, k.device()))
+	k.sync()
+	k.download(k.onIt)
+	k.wantLedger()
+}
+
 // TestPairAgainAnyOrder: a person tries this and that, puts the Kobo in a drawer
 // and comes back to it. Unless it had no pairing for a month, it goes on where it
 // was once it is paired and syncs.
@@ -513,9 +579,7 @@ func TestPairAgainAnyOrder(t *testing.T) {
 		t.Run(fmt.Sprintf("set up by hand: %v; %s", byHand, strings.Join(plan, "; ")), func(t *testing.T) {
 			k := newKoboInUse(t)
 			k.sync()
-			for _, id := range []string{k.listed, k.outdated} {
-				k.download(id)
-			}
+			k.downloadAll()
 			if byHand {
 				k.setUpByHand()
 			}
@@ -646,9 +710,7 @@ func TestPairAgainMeanwhile(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			k := newKoboInUse(t)
 			k.sync()
-			for _, id := range []string{k.listed, k.outdated} {
-				k.download(id)
-			}
+			k.downloadAll()
 			before := k.counts()
 			pairing, ep, err := k.h.ManualPair()
 			k.must(err)
@@ -675,9 +737,7 @@ func TestPairAgainMeanwhile(t *testing.T) {
 func TestPairAgainOlderLine(t *testing.T) {
 	k := newKoboInUse(t)
 	k.sync()
-	for _, id := range []string{k.listed, k.outdated} {
-		k.download(id)
-	}
+	k.downloadAll()
 	before := k.counts()
 	line := func() string {
 		_, ep, err := k.h.ManualPair()
@@ -727,9 +787,7 @@ func TestPairAgainWhichLast(t *testing.T) {
 			t.Run(what+", "+how, func(t *testing.T) {
 				k := newKoboInUse(t)
 				k.sync()
-				for _, id := range []string{k.listed, k.outdated} {
-					k.download(id)
-				}
+				k.downloadAll()
 				before := k.counts()
 				added := k.add("Added since", nil)
 				_, err := k.h.S.DB.Exec(change)
@@ -795,9 +853,7 @@ func TestPairAgainNoAnswer(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			k := newKoboInUse(t)
 			k.sync()
-			for _, id := range []string{k.listed, k.outdated} {
-				k.download(id)
-			}
+			k.downloadAll()
 			before := k.counts()
 			k.pairings()[how]()
 			for range 2 {
@@ -855,8 +911,8 @@ func TestPairAgainUnconfirmed(t *testing.T) {
 				if !k.dev.Books[fresh].Removed {
 					t.Error("a book that was deleted is still on the Kobo")
 				}
-				// Two come back, one goes, and three have a new address.
-				once := []string{k.deleted, k.leaving, fresh, k.onIt, k.outdated, k.listed}
+				// Two come back, one goes, and the others have a new address.
+				once := append(slices.Collect(maps.Keys(k.toDownload())), k.deleted, k.leaving, fresh, k.onIt)
 				for id, n := range k.counts() {
 					want := before[id]
 					if slices.Contains(once, id) {
@@ -944,9 +1000,7 @@ func TestSameLineInTwoKobos(t *testing.T) {
 			t.Run(fmt.Sprintf("%s it %d days later, it has tried to sync: %v, the first was set up by hand: %v", how, c.days, c.tried, c.byHand), func(t *testing.T) {
 				k := newKoboInUse(t)
 				k.sync()
-				for _, id := range []string{k.listed, k.outdated} {
-					k.download(id)
-				}
+				k.downloadAll()
 				if c.byHand {
 					k.setUpByHand()
 				}
@@ -1001,7 +1055,7 @@ func (k *koboInUse) wantAll() {
 	for range 2 {
 		k.sync()
 	}
-	for _, id := range []string{k.onIt, k.listed, k.outdated, k.unwanted, k.takenOff, k.leaving, k.reading} {
+	for _, id := range append(slices.Collect(maps.Keys(k.toDownload())), k.onIt, k.unwanted, k.takenOff, k.leaving, k.reading) {
 		if b := k.dev.Books[id]; b == nil || b.Removed || b.Announced != 1 {
 			k.Errorf("the second Kobo did not get a book once: %+v", b)
 		}
@@ -1017,9 +1071,7 @@ func TestLineReadOnAnotherKobo(t *testing.T) {
 			t.Run(fmt.Sprintf("the first was set up by hand: %v, the second is in use: %v", byHand, inUse), func(t *testing.T) {
 				k := newKoboInUse(t)
 				k.sync()
-				for _, id := range []string{k.listed, k.outdated} {
-					k.download(id)
-				}
+				k.downloadAll()
 				if byHand {
 					k.setUpByHand()
 				}
@@ -1105,7 +1157,7 @@ func TestPairAgainAfterReset(t *testing.T) {
 				k.sync()
 			}
 			k.wantUserChoices()
-			for _, id := range []string{k.onIt, k.listed, k.outdated, k.reading} {
+			for _, id := range append(slices.Collect(maps.Keys(k.toDownload())), k.onIt, k.reading) {
 				if b := k.dev.Books[id]; b == nil || b.Removed {
 					t.Errorf("a book is missing: %+v", b)
 				} else if err := k.dev.Download(id); err != nil {
