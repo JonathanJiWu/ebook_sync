@@ -1085,7 +1085,7 @@ const koboFiles = (() => {
     // longer syncs with it. But its old address still works there.
     let warning = "";
     try {
-      await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from });
+      await api("POST", "/api/kobo/unpair/done", { serial: plan.volume.serial, restored_from: plan.restored_from, device_id: plan.device_id });
     } catch {
       warning = "The Kobo is unpaired, but the server did not take note of it. Use “Forget this Kobo” to end the pairing there too.";
     }
@@ -1254,12 +1254,14 @@ const browserPairUI = (() => {
       manualOut.replaceChildren(
         el("div", { class: "diff" }, el("div", { class: "ins" }, el("span", { class: "sr-only" }, "New line: "), line)),
         el("div", { class: "row-actions" }, button("Copy the line", () => navigator.clipboard.writeText(line).then(() => toast("Copied", "ok")).catch(() => toast("Select the line and copy it", "error")))),
-        el("p", { class: "muted small" }, "This line is the Kobo's own key to your library: do not share it. Then eject the Kobo and tap Sync. To undo it, change the line back to ",
-          el("code", {}, `api_endpoint=${r.store_endpoint}`), ", or to the line in the copy you saved."));
+        el("p", { class: "muted small" }, "This line is the Kobo's own key to your library: do not share it, and do not type it into another Kobo. Then eject the Kobo and tap Sync. To undo it, change the line back to ",
+          el("code", {}, `api_endpoint=${r.store_endpoint}`), ". If the Kobo synced with another server before, that line is in the copy you saved."));
+      manualBtn.textContent = "Show a line for another Kobo";
       scheduleRefresh();
     } catch (e) {
-      manualBtn.disabled = false;
       fail(e);
+    } finally {
+      manualBtn.disabled = false;
     }
   }
 
@@ -1542,7 +1544,7 @@ const eventText = {
   device_reset: ["warn", (e) => e.detail],
   bad_token: ["warn", () => "The Kobo's sync state was unreadable; everything was checked again"],
   bind_expired: ["warn", () => "The pairing expired before the Kobo synced; pair it again"],
-  foreign_device: ["bad", () => "Another device used this Kobo's sync link and was refused"],
+  foreign_device: ["bad", () => "Another device used this Kobo's sync link and was refused. Each Kobo needs its own pairing"],
   file_repaired: ["", (e) => `The stored file was damaged. It was made again from the original${e.detail ? ` (${e.detail})` : ""}`],
   file_damaged: ["bad", (e) => `The stored file is damaged and could not be repaired: ${e.detail}`],
   settings: ["", (e) => e.detail.charAt(0).toUpperCase() + e.detail.slice(1)],

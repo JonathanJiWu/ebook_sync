@@ -268,6 +268,11 @@ func TestPairAgain(t *testing.T) {
 	for _, how := range []string{"in the browser", "in a browser that was closed too early", "by hand"} {
 		cases["first by hand, then "+how] = again{how, (*koboInUse).setUpByHand}
 	}
+	cases["first by hand, by a Kobo that never said which it is, then in the browser"] = again{"in the browser", func(k *koboInUse) {
+		k.setUpByHand()
+		_, err := k.h.S.DB.Exec(`UPDATE devices SET kobo_device_id = NULL`)
+		k.must(err)
+	}}
 	for _, how := range []string{"over USB", "in the browser"} {
 		cases[how+", when it had not synced since it was paired 40 days ago"] = again{"over USB", func(k *koboInUse) {
 			k.pairings()[how]()
@@ -483,9 +488,74 @@ func TestUnpairAfterByHand(t *testing.T) {
 	k.setUpByHand()
 	plan, err := k.h.PlanBrowserUnpair(browserKobo(t, k.v), nil)
 	k.must(err)
-	k.must(k.h.FinishBrowserUnpair(plan.Volume.Serial, plan.RestoredFrom))
+	k.must(k.h.FinishBrowserUnpair(plan.Volume.Serial, plan.RestoredFrom, plan.DeviceID))
 	if live := liveDevices(t, k.h); len(live) != 0 {
 		t.Errorf("still paired: %v", live)
+	}
+}
+
+// TestSameLineInTwoKobos: the line that was shown for one Kobo is in the
+// settings of another one, too. What the browser then does with that one leaves
+// the first one as it is.
+func TestSameLineInTwoKobos(t *testing.T) {
+	for _, c := range []struct{ tried, byHand bool }{{true, true}, {false, true}, {false, false}} {
+		for _, how := range []string{"pairing", "unpairing"} {
+			t.Run(fmt.Sprintf("%s it, it has tried to sync: %v, the first was set up by hand: %v", how, c.tried, c.byHand), func(t *testing.T) {
+				k := newKoboInUse(t)
+				k.sync()
+				for _, id := range []string{k.listed, k.outdated} {
+					k.must(k.dev.Download(id))
+				}
+				if c.byHand {
+					k.setUpByHand()
+				}
+				before := k.counts()
+
+				root := t.TempDir()
+				k.must(kobosim.MakeVolume(root, "N418000000043", "4.38.21908"))
+				v, err := pairing.Open(root)
+				k.must(err)
+				other := browserKobo(t, v)
+				other.Conf, _, err = pairing.PlanPair(other.Conf, k.dev.Base)
+				k.must(err)
+				second := kobosim.New(k.dev.Base)
+				second.KoboID = "2222222222222222222222222222222222222222"
+				if c.tried {
+					if _, err := second.Sync(); err == nil {
+						t.Fatal("two Kobos sync with one line")
+					}
+				}
+				if how == "pairing" {
+					plan, err := k.h.PlanBrowserPair(other, false)
+					k.must(err)
+					_, err = k.h.FinishBrowserPair(plan.DeviceID, "")
+					k.must(err)
+					second.Base, _ = pairing.GetKey(plan.Conf, pairing.Section, "api_endpoint")
+					for range 2 {
+						_, err = second.Sync()
+						k.must(err)
+					}
+					for _, id := range []string{k.onIt, k.listed, k.outdated, k.unwanted, k.takenOff, k.leaving, k.reading} {
+						if b := second.Books[id]; b == nil || b.Removed || b.Announced != 1 {
+							t.Errorf("the second Kobo did not get %s: %+v", k.dev.Books[id].Title, b)
+						}
+					}
+				} else {
+					plan, err := k.h.PlanBrowserUnpair(other, nil)
+					k.must(err)
+					k.must(k.h.FinishBrowserUnpair(plan.Volume.Serial, plan.RestoredFrom, plan.DeviceID))
+					if c.byHand && !c.tried {
+						// Nothing tells that this is not the first one. That one has
+						// to be paired again, and goes on then.
+						k.pairings()["over USB"]()
+					}
+				}
+				for range 2 {
+					k.sync()
+				}
+				k.wantNotAgain(before)
+			})
+		}
 	}
 }
 

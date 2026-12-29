@@ -29,14 +29,15 @@ type BrowserKobo struct {
 }
 
 // read returns which Kobo this is. If its settings were changed by hand, the
-// hub learns its serial number only now.
+// hub learns its serial number only now. A Kobo that has told its ID is known by
+// that: the line in these settings may be one that another Kobo got first.
 func (h *Hub) read(k BrowserKobo) (*pairing.Volume, error) {
 	v, err := pairing.ParseVersion([]byte(k.Version))
 	if err != nil {
 		return nil, err
 	}
 	if _, id := h.ConfStatus(k.Conf); id != "" {
-		_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, name = ? WHERE device_id = ? AND serial = ''`, v.Serial, koboName(v), id)
+		_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, name = ? WHERE device_id = ? AND serial = '' AND kobo_device_id IS NULL`, v.Serial, koboName(v), id)
 	}
 	return v, err
 }
@@ -239,6 +240,9 @@ type BrowserUnpairPlan struct {
 	// once retired, or "" if there was none ebook_sync could use.
 	RestoredFrom string `json:"restored_from"`
 	Endpoint     string `json:"endpoint"` // api_endpoint once unpaired
+	// DeviceID is the pairing that ends with this, if only the settings tell
+	// which one it is: the hub does not know the serial number of its Kobo.
+	DeviceID string `json:"device_id"`
 }
 
 // PlanBrowserUnpair works out how to put back the keys pairing changed in
@@ -283,12 +287,18 @@ func (h *Hub) PlanBrowserUnpair(k BrowserKobo, backups []BackupFile) (*BrowserUn
 		out.RestoredFrom = pairing.UsedBackupName(found[0].Name)
 	}
 	out.Endpoint, _ = pairing.GetKey(restored, pairing.Section, "api_endpoint")
-	return out, nil
+	if _, id := h.ConfStatus(k.Conf); id != "" {
+		// Once a second Kobo was refused there, this one can be either.
+		err = h.S.DB.QueryRow(`SELECT IIF(serial = '' AND NOT EXISTS (SELECT 1 FROM events WHERE device_id = ?1 AND kind = 'foreign_device'), device_id, '')
+			FROM devices WHERE device_id = ?1`, id).Scan(&out.DeviceID)
+	}
+	return out, err
 }
 
 // FinishBrowserUnpair records that the browser unpaired the Kobo with this
-// serial: its devices stop syncing with the hub.
-func (h *Hub) FinishBrowserUnpair(serial, restoredFrom string) error {
+// serial, and ends its pairings: those with the serial, and the one that
+// PlanBrowserUnpair named.
+func (h *Hub) FinishBrowserUnpair(serial, restoredFrom, deviceID string) error {
 	if h.Online == nil {
 		return errOffline
 	}
@@ -299,6 +309,9 @@ func (h *Hub) FinishBrowserUnpair(serial, restoredFrom string) error {
 		return fmt.Errorf("%q is not the name of a used pairing backup", restoredFrom)
 	}
 	if err := h.endPairings(serial, ""); err != nil {
+		return err
+	}
+	if err := gateway.RevokeDevice(h.S.DB, h.L.Now(), deviceID); err != nil {
 		return err
 	}
 	if restoredFrom == "" {

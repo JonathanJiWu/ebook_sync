@@ -137,6 +137,23 @@ async function shot(name, p, opts) {
   await (p || page).screenshot({ path: path.join(OUT, `${name}.png`), ...(opts || {}) });
 }
 
+// plugIn copies the fake Kobo's files into the browser's file system.
+async function plugIn() {
+  const files = Object.fromEntries(KOBO_FILES.map((rel) => [rel, fs.readFileSync(path.join(dirs.vol, rel)).toString("base64")]));
+  await page.evaluate(async (files) => {
+    const root = await navigator.storage.getDirectory();
+    const vol = await root.getDirectoryHandle("KOBOeReader", { create: true });
+    for (const [rel, b64] of Object.entries(files)) {
+      const parts = rel.split("/");
+      let dir = vol;
+      for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true });
+      const w = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
+      await w.write(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+      await w.close();
+    }
+  }, files);
+}
+
 // koboFiles lists the Kobo's settings folder in the browser's file system.
 function koboFiles() {
   return page.evaluate(async () => {
@@ -275,20 +292,7 @@ describe("ebook_sync online", () => {
   });
 
   it("pairs a Kobo from the browser", async () => {
-    // The fake Kobo's files, in the browser's file system.
-    const files = Object.fromEntries(KOBO_FILES.map((rel) => [rel, fs.readFileSync(path.join(dirs.vol, rel)).toString("base64")]));
-    await page.evaluate(async (files) => {
-      const root = await navigator.storage.getDirectory();
-      const vol = await root.getDirectoryHandle("KOBOeReader", { create: true });
-      for (const [rel, b64] of Object.entries(files)) {
-        const parts = rel.split("/");
-        let dir = vol;
-        for (const p of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(p, { create: true });
-        const w = await (await dir.getFileHandle(parts.at(-1), { create: true })).createWritable();
-        await w.write(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-        await w.close();
-      }
-    }, files);
+    await plugIn();
     await chooseKobo("Syncs with the Kobo store");
     const vol = page.locator(".vol");
     assert.match(await vol.textContent(), /Kobo Libra 2/);
@@ -523,6 +527,39 @@ describe("ebook_sync online", () => {
     assert.ok(names.some((n) => /\.ebsync-unpair-\d{8}T\d{6}Z$/.test(n)), `the copy of the paired file: ${names}`);
     await page.locator("#device-chip", { hasText: "No Kobo paired yet" }).waitFor();
     await shot("05-unpaired", page, { fullPage: true });
+  });
+
+  it("gives each Kobo that is set up by hand a line of its own", async () => {
+    await page.click("text=Change the setting by hand instead");
+    const shown = page.locator(".manual-out .ins");
+    const line = async () => (await shown.textContent()).replace("New line: ", "");
+    await page.click("text=Show the line to type in");
+    await shown.waitFor();
+    const first = await line();
+    assert.match(first, /^api_endpoint=http.*\/kobo\/[A-Za-z0-9_-]{43}$/);
+    const text = await page.locator(".manual-out").innerText();
+    assert.match(text, /do not type it into another Kobo/);
+    assert.match(text, /change the line back to api_endpoint=https:\/\/storeapi\.kobo\.com\. If the Kobo synced with another server before/);
+    await accessible(page, "a line to type in");
+    await page.click("text=Show a line for another Kobo");
+    await until(async () => (await line()) !== first, 5000, "another line");
+
+    // The person types the second one into a Kobo that is new here, and it
+    // syncs. Its serial number is not known.
+    const file = (...rel) => path.join(dirs.vol, ".kobo", ...rel);
+    fs.writeFileSync(file("version"), fs.readFileSync(file("version"), "utf8").replace(/^\w+/, "N418000000043"));
+    fs.writeFileSync(file("Kobo", "Kobo eReader.conf"), stockConf.replace(/^api_endpoint=.*$/m, await line()));
+    await kobo("-state", path.join(tmp, "second.json"), "sync");
+    await page.locator("#device-chip", { hasText: "Last Sync" }).waitFor();
+    // The browser finds that line in the Kobo's settings, and can end it.
+    await plugIn();
+    await page.click("text=Re-pair or unpair over USB");
+    await chooseKobo("Paired with this server");
+    await page.locator(".vol").locator("text=Unpair").click();
+    await page.click("#confirm-ok");
+    await page.locator(".success", { hasText: "Unpaired" }).waitFor();
+    await page.locator("#device-chip", { hasText: "No Kobo paired yet" }).waitFor();
+    assert.equal((await koboFiles())["Kobo eReader.conf"], stockConf);
   });
 
   it("works on a phone", async () => {

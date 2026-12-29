@@ -239,7 +239,7 @@ accounts get a 30-day trial with $5 of credit. See [Railway pricing](https://rai
 
 With another browser, open *Change the setting by hand instead*: it shows the line to type into
 `.kobo/Kobo/Kobo eReader.conf` in a plain text editor (save a copy of the file first). That line
-is the Kobo's key to your library: do not share it.
+is the Kobo's key to your library: do not share it. Each Kobo needs a line of its own.
 
 To unpair, click **Re-pair or unpair over USB** on the Kobo's card, choose the Kobo again and
 click **Unpair**: the page puts back the line from the oldest copy. By hand, set the line back to

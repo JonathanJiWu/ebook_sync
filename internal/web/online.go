@@ -511,12 +511,13 @@ func (s *Server) koboUnpairDone(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Serial       string `json:"serial"`
 		RestoredFrom string `json:"restored_from"`
+		DeviceID     string `json:"device_id"`
 	}
 	if err := readJSON(r, 1<<16, &in); err != nil {
 		fail(w, err)
 		return
 	}
-	if err := s.H.FinishBrowserUnpair(in.Serial, in.RestoredFrom); err != nil {
+	if err := s.H.FinishBrowserUnpair(in.Serial, in.RestoredFrom, in.DeviceID); err != nil {
 		fail(w, err)
 		return
 	}

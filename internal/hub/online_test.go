@@ -275,7 +275,7 @@ func TestBrowserPairSyncUnpair(t *testing.T) {
 	if fmt.Sprint(up.Retire) != fmt.Sprint([]Rename{{oldest, pairing.UsedBackupName(oldest)}, {newer, pairing.UsedBackupName(newer)}}) {
 		t.Errorf("retire %v", up.Retire)
 	}
-	if err := h.FinishBrowserUnpair("N418000000042", up.RestoredFrom); err != nil {
+	if err := h.FinishBrowserUnpair("N418000000042", up.RestoredFrom, up.DeviceID); err != nil {
 		t.Fatal(err)
 	}
 	if live := liveDevices(t, h); len(live) != 0 {
@@ -297,7 +297,7 @@ func TestBrowserPairSyncUnpair(t *testing.T) {
 		{"N418000000042", "../../config.json"},
 		{"N418000000042", pairing.ConfName + ".ebsync-20261201T120000Z"},
 	} {
-		if err := h.FinishBrowserUnpair(c[0], c[1]); err == nil {
+		if err := h.FinishBrowserUnpair(c[0], c[1], ""); err == nil {
 			t.Errorf("FinishBrowserUnpair(%q, %q) took it", c[0], c[1])
 		}
 	}
@@ -407,7 +407,7 @@ func TestOldPairingNotEnded(t *testing.T) {
 		"pair":                  pair,
 		"pair in the browser":   func() error { _, err := h.FinishBrowserPair(plan.DeviceID, ""); return err },
 		"unpair":                func() error { _, err := h.Unpair(v); return err },
-		"unpair in the browser": func() error { return h.FinishBrowserUnpair(v.Serial, "") },
+		"unpair in the browser": func() error { return h.FinishBrowserUnpair(v.Serial, "", "") },
 	} {
 		if err := f(); err == nil || !strings.Contains(err.Error(), "the disk is full") {
 			t.Errorf("%s: %v", name, err)
