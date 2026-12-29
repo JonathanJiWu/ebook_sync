@@ -334,6 +334,30 @@ func TestNumbers(t *testing.T) {
 			}
 		}
 	}
+	// Twelve chapters that end and begin in unusual ways.
+	odd := func(text, start, end string, numbers ...int) string {
+		var b strings.Builder
+		for i := range 12 {
+			n := i + 1
+			if numbers != nil {
+				n = numbers[i]
+			}
+			fmt.Fprintf(&b, "%d\n\n", n)
+			if i%2 == 1 {
+				b.WriteString(start)
+			}
+			b.WriteString(text)
+			if i%2 == 0 {
+				b.WriteString(end)
+			}
+		}
+		return b.String()
+	}
+	twelve := strings.Fields("1 2 3 4 5 6 7 8 9 10 11 12")
+	chinese := strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。\n\n", 40)
+	thai := strings.Repeat("เช้าวันนั้นเรือออกจากท่าแล้วเขาก็เดินกลับบ้านตามทางเดินริมทะเลกับน้องชายของเขาที่มารออยู่ตั้งแต่เมื่อคืน\n\n", 16)
+	cut := "的灯光。" + chinese + "他慢慢地走过了那条小路，看见远处\n\n" // begins and ends inside a sentence
+
 	for _, c := range []struct {
 		name, text     string
 		labels         []string // in the table of contents
@@ -345,6 +369,12 @@ func TestNumbers(t *testing.T) {
 		{"chapters that begin again in the second part", "Part One\n\n" + numbered(1, chapter) + "Part Two\n\n" + numbered(1, chapter),
 			strings.Split("Part One|1|2|3|4|5|6|7|8|9|10|11|12|Part Two|1|2|3|4|5|6|7|8|9|10|11|12", "|"), 26, 0, 0},
 		{"two chapters", "1\n\n" + chapter + "2\n\n" + chapter, []string{"1", "2"}, 2, 0, 0},
+		{"chapters that end with a name", odd(chapter, "", "Your loving friend, Margaret\n\n"), twelve, 12, 0, 0},
+		{"chapters that begin in the middle", odd(chapter, "and so it went on. ", ""), twelve, 12, 0, 0},
+		{"chapters with prime numbers", odd(chapter, "", "", 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37), strings.Fields("2 3 5 7 11 13 17 19 23 29 31 37"), 12, 0, 0},
+		{"Chinese chapters, to be continued", odd(chinese, "", "未完待续\n\n"), twelve, 12, 0, 0},
+		{"Thai chapters, without full stops", odd(thai, "", ""), twelve, 12, 0, 0},
+		{"Chinese pages", odd(cut, "", ""), []string{"Part 1"}, 0, 0, 12},
 		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
 		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
 		{"pages in chapters", scanned, roman, 12, 0, 32},

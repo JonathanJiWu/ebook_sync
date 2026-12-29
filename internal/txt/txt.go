@@ -367,7 +367,7 @@ func layoutOf(text string) layout {
 type numbers struct {
 	count  int
 	last   int
-	steps  int  // those that follow on the one before, or begin again at 1
+	steps  int  // those that are higher than the one before, or begin again at 1
 	inside int  // those that stand inside a sentence
 	long   int  // those that a chapter follows
 	open   bool // the text goes on that follows the last one
@@ -379,7 +379,7 @@ const minChapter = 1500
 
 func (s *numbers) add(n, at int) {
 	s.end(at)
-	if s.count == 0 || n == 1 || n > s.last && n <= s.last+3 {
+	if s.count == 0 || n == 1 || n > s.last {
 		s.steps++
 	}
 	s.count++
@@ -410,8 +410,8 @@ func (s *numbers) are() kind {
 func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	l.arabic, l.roman = number, number
 	var arabic, roman numbers
-	var asked *numbers // the text is not known yet that follows its last one
-	at, before := 0, ""
+	var asked *numbers  // the text is not known yet that follows its last one
+	at, before := 0, "" // before: the end of the text before
 	l.walk(text, func(p part) bool {
 		switch p.kind {
 		case sceneBreak:
@@ -436,7 +436,9 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			for _, line := range p.lines {
 				at += utf8.RuneCountInString(line)
 			}
-			before = p.lines[len(p.lines)-1]
+			if before = p.lines[len(p.lines)-1]; len(p.lines) == 1 && columns(before, 20) < 20 {
+				before = "" // a name below a letter, or "To be continued": it ends here
+			}
 		}
 		return true
 	})
@@ -452,10 +454,12 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 }
 
 // insideSentence reports whether a sentence goes on from one line to another.
+// In Thai, Lao and Khmer nothing marks its end.
 func insideSentence(before, after string) bool {
 	last, _ := utf8.DecodeLastRuneInString(before)
 	next, _ := utf8.DecodeRuneInString(after)
-	return unicode.IsLetter(last) || strings.ContainsRune(",;-，、；", last) || unicode.IsLower(next)
+	open := unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
+	return open && !unicode.IsUpper(next)
 }
 
 // numberOf returns the number that a line consists of, or 0.
