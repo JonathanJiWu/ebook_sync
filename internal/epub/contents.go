@@ -207,7 +207,7 @@ func (b *Book) leadsTo(target string, inSpine map[string]bool, places map[string
 func tidyContents(entries []TOCEntry, depth int, lead func(target string) string) []TOCEntry {
 	var out []TOCEntry
 	for _, e := range entries {
-		e.Label = Shorten(NormalizeText(e.Label), maxLabel)
+		e.Label = Shorten(tidyLabel(e.Label), maxLabel)
 		e.Target = lead(e.Target)
 		e.Children = tidyContents(e.Children, min(depth+1, maxContentsDepth), lead)
 		if e.Target == "" && len(e.Children) > 0 {
@@ -319,40 +319,34 @@ func (b *Book) navEntries() []TOCEntry {
 			return nil
 		}
 		dir := dirOf(it.Path)
-		var list func(ol *html.Node) []TOCEntry
-		list = func(ol *html.Node) []TOCEntry {
-			var out []TOCEntry
-			for li := ol.FirstChild; li != nil; li = li.NextSibling {
-				if li.Type != html.ElementNode || li.Data != "li" {
-					continue
-				}
-				var e TOCEntry
-				for c := li.FirstChild; c != nil; c = c.NextSibling {
-					if c.Type != html.ElementNode {
-						continue
+		// The standard wants a list of links, or of names with a list below
+		// them. Some books have boxes around these, or the name beside the link.
+		var read func(n *html.Node, e *TOCEntry, linked *bool) // linked: the name is that of a link
+		read = func(n *html.Node, e *TOCEntry, linked *bool) {
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				switch {
+				case c.Type == html.TextNode && !*linked && len(e.Label) < 4*maxLabel:
+					e.Label += c.Data
+				case c.Type == html.ElementNode && c.Data == "li":
+					var below TOCEntry
+					read(c, &below, new(bool))
+					e.Children = append(e.Children, below)
+				case c.Type == html.ElementNode && c.Data == "a" && !*linked:
+					label, target := textOf(c), targetOf(dir, it.Path, attr(c, "href"))
+					if *linked = cleanText(label) != ""; *linked {
+						e.Label = label
 					}
-					switch c.Data {
-					case "a":
-						e.Label = textOf(c)
-						e.Target = targetOf(dir, it.Path, attr(c, "href"))
-					case "span":
-						if e.Label == "" {
-							e.Label = textOf(c)
-						}
-					case "ol":
-						e.Children = list(c)
+					if *linked || e.Target == "" {
+						e.Target = target
 					}
+				default:
+					read(c, e, linked)
 				}
-				out = append(out, e)
-			}
-			return out
-		}
-		for c := nav.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type == html.ElementNode && c.Data == "ol" {
-				return list(c)
 			}
 		}
-		return nil
+		var top TOCEntry
+		read(nav, &top, new(bool))
+		return top.Children
 	}
 	return nil
 }

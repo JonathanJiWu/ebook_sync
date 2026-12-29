@@ -3,6 +3,7 @@ package epub
 import (
 	"bytes"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/pgaskin/kepubify/_/html/golang.org/x/net/html"
@@ -12,12 +13,12 @@ import (
 	"golang.org/x/text/transform"
 )
 
-var xmlEncodingRE = regexp.MustCompile(`(?i)^\s*<\?xml[^>]*encoding\s*=\s*["']([A-Za-z0-9._:-]+)["']`)
+var xmlEncodingRE = regexp.MustCompile(`(?i)<\?xml[^>]*encoding\s*=\s*["']([A-Za-z0-9._:-]+)["']`)
 
 // ToUTF8 converts a markup document to UTF-8. It goes by the mark at its
-// start, by what its first line or a <meta> tag says, and by its letters,
-// because many documents say what they are not. It reports the encoding, and
-// how many letters were not in it.
+// start, then by its letters, because many documents say what they are not,
+// and then by what its first line or a <meta> tag says. It reports the
+// encoding, and how many letters were not in it.
 func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
 	if order, ok := utf16Order(b); ok {
 		text, _, err = transform.Bytes(unicode.UTF16(order, unicode.UseBOM).NewDecoder(), b)
@@ -28,16 +29,18 @@ func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
 		return b, "utf-8", 0, nil
 	}
 	name := ""
-	if m := xmlEncodingRE.FindSubmatch(b); m != nil {
+	if m := xmlEncodingRE.FindSubmatch(b[:min(len(b), 1024)]); m != nil {
 		_, name = charset.Lookup(string(m[1]))
 	}
 	if name == "" || name == "utf-8" {
 		_, name, _ = charset.DetermineEncoding(b, "") // a <meta> tag, or windows-1252
 	}
-	if name == "utf-8" || name == "windows-1252" {
-		if text, odd := mostlyUTF8(b); text != nil {
-			return text, "utf-8", odd, nil
-		}
+	plain := name == "utf-8" || name == "windows-1252" // what a document says that does not know
+	text, good, odd := mostlyUTF8(b)
+	if good >= odd && plain || good >= 10*odd {
+		return text, "utf-8", odd, nil
+	}
+	if plain {
 		name = "windows-1252"
 	}
 	enc, _ := charset.Lookup(name)
@@ -58,11 +61,11 @@ func utf16Order(b []byte) (order unicode.Endianness, ok bool) {
 }
 
 // mostlyUTF8 decodes a text that is in UTF-8, but not everywhere. Its odd
-// letters are nearly always those of windows-1252. If most letters are odd, it
-// returns nil: then all are, and those that look like UTF-8 do so by chance.
-func mostlyUTF8(b []byte) (text []byte, odd int) {
+// letters are nearly always those of windows-1252. If there are more of them
+// than good ones, then all are odd, and those that look like UTF-8 do so by
+// chance: of a Japanese text, that can be one in four.
+func mostlyUTF8(b []byte) (text []byte, good, odd int) {
 	text = make([]byte, 0, len(b)+len(b)/8)
-	good := 0
 	for len(b) > 0 {
 		r, n := utf8.DecodeRune(b)
 		if r == utf8.RuneError && n == 1 {
@@ -74,10 +77,7 @@ func mostlyUTF8(b []byte) (text []byte, odd int) {
 		text = utf8.AppendRune(text, r)
 		b = b[n:]
 	}
-	if good < odd {
-		return nil, 0
-	}
-	return text, odd
+	return text, good, odd
 }
 
 // A page can declare entities of its own, in brackets in its document type.
@@ -104,7 +104,8 @@ func ownEntities(page []byte) []byte {
 	values := map[string][]byte{}
 	for _, e := range entityRE.FindAllSubmatch(list, -1) {
 		ref := "&" + string(e[1]) + ";"
-		if _, ok := values[ref]; !ok && html.UnescapeString(ref) == ref { // the first one counts
+		// HTML would leave the end of a name that it does not know.
+		if _, ok := values[ref]; !ok && strings.HasSuffix(html.UnescapeString(ref), ";") { // the first one counts
 			// A quote must not end the attribute that it lands in.
 			value := bytes.ReplaceAll(append(e[2], e[3]...), []byte(`"`), []byte("&#34;"))
 			values[ref] = bytes.ReplaceAll(value, []byte("'"), []byte("&#39;"))

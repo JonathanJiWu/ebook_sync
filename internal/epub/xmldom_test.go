@@ -40,6 +40,8 @@ func TestParseXMLIsLenient(t *testing.T) {
 		"control characters":                 {"<a>one\x01\x1a two\x0bthree\x0cfour\uFFFE</a>", "one two three four"},
 		"CDATA between text":                 {`<a>one <![CDATA[<two>]]> three</a>`, "one <two> three"},
 		"an entity of HTML":                  {`<a>x&nbsp;y</a>`, "x\u00a0y"},
+		"a comment before the declaration":   {enc(charmap.ISO8859_2.NewEncoder(), "<!-- made by x -->\n<?xml version=\"1.1\" encoding=\"ISO-8859-2\"?><a>ł été</a>"), "ł été"},
+		"references to old separators":       {`<a>one&#12;two&#x0B;three&#1;</a>`, "one two three"},
 		"comments that end in dashes":        {`<a>x<!-- a -- b ---><!-- c - --><!-----></a>`, "x"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -36,6 +36,8 @@ func TestOddPackageDocuments(t *testing.T) {
 		"a second document after":              {`</package>`, `</package><package version="3.0"/>`},
 		"a stray end tag before":               {`<package`, `</meta><package`},
 		"a character that XML refuses":         {`Test Book`, `Test &#1;&#x0;&#xFFFF;&#99999999999;Book`},
+		"a form feed in place of a space":      {`Test Book`, `Test&#12;Book`},
+		"a comment before the declaration":     {`<?xml version="1.0" encoding="UTF-8"?>`, `<!-- made by x --><?xml version="1.0" encoding="ISO-8859-1"?>`},
 		"XML 1.1":                              {`<?xml version="1.0"`, `<?xml version="1.1"`},
 		"an instruction in capitals":           {`<manifest>`, `<?XML foo?><?a:b c?><manifest>`},
 	} {

@@ -42,6 +42,7 @@ const (
 	NSDC     = "http://purl.org/dc/elements/1.1/"
 	NSXHTML  = "http://www.w3.org/1999/xhtml"
 	NSEPUB   = "http://www.idpf.org/2007/ops"
+	NSNCX    = "http://www.daisy.org/z3986/2005/ncx/"
 	NSSVG    = "http://www.w3.org/2000/svg"
 	NSMathML = "http://www.w3.org/1998/Math/MathML"
 	NSXLink  = "http://www.w3.org/1999/xlink"
@@ -51,7 +52,7 @@ const (
 // wellKnown are prefixes that files use, and sometimes forget to declare.
 var wellKnown = map[string]string{
 	"opf": NSOPF, "dc": NSDC, "dcterms": "http://purl.org/dc/terms/", "xsi": "http://www.w3.org/2001/XMLSchema-instance",
-	"epub": NSEPUB, "xlink": NSXLink, "svg": NSSVG,
+	"epub": NSEPUB, "xlink": NSXLink, "svg": NSSVG, "ncx": NSNCX,
 }
 
 // Limits of an XML document: a package document, a table of contents, a list
@@ -63,10 +64,10 @@ const (
 	maxXMLDepth     = 256
 )
 
-// xmlDeclaration matches the first line of an XML document. What it says about
-// the encoding is no longer true after ToUTF8, and readers stop at a version
-// other than 1.0.
-var xmlDeclaration = regexp.MustCompile(`^\s*<\?xml\s[^<>]*\?>`)
+// xmlDeclaration matches the first line of an XML document, which sometimes has
+// a comment before it. What it says about the encoding is no longer true after
+// ToUTF8, and readers stop at a version other than 1.0.
+var xmlDeclaration = regexp.MustCompile(`<\?xml\s[^<>]*\?>`)
 
 // ParseXML parses an XML document leniently: HTML entities are allowed, other
 // encodings are converted to UTF-8, and what XML does not allow is left out:
@@ -87,7 +88,7 @@ func parseXML(data []byte, maxNodes int) (*XNode, error) {
 		return nil, err
 	}
 	text := dropCharRefs(tidyComments(xmlText(string(data))))
-	d := xml.NewDecoder(strings.NewReader(text[len(xmlDeclaration.FindString(text)):]))
+	d := xml.NewDecoder(strings.NewReader(xmlDeclaration.ReplaceAllString(text, "")))
 	d.Strict = false
 	d.Entity = xml.HTMLEntity
 	doc := &XNode{Kind: XDocument}
@@ -252,8 +253,8 @@ func (n *XNode) declare(prefix, ns string) {
 
 var charRefRE = regexp.MustCompile(`&#(?:[0-9]+|[xX][0-9a-fA-F]+);`)
 
-// dropCharRefs leaves out references to characters that XML does not allow,
-// such as "&#0;". Reading would stop there.
+// dropCharRefs does to references such as "&#0;" what xmlText does to the
+// characters. Reading would stop there.
 func dropCharRefs(s string) string {
 	return charRefRE.ReplaceAllStringFunc(s, func(ref string) string {
 		digits, base := ref[2:len(ref)-1], 10
@@ -261,8 +262,11 @@ func dropCharRefs(s string) string {
 			digits, base = digits[1:], 16
 		}
 		n, err := strconv.ParseUint(digits, base, 32)
-		if err != nil || n > unicode.MaxRune || n >= 0xD800 && n < 0xE000 || xmlText(string(rune(n))) == "" {
+		if err != nil || n > unicode.MaxRune || n >= 0xD800 && n < 0xE000 {
 			return ""
+		}
+		if c := string(rune(n)); xmlText(c) != c {
+			return xmlText(c)
 		}
 		return ref
 	})

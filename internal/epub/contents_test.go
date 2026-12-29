@@ -87,6 +87,8 @@ func TestContents(t *testing.T) {
 		"a picture":                 {ncxOf(navPoint("Map", "../p.png", "")), "Map > ebsync-page-p.xhtml\n"},
 		"pages": {strings.Replace(ncxOf(first), "</navMap>", `</navMap><pageList><navLabel><text>Pages</text></navLabel><pageTarget type="normal" value="1"><navLabel><text>1</text></navLabel><content src="../a.xhtml#top"/></pageTarget>`+
 			`<pageTarget><navLabel><text>2</text></navLabel><content src="gone.xhtml"/></pageTarget></pageList>`, 1), "One > a.xhtml\npages\n1 > a.xhtml#top\n"},
+		"a prefix, not declared":      {strings.NewReplacer("<?", "<?", "</", "</ncx:", "<", "<ncx:").Replace(strings.Replace(ncxOf(first), ` xmlns="http://www.daisy.org/z3986/2005/ncx/"`, "", 1)), "One > a.xhtml\n"},
+		"invisible characters":        {ncxOf(navPoint("می\u200cخواهم Ka\u00adpi\u200btel\ufeff 1", "../a.xhtml", "")), "می\u200cخواهم Kapitel 1 > a.xhtml\n"},
 		"nothing in it":               {ncxOf(""), "A > a.xhtml\nB > t/b%20c.xhtml\n"},
 		"no XML at all":               {"not found", "A > a.xhtml\nB > t/b%20c.xhtml\n"},
 		"nothing that leads anywhere": {ncxOf(navPoint("Gone", "gone.xhtml", "")), "A > a.xhtml\nB > t/b%20c.xhtml\n"},
@@ -96,6 +98,42 @@ func TestContents(t *testing.T) {
 				t.Errorf("read as\n%swant\n%s%s", toc, c.want, b.Files.Get("toc.ncx"))
 			}
 		})
+	}
+}
+
+// The list of contents of EPUB 3 is a page of the book. Not all are as strict
+// as the standard.
+func TestContentsOfEPUB3(t *testing.T) {
+	const want = "One\n Two\n Three\nPart\n Four\n"
+	for name, list := range map[string]string{
+		"as it should be":    `<ol><li><a href="a.xhtml">One</a><ol><li><a href="a.xhtml#2">Two</a></li><li><a href="a.xhtml#3">Three</a></li></ol></li><li><span>Part</span><ol><li><a href="a.xhtml#4">Four</a></li></ol></li></ol>`,
+		"in boxes":           `<div><div><ol><li><p><a href="a.xhtml">One</a></p><div><ol><li><b><a href="a.xhtml#2">Two</a></b></li><li><div><a href="a.xhtml#3">Three</a></div></li></ol></div></li><li><p><span>Part</span></p><section><ol><li><a href="a.xhtml#4">Four</a></li></ol></section></li></ol></div></div>`,
+		"without numbers":    `<ul><li><a href="a.xhtml">One</a><ul><li><a href="a.xhtml#2">Two</a></li><li><a href="a.xhtml#3">Three</a></li></ul></li><li>Part<ul><li><a href="a.xhtml#4">Four</a></li></ul></li></ul>`,
+		"a link beside it":   `<ol><li><a href="a.xhtml"></a><span>One</span><ol><li><a href="a.xhtml#2"><img src="p.png"/></a> Two</li><li><a href="a.xhtml#3"> </a><a href="a.xhtml#3">Three</a></li></ol></li><li><a>Part</a> of the book<ol><li><p>Four</p><a href="a.xhtml#4"></a></li></ol></li></ol>`,
+		"a number before it": `<ol><li><span></span><a href="a.xhtml">One</a><ol><li><a href="a.xhtml#2">Two</a></li><li><a href="a.xhtml#3">Three</a></li></ol></li><li><span>Part</span><a href="a.xhtml#4"></a><ol><li><a href="a.xhtml#4">Four</a></li></ol></li></ol>`,
+	} {
+		b, _ := finish(t, bookOf(t, opfOf("", `<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="n" href="n.xhtml" media-type="application/xhtml+xml" properties="nav"/>`, `<itemref idref="a"/>`), map[string]string{
+			"a.xhtml": `<html><body><h1>A</h1><p id="2">x</p><p id="3">x</p><p id="4">x</p></body></html>`,
+			"n.xhtml": `<html><body><nav epub:type="landmarks"><ol><li><a href="a.xhtml">Start</a></li></ol></nav><nav epub:type="toc"><h2>Contents</h2>` + list + `</nav></body></html>`,
+		}), true)
+		doc, err := ParseXML(b.Files.Get("toc.ncx"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		var show func(n *XNode, indent string)
+		show = func(n *XNode, indent string) {
+			for _, c := range n.Elements() {
+				if c.Is("", "navPoint") {
+					got += indent + c.Elements()[0].Text() + "\n"
+					show(c, indent+" ")
+				}
+			}
+		}
+		show(doc.Find("", "navMap"), "")
+		if got != want {
+			t.Errorf("%s: read as\n%swant\n%s", name, got, want)
+		}
 	}
 }
 

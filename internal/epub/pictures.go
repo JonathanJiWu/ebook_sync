@@ -22,7 +22,7 @@ const (
 // processImages checks every picture, converts formats the reader may not
 // display and scales very large ones down. What is no picture is left out.
 func (b *Book) processImages() error {
-	var redraw []*Item
+	var redraw, drawings []*Item
 	var pixels int64
 	for _, it := range b.Pkg.Items() {
 		data := b.Files.Get(it.Path)
@@ -30,11 +30,11 @@ func (b *Book) processImages() error {
 			continue // a chapter with a drawing in it is not an image
 		}
 		f := imaging.Sniff(data)
-		if !strings.HasPrefix(it.MediaType, "image/") && f == "" {
-			continue
+		if !strings.HasPrefix(it.MediaType, "image/") && f == "" || it.MediaType == "text/css" {
+			continue // a stylesheet can have a drawing in an address
 		}
-		if f == imaging.SVG || it.MediaType == "image/svg+xml" {
-			b.processDrawing(it, data)
+		if f == imaging.SVG || f == "" && it.MediaType == "image/svg+xml" {
+			drawings = append(drawings, it)
 			continue
 		}
 		w, h, err := b.measure(it, data)
@@ -55,11 +55,13 @@ func (b *Book) processImages() error {
 			if w, h, err = b.measure(it, tidy); err != nil {
 				return err
 			}
-			b.put(it.Path, tidy)
-			if mt := imaging.MediaType(f); mt != it.MediaType {
-				it.Node.Set("media-type", mt)
+			large := max(w, h) > MaxImageSide
+			if !large && hasDrawingName(it) {
+				b.rename(it, f)
 			}
-			if max(w, h) <= MaxImageSide {
+			b.put(it.Path, tidy)
+			it.Node.Set("media-type", imaging.MediaType(f))
+			if !large {
 				continue
 			}
 		case "":
@@ -75,7 +77,36 @@ func (b *Book) processImages() error {
 	for _, it := range redraw {
 		b.redraw(it)
 	}
+	// A drawing can show others. So it is their turn once all have their names.
+	for _, it := range drawings {
+		it.Node.Set("media-type", imaging.MediaType(imaging.SVG))
+		if !hasDrawingName(it) {
+			b.rename(it, imaging.SVG)
+		}
+	}
+	for _, it := range drawings {
+		b.processDrawing(it)
+	}
 	return nil
+}
+
+// hasDrawingName reports whether a reader takes the file for a drawing.
+func hasDrawingName(it *Item) bool { return strings.EqualFold(path.Ext(it.Path), ".svg") }
+
+// rename gives a picture a name that ends as its kind does. What refers to it
+// follows (localRef), so each picture gets one new name at most.
+func (b *Book) rename(it *Item, kind string) {
+	ext := map[string]string{imaging.JPEG: ".jpg", imaging.PNG: ".png", imaging.GIF: ".gif", imaging.SVG: ".svg"}[kind]
+	stem := strings.TrimSuffix(it.Path, path.Ext(it.Path))
+	name := stem + ext
+	for i := 2; b.Files.Taken(name); i++ {
+		name = stem + "-" + itoa(i) + ext
+	}
+	b.Files.Put(name, b.Files.Get(it.Path))
+	b.Files.Delete(it.Path)
+	b.renames[it.Path] = name
+	it.Node.Set("href", Relative(b.Pkg.Dir, name))
+	it.Path = name
 }
 
 // leaveOut takes a file out of the book and says why.
@@ -97,8 +128,8 @@ func (b *Book) measure(it *Item, data []byte) (w, h int, err error) {
 	return w, h, nil
 }
 
-func (b *Book) processDrawing(it *Item, data []byte) {
-	clean, removed, err := SanitizeSVG(data, dirOf(it.Path), b.renames)
+func (b *Book) processDrawing(it *Item) {
+	clean, removed, err := SanitizeSVG(b.Files.Get(it.Path), dirOf(it.Path), b.renames)
 	if err != nil {
 		b.leaveOut(it, "IMG-001", "Removed an SVG image that cannot be parsed (%v).", err)
 		return
@@ -113,7 +144,7 @@ func (b *Book) processDrawing(it *Item, data []byte) {
 func (b *Book) redraw(it *Item) {
 	img, f, err := imaging.Decode(b.Files.Get(it.Path))
 	if err != nil {
-		if b.checked[it.Path] {
+		if b.checked[it.Path] && !hasDrawingName(it) {
 			b.warn("IMG-003", it.Path, "The image %s is very large and could not be made smaller (%v). It may open slowly.", it.Path, err)
 		} else {
 			b.leaveOut(it, "IMG-003", "Left out the image %s because it is damaged (%v).", it.Path, err)
@@ -137,20 +168,13 @@ func (b *Book) redraw(it *Item) {
 	if max(w, h) > MaxImageSide {
 		b.info("IMG-005", it.Path, "Scaled %s down from %dx%d to fit %d pixels.", it.Path, w, h, MaxImageSide)
 	}
-	np := it.Path
 	if nf != f {
-		ext := map[string]string{imaging.JPEG: ".jpg", imaging.PNG: ".png"}[nf]
-		stem := strings.TrimSuffix(it.Path, path.Ext(it.Path))
-		np = stem + ext
-		for i := 2; b.Files.Taken(np); i++ {
-			np = stem + "-" + itoa(i) + ext
-		}
 		b.info("IMG-006", it.Path, "Converted %s to %s so the reader can display it.", it.Path, strings.ToUpper(nf))
-		b.Files.Delete(it.Path)
-		b.renames[it.Path] = np
-		it.Node.Set("href", Relative(b.Pkg.Dir, np))
 	}
-	b.put(np, out)
+	if nf != f || hasDrawingName(it) {
+		b.rename(it, nf)
+	}
+	b.put(it.Path, out)
 	it.Node.Set("media-type", imaging.MediaType(nf))
 }
 

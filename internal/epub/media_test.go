@@ -13,6 +13,7 @@ import (
 	_ "image/png"
 	"maps"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"runtime"
 	"slices"
@@ -77,6 +78,9 @@ func TestDamagedPictures(t *testing.T) {
 			data := bookOf(t, opfOf("", pageItem+`<item id="a" href="`+c.file+`" media-type="image/png"/>`, pageRef),
 				map[string]string{"c.xhtml": `<html><body><p>x<img src="` + c.file + `" alt="A boat"/>y</p></body></html>`, c.file: c.data})
 			b, pkg := finish(t, data, true)
+			if it := pkg.ItemByPath(c.file); c.want == same && it != nil && it.MediaType != http.DetectContentType([]byte(c.data)) {
+				t.Errorf("it is listed as %s", it.MediaType)
+			}
 			got := gone
 			switch d := b.Files.Get(c.file); {
 			case string(d) == c.data && b.Files.Has(c.file):
@@ -100,6 +104,48 @@ func TestDamagedPictures(t *testing.T) {
 				t.Errorf("findings %q, want %q", codes, c.code)
 			}
 		})
+	}
+}
+
+// TestPictureNames: readers take a file for a drawing if its name ends in .svg,
+// and only then. What shows a picture follows it to its new name.
+func TestPictureNames(t *testing.T) {
+	bmp := func(w, h int) string {
+		b := binary.LittleEndian.AppendUint32([]byte("BM"), uint32(54+w*h*4))
+		for _, v := range []int{0, 54, 40, w, h, 1 | 32<<16, 0, 0, 0, 0, 0, 0} {
+			b = binary.LittleEndian.AppendUint32(b, uint32(v))
+		}
+		return string(b) + strings.Repeat("\x10\x20\x30\xff", w*h)
+	}
+	const drawing = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="pic.bmp"/><image xlink:href="b.svg"/><image xlink:href="large.svg"/></svg>`
+	b, pkg := finish(t, bookOf(t, opfOf("", pageItem+
+		`<item id="a" href="i/a.png" media-type="image/png"/>`+
+		`<item id="b" href="i/b.svg" media-type="image/svg+xml"/>`+
+		`<item id="c" href="i/b.png" media-type="image/png"/>`+
+		`<item id="l" href="i/large.svg" media-type="image/svg+xml"/>`+
+		`<item id="p" href="i/pic.bmp" media-type="image/bmp"/>`, pageRef), map[string]string{
+		"c.xhtml":     `<html><body><p>x<img src="i/a.png"/><img src="i/b.svg"/><img src="i/b.png"/></p></body></html>`,
+		"i/a.png":     drawing,
+		"i/b.svg":     pngOf(t, 30, 40),
+		"i/b.png":     pngOf(t, 31, 40),
+		"i/large.svg": pngOf(t, 3300, 2),
+		"i/pic.bmp":   bmp(2, 3),
+	}), true)
+	for name, want := range map[string]string{
+		"i/a.svg": "image/svg+xml", "i/b-2.png": "image/png", "i/b.png": "image/png", "i/large.png": "image/png", "i/pic.png": "image/png",
+	} {
+		if it := pkg.ItemByPath(name); it == nil || it.MediaType != want || !b.Files.Has(name) {
+			t.Errorf("%s is listed as %+v", name, it)
+		}
+	}
+	if got := string(b.Files.Get("i/a.svg")); !strings.Contains(got, `"pic.png"`) || !strings.Contains(got, `"b-2.png"`) || !strings.Contains(got, `"large.png"`) {
+		t.Errorf("the drawing is %s", got)
+	}
+	if got := string(b.Files.Get("c.xhtml")); !strings.Contains(got, `"i/a.svg"`) || !strings.Contains(got, `"i/b-2.png"`) || !strings.Contains(got, `"i/b.png"`) {
+		t.Errorf("the page is %s", got)
+	}
+	if got := b.Files.Get("i/b-2.png"); string(got) != pngOf(t, 30, 40) {
+		t.Error("the pictures have changed places")
 	}
 }
 
@@ -177,6 +223,33 @@ func TestPicturesInAddresses(t *testing.T) {
 				t.Errorf("%s: %s lost the rest: %q", name, file, got)
 			}
 		}
+	}
+}
+
+// A picture that is a part of a page is not left out in silence. A background
+// is no loss.
+func TestLostPictureInPage(t *testing.T) {
+	webp := "data:image/webp;base64," + base64.StdEncoding.EncodeToString([]byte("RIFF\x20\x00\x00\x00WEBPVP8 "+junk(40)))
+	page := `<html><body><p>x<img src="` + webp + `"/><img src="` + webp + `"/><img src="http://example.com/a.png"/></p><p style="background: url(` + webp + `)">y</p></body></html>`
+	_, findings, err := SanitizeDoc("c.xhtml", []byte(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range findings {
+		got = append(got, f.Code+" "+string(f.Severity)+" "+strings.Join(strings.Fields(f.Message)[:3], " "))
+	}
+	if want := []string{"SAN-001 warn Removed 1 reference(s)", "SAN-002 info Removed 1 script,", "IMG-008 warn Left out 2"}; !slices.Equal(got, want) {
+		t.Errorf("it says %q, want %q", got, want)
+	}
+}
+
+// A stylesheet can have a drawing in an address. It is still a stylesheet.
+func TestDrawingInStylesheet(t *testing.T) {
+	css := `.x { background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>") } .y { color: blue }`
+	b, pkg := finish(t, bookOf(t, opfOf("", pageItem+`<item id="s" href="s.css" media-type="text/css"/>`, pageRef), map[string]string{"c.xhtml": onePage, "s.css": css}), true)
+	if got := string(b.Files.Get("s.css")); !strings.Contains(got, "color: blue") || strings.Contains(got, "svg") || pkg.ItemByPath("s.css") == nil {
+		t.Errorf("the stylesheet is %q: %+v", got, b.Findings)
 	}
 }
 

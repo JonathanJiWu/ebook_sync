@@ -118,6 +118,7 @@ type docSanitizer struct {
 	findings []model.Finding
 	remote   int
 	unsafe   int
+	lost     int // pictures in the page itself that cannot be used
 	nodes    int
 	depth    int
 	images   []string
@@ -172,6 +173,9 @@ func SanitizeDoc(zpath string, raw []byte, renames map[string]string) (*Doc, []m
 	}
 	if s.unsafe > 0 {
 		findings = append(findings, model.NewFinding("SAN-002", model.SevInfo, zpath, "Removed %d script, form, media or animation element(s) or attribute(s).", s.unsafe))
+	}
+	if s.lost > 0 {
+		findings = append(findings, model.NewFinding("IMG-008", model.SevWarn, zpath, "Left out %d picture(s) that this page holds itself: they are damaged, or of a kind that the Kobo cannot show.", s.lost))
 	}
 	switch {
 	case len(out) > XHTMLLargeBytes:
@@ -390,7 +394,11 @@ func (s *docSanitizer) element(n *html.Node) fate {
 	case name == "img", name == "image":
 		if src := imageSource(n, name); src != "" && !isLocalRef(src) {
 			if _, ok := dataImage(src); !ok {
-				s.removed(src)
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(src)), "data:image/") {
+					s.lost++
+				} else {
+					s.removed(src)
+				}
 				return drop
 			}
 		}
@@ -672,7 +680,7 @@ func extractText(doc *html.Node) ([]string, string) {
 			case atom.Script, atom.Style, atom.Head:
 				if n.DataAtom == atom.Head {
 					if t := findElement(n, atom.Title); t != nil {
-						title = NormalizeText(textOf(t))
+						title = tidyLabel(textOf(t))
 					}
 				}
 				return
@@ -682,7 +690,7 @@ func extractText(doc *html.Node) ([]string, string) {
 				cur.WriteByte(' ')
 			case atom.H1, atom.H2, atom.H3:
 				if heading == "" {
-					heading = NormalizeText(textOf(n))
+					heading = tidyLabel(textOf(n))
 				}
 			}
 		}

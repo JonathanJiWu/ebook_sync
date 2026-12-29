@@ -18,15 +18,25 @@ import (
 
 // NormalizeText is the ebsync-text-v1 normalization: NFC, invisible
 // characters removed, whitespace collapsed.
-func NormalizeText(s string) string {
+func NormalizeText(s string) string { return tidyText(s, false) }
+
+// tidyLabel is NormalizeText for the name of a chapter. It keeps the two
+// invisible characters that Persian and Hindi words are written with.
+func tidyLabel(s string) string { return tidyText(s, true) }
+
+func tidyText(s string, joiners bool) string {
 	s = norm.NFC.String(s)
 	var b strings.Builder
 	b.Grow(len(s))
 	space := false
 	for _, r := range s {
 		switch r {
-		case 0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xFFFD:
+		case 0x00AD, 0x200B, 0x2060, 0xFEFF, 0xFFFD:
 			continue
+		case 0x200C, 0x200D:
+			if !joiners {
+				continue
+			}
 		}
 		if unicode.IsSpace(r) {
 			space = true

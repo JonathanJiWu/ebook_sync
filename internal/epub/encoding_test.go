@@ -48,6 +48,12 @@ func TestWrongEncoding(t *testing.T) {
 		{"UTF-8 with odd letters that says nothing", page("", "", text+odd), text + " café “x”", []string{"EPUB-030"}},
 		{"UTF-8 with odd letters that says Latin-1", page(latinSays, "", text+odd), text + " café “x”", []string{"EPUB-030"}},
 		{"as many odd letters as others", page(utf8Says, "", "é caf\xe9"), "é café", []string{"EPUB-030"}},
+		{"UTF-8 with an odd letter, and an old meta tag", page(utf8Says, `<meta http-equiv="Content-Type" content="text/html; charset=gb2312"/>`, "他慢慢地走过了那条小路，看见远处的灯光。\xe9"), "他慢慢地走过了那条小路，看见远处的灯光。é", []string{"EPUB-030"}},
+		{"UTF-8 with an odd letter, and only an old meta tag", page("", `<meta charset="windows-1251"/>`, "Все счастливые семьи похожи друг на друга.\xe9"), "Все счастливые семьи похожи друг на друга.é", []string{"EPUB-030"}},
+		{"UTF-8 with an odd letter that says Latin-2", page(`<?xml version="1.0" encoding="iso-8859-2"?>`, "", "Zażółć gęślą jaźń, powiedział.\xe9"), "Zażółć gęślą jaźń, powiedział.é", []string{"EPUB-030"}},
+		{"Russian that says so in a meta tag only", in(charmap.Windows1251, page("", `<meta charset="windows-1251"/>`, "Все «счастливые» семьи")), "Все «счастливые» семьи", []string{"EPUB-012"}},
+		{"Polish that says so in a meta tag only", in(charmap.ISO8859_2, page(utf8Says, `<meta charset="iso-8859-2"/>`, "Zażółć gęślą jaźń")), "Zażółć gęślą jaźń", []string{"EPUB-012"}},
+		{"Japanese that says so in a meta tag only", in(japanese.ShiftJIS, page(utf8Says, `<meta charset="shift_jis"/>`, "つつじのつぼみがひとつ")), "つつじのつぼみがひとつ", []string{"EPUB-012"}},
 		{"Japanese that says so", in(japanese.EUCJP, page(`<?xml version="1.0" encoding="EUC-JP"?>`, "", "そのところにいたのは")), "そのところにいたのは", []string{"EPUB-012"}},
 		{"Chinese that says so in a meta tag only", in(simplifiedchinese.GBK, page(utf8Says, `<meta http-equiv="Content-Type" content="text/html; charset=gb2312"/>`, "中文书")), "中文书", []string{"EPUB-012"}},
 		{"UTF-16 without a mark", in(unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM), page(`<?xml version="1.0" encoding="utf-16"?>`, "", text)), text, []string{"EPUB-012"}},
@@ -83,12 +89,13 @@ func TestOwnEntities(t *testing.T) {
 	for name, c := range map[string]struct {
 		subset, text, want string
 	}{
-		"a character":               {`<!ENTITY D "&#8212;">`, "x", "x"},
-		"words, and hexadecimal":    {`<!ENTITY D '&#x2014;'> <!ENTITY who "Ada &#38; Bo">`, "&who; [1]> it's", "Ada & Bo [1]> it's"},
-		"brackets inside":           {`<!-- it's ]> --> <!ENTITY D "&#8212;"> <!ENTITY end ']>'>`, "&end;", "]>"},
-		"declared twice":            {`<!ENTITY D "&#8212;"> <!ENTITY D "no">`, "x", "x"},
-		"a name that HTML knows":    {`<!ENTITY D "&#8212;"> <!ENTITY eacute "no"> <!ENTITY lt "&#38;#60;">`, "&eacute;&lt;", "é<"},
-		"files, markup and nesting": {`<!ENTITY D "&#8212;"> <!ENTITY f SYSTEM "file:///etc/passwd"> <!ENTITY m "<b>no</b>"> <!ENTITY n "&D;&D;"> <!ENTITY % p SYSTEM "http://example.com/a.dtd"> %p;`, "&f; &m; &n;", "&f; &m; &n;"},
+		"a character":                 {`<!ENTITY D "&#8212;">`, "x", "x"},
+		"words, and hexadecimal":      {`<!ENTITY D '&#x2014;'> <!ENTITY who "Ada &#38; Bo">`, "&who; [1]> it's", "Ada & Bo [1]> it's"},
+		"brackets inside":             {`<!-- it's ]> --> <!ENTITY D "&#8212;"> <!ENTITY end ']>'>`, "&end;", "]>"},
+		"declared twice":              {`<!ENTITY D "&#8212;"> <!ENTITY D "no">`, "x", "x"},
+		"a name that HTML knows":      {`<!ENTITY D "&#8212;"> <!ENTITY eacute "no"> <!ENTITY lt "&#38;#60;">`, "&eacute;&lt;", "é<"},
+		"a name that begins like one": {`<!ENTITY D "&#8212;"> <!ENTITY copyright "© 2020"> <!ENTITY notes "ff.">`, "&copyright; &notes;", "© 2020 ff."},
+		"files, markup and nesting":   {`<!ENTITY D "&#8212;"> <!ENTITY f SYSTEM "file:///etc/passwd"> <!ENTITY m "<b>no</b>"> <!ENTITY n "&D;&D;"> <!ENTITY % p SYSTEM "http://example.com/a.dtd"> %p;`, "&f; &m; &n;", "&f; &m; &n;"},
 	} {
 		d := checkChapter(t, `<?xml version="1.0"?>`+"\n<!-- a page -->\n"+doctype+" [\n"+c.subset+"\n]\n"+page+c.text+end)
 		if want := []string{"a — b", c.want}; !slices.Equal(d.Paragraphs, want) || d.Title != "T —" || len(d.Styles) != 1 || !strings.Contains(string(d.Bytes), `title="—"`) {
