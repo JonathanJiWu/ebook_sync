@@ -355,12 +355,16 @@ func TestNumbers(t *testing.T) {
 	longBelow := func(n int) string { return strconv.Itoa(n) + "\n\n" + longTitle }
 	longAbove := func(n int) string { return longTitle + "\n\n" + strconv.Itoa(n) }
 	twoAbove := func(n int) string { return "INES CALDER\n\nTHE LAMP\n\n" + strconv.Itoa(n) }
-	unreadable := func(n int) string {
-		if n%3 == 0 {
-			return twoAbove(n)
+	// Two of three titles are unreadable.
+	unreadable := func(layout string) func(n int) string {
+		return func(n int) string {
+			const noise = "|!lI.,;:'/~^<>()[]{}#&%$@=+|!lI.,;:'/~^<>()"
+			first, second := noise[n*7%26:][:9], noise[n*11%26:][:12]
+			if n%3 == 0 {
+				first, second = "INES CALDER", "THE LAMP"
+			}
+			return strings.NewReplacer("A", first, "B", second, "N", strconv.Itoa(n)).Replace(layout)
 		}
-		const noise = "|!lI.,;:'/~^<>()[]{}#&%$@=+|!lI.,;:'/~^<>()"
-		return noise[n*7%26:][:9] + "\n\n" + noise[n*11%26:][:12] + "\n\n" + strconv.Itoa(n)
 	}
 	// Three titles on each page. One of them is misread, in turns.
 	oneMisread := func(misread func(title string, n int) string) string {
@@ -452,29 +456,69 @@ func TestNumbers(t *testing.T) {
 	}
 	english := strings.Fields("the lamp burned low over grey water while somebody walked up and down on a pier and waited for boats")
 	signs := strings.Split("他慢慢地走过了那条小路看见远处的灯光海上的风越来越大", "")
+	inLines := func(text string, lines, width int) (out []string) {
+		for line := range slices.Chunk([]rune(text)[:lines*width-1], width) {
+			out = append(out, string(line))
+		}
+		out[lines-1] += "。"
+		return out
+	}
 	airy, dense, airyChinese := "", "", ""
 	for i := range 12 {
 		text := prose(english, " ", ".", i, 30)
 		airy += fmt.Sprintf("%d\n\n", i+1) + strings.ReplaceAll(wrap(text, 60, ""), "\n", "\n\n")
 		dense += fmt.Sprintf("%d\n", i+1) + wrap(text, 36, "")
 		airyChinese += fmt.Sprintf("%d\n\n", i+1)
-		for line := range slices.Chunk([]rune(prose(signs, "", "。", i, 100))[:60*26], 26) {
-			airyChinese += string(line) + "\n\n"
-		}
-		airyChinese += "欲知后事如何，且听下回分解。\n\n" // as in every chapter of a classic novel
+		airyChinese += strings.Join(inLines(prose(signs, "", "。", i, 100), 60, 26), "\n\n")
+		airyChinese += "\n\n欲知后事如何，且听下回分解。\n\n" // as in every chapter of a classic novel
 	}
+	oneLine := "" // of a text on each page
+	for i, line := range strings.Split(wrap(prose(english, " ", ".", 1, 5), 36, ""), "\n")[:12] {
+		oneLine += fmt.Sprintf("%d\n\n%s\n\n", i+1, line)
+	}
+	// Twelve chapters without empty lines. The first line of each paragraph is indented,
+	// and the last one is long, too. The number stands above each chapter, or below
+	// every page of 30 lines, alone or with a title above it.
+	solid := func(title string, paragraph func(seed int) []string) (chapters, pages, titled string) {
+		lines := 0
+		for i := range 12 {
+			chapters += fmt.Sprintf("%d\n", i+1)
+			for j := range 8 {
+				for _, line := range paragraph(100*i + j) {
+					chapters += line + "\n"
+					pages += line + "\n"
+					titled += line + "\n"
+					if lines++; lines%30 == 0 {
+						pages += fmt.Sprintf("%d\n", lines/30)
+						titled += fmt.Sprintf("%s\n%d\n", title, lines/30)
+					}
+				}
+			}
+		}
+		return chapters, pages, titled
+	}
+	solidChapters, solidPages, solidTitled := solid("THE LAMP", func(seed int) []string {
+		lines := strings.Split(wrap(prose(english, " ", ".", seed, 9), 60, "    "), "\n")[:7]
+		lines[6] = strings.TrimSuffix(lines[6], ".") + "."
+		return lines
+	})
+	solidChinese, solidChinesePages, solidChineseTitled := solid("海上的灯光", func(seed int) []string {
+		return inLines("　　"+prose(signs, "", "。", seed, 24), 7, 36)
+	})
 	cut := "" // every second page ends inside a sentence
 	for i, n := range []rune("一二三四五六七八九十百千") {
 		cut += fmt.Sprintf("%d\n\n%s%s他慢慢地走过了那条小路，看见远处的第%c座%s\n\n", i+1, []string{"", "的灯光。"}[i%2], chinese, n, []string{"", "灯光。"}[i%2])
 	}
-	narrow := "" // pages with lines of 22 signs
+	narrow, brackets := "", "" // pages with lines of 22 signs
 	for i := range 12 {
 		page := []rune(strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。", 16)[3*7*i:])
 		narrow += fmt.Sprintf("%d\n\n", i+1)
 		for line := range slices.Chunk(page[:22*26], 22) {
 			narrow += string(line) + "\n"
+			brackets += string(line) + "\n"
 		}
 		narrow += "\n"
+		brackets += fmt.Sprintf("\n《海上的灯光》\n\n%d\n\n", i+1)
 	}
 
 	for _, c := range []struct {
@@ -498,9 +542,17 @@ func TestNumbers(t *testing.T) {
 		{"chapters with an empty line after every line", airy, twelve, 12, 0, 0},
 		{"chapters in short lines, without empty lines", dense, twelve, 12, 0, 0},
 		{"Chinese chapters with an empty line after every line", airyChinese, twelve, 12, 0, 0},
+		{"chapters without empty lines, of paragraphs that end with a long line", solidChapters, twelve, 12, 0, 0},
+		{"Chinese chapters without empty lines, of paragraphs that end with a long line", solidChinese, twelve, 12, 0, 0},
+		{"Chinese chapters that all end with the same words", framed("海上的灯光还亮着。", chinese, "求推荐票，求收藏，求月票，请大家多多支持"), twelve, 12, 0, 0},
+		{"pages without empty lines", solidPages, []string{"Part 1"}, 0, 0, 0},
+		{"pages without empty lines, with a running title above the number", solidTitled, []string{"Part 1"}, 0, 0, 22},
+		{"Chinese pages without empty lines", solidChinesePages, []string{"Part 1"}, 0, 0, 0},
+		{"Chinese pages without empty lines, with a running title above the number", solidChineseTitled, []string{"Part 1"}, 0, 0, 22},
 		{"Chinese chapters, the first of which has no full stop at the end", framed("海上的灯光还亮着。", chinese, "他慢慢地走过了那条小路，看见远处的灯光，海上的风越来越大|||||||||||"), twelve, 12, 0, 0},
 		{"Chinese pages", cut, []string{"Part 1"}, 0, 0, 12},
 		{"Chinese pages of cut lines", narrow, []string{"Part 1"}, 0, 0, 12},
+		{"Chinese pages with a running title in brackets above the number", brackets, []string{"Part 1"}, 0, 0, 12},
 		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
 		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
 		{"pages in chapters", scanned(strconv.Itoa), roman, 12, 0, 32},
@@ -512,7 +564,8 @@ func TestNumbers(t *testing.T) {
 		{"pages with two running titles in turns", scanned(two), roman, 12, 0, 32},
 		{"pages with running titles on both sides", scanned(both), roman, 12, 0, 32},
 		{"pages with two lines above the number", scanned(twoAbove), roman, 12, 0, 32},
-		{"pages with two lines above the number, most of them unreadable", scanned(unreadable), roman, 12, 0, 32},
+		{"pages with two lines above the number, most of them unreadable", scanned(unreadable("A\n\nB\n\nN")), roman, 12, 0, 32},
+		{"pages with a line above and one below the number, most of them unreadable", scanned(unreadable("A\n\nN\n\nB")), roman, 12, 0, 32},
 		{"pages with three running titles, one of which has wrong letters", oneMisread(wrong), roman, 12, 0, 32},
 		{"pages with three running titles, one of which has no beginning", oneMisread(noStart), roman, 12, 0, 32},
 		{"pages with three running titles, one of which has no end", oneMisread(noEnd), roman, 12, 0, 32},
@@ -536,6 +589,7 @@ func TestNumbers(t *testing.T) {
 		{"chapters, two of which begin in the middle of a sentence", framed("|what nobody had seen before.||and so it went on.|||who it was.||and so it went on.|||", chapter,
 			"And then, at last, he saw|||||And she never told anybody|||||"), twelve, 12, 0, 0},
 		{"pages with one line each", pictures, []string{"Part 1"}, 0, 0, 12},
+		{"pages with one line of a text each", oneLine, []string{"Part 1"}, 0, 0, 12},
 		{"pages of uncut lines", uncut, []string{"Part 1"}, 0, 0, 24},
 		{"pages of talk", talk("“And number %d,” said the man with the"), []string{"Part 1"}, 0, 0, 12},
 		{"pages of talk, with a longer end", talk("“And number %d?”\n\nHe looked at all the boats there.\nThen he held up the one with the"), []string{"Part 1"}, 0, 0, 12},

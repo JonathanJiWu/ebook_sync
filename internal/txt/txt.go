@@ -410,13 +410,16 @@ func (s *numbers) are() kind {
 type titles [8][]rune
 
 // add reports whether a line is a running title: it is like one that the last
-// numbers had.
-func (t *titles) add(line string) bool {
+// numbers had, or even the same.
+func (t *titles) add(line string) (known, same bool) {
 	title := []rune(line)
-	known := slices.ContainsFunc(t[:], func(other []rune) bool { return alike(other, title) })
+	for _, other := range t {
+		known = known || alike(other, title)
+		same = same || slices.Equal(other, title)
+	}
 	copy(t[1:], t[:])
 	t[0] = title
-	return known
+	return known, same
 }
 
 // alike reports whether two lines have two of three letters in common, because
@@ -461,10 +464,15 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			asked.add(n, at)
 			above = append(above[:0], end)
 			for _, line := range alone {
-				if !running.add(line) {
+				known, same := running.add(line)
+				if !known {
 					above = above[:0]
 				}
-				above = append(above, line) // the last lines of two pages can be alike, too
+				// The last lines of two pages can be alike, too. But the same line is a title,
+				// or what every chapter ends with.
+				if !same {
+					above = append(above, line)
+				}
 			}
 			alone = alone[:0]
 		default:
@@ -472,25 +480,30 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			for _, line := range p.lines {
 				at += utf8.RuneCountInString(line)
 			}
-			below, short := asked != nil, len(p.lines) == 1 && columns(first, 80) < 80
+			below, one, short := asked != nil, len(p.lines) == 1, columns(last, 80) < 80
 			switch {
 			case !below:
 			case insideSentence(above, first):
 				asked.inside++
 			case strings.HasSuffix(first, ","): // "Dear Margaret,"
-			case short && running.add(first):
-				return true // the text comes below it
+			case one && short:
+				if known, _ := running.add(first); known {
+					return true // the text comes below it
+				}
 			}
 			asked = nil
-			if below || !short {
+			switch {
+			case !short, one && below, !one && l.spaced:
 				end, alone = last, alone[:0]
-				break
+			case !one: // without empty lines, a title stands right below the text
+				end, alone = p.lines[len(p.lines)-2], append(alone[:0], last)
+			default:
+				if len(alone) == 2 {
+					end = alone[0]
+					alone = append(alone[:0], alone[1])
+				}
+				alone = append(alone, last)
 			}
-			if len(alone) == 2 {
-				end = alone[0]
-				alone = append(alone[:0], alone[1])
-			}
-			alone = append(alone, first)
 		}
 		return true
 	})
@@ -715,7 +728,7 @@ func (l layout) walk(text string, emit func(part) bool) {
 				addHeading(block[0])
 				addText(block[1:])
 			}
-		case !l.spaced && headingRE.MatchString(block[n-1]):
+		case !l.spaced && isHeading(block[n-1]): // the line before it is long
 			addText(block[:n-1])
 			addHeading(block[n-1])
 		default:
