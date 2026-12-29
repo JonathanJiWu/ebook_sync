@@ -407,14 +407,29 @@ func (s *numbers) are() kind {
 
 // titles are the last lines that stood above or below a number, two for each of
 // four numbers.
-type titles [8]string
+type titles [8][]rune
 
-// add reports whether a line is a running title: the last numbers had it, too.
+// add reports whether a line is a running title: it is like one that the last
+// numbers had.
 func (t *titles) add(line string) bool {
-	known := slices.Contains(t[:], line)
+	title := []rune(line)
+	known := slices.ContainsFunc(t[:], func(other []rune) bool { return alike(other, title) })
 	copy(t[1:], t[:])
-	t[0] = line
+	t[0] = title
 	return known
+}
+
+// alike reports whether two lines have two of three letters in common, because
+// scans misread some. A missing one moves those after it, so they are counted from
+// the end, too.
+func alike(a, b []rune) bool {
+	n := 0
+	for i, r := range b {
+		if j := i + len(a) - len(b); i < len(a) && a[i] == r || j >= 0 && a[j] == r {
+			n++
+		}
+	}
+	return n*3 >= max(len(a), len(b))*2
 }
 
 // findNumbers finds out what the numbers on lines of their own are, and
@@ -423,15 +438,11 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	l.arabic, l.roman = number, number
 	var arabic, roman numbers
 	var running titles
-	var asked *numbers   // the text is not known yet that follows its last one
-	at := 0              // how far the text was read
-	end, above := "", "" // the end of the text so far, and of the text above the last number
-	var alone []string   // the short lines after it, two at most, that can be running titles if a number follows
-	add := func(line string) {
-		if end = line; columns(line, 20) < 20 {
-			end = "" // a name below a letter, or "To be continued": it ends here
-		}
-	}
+	var asked *numbers // the text is not known yet that follows its last one
+	at := 0            // how far the text was read
+	end := ""          // the last line of the text so far, without those in alone
+	var alone []string // the short lines after it, two at most, that can be running titles if a number follows
+	var above []string // the lines above the last number that can be the end of the text
 	l.walk(text, func(p part) bool {
 		switch p.kind {
 		case sceneBreak:
@@ -448,12 +459,14 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 				asked = &roman
 			}
 			asked.add(n, at)
+			above = append(above[:0], end)
 			for _, line := range alone {
 				if !running.add(line) {
-					add(line)
+					above = above[:0]
 				}
+				above = append(above, line) // the last lines of two pages can be alike, too
 			}
-			above, alone = end, alone[:0]
+			alone = alone[:0]
 		default:
 			first, last := p.lines[0], p.lines[len(p.lines)-1]
 			for _, line := range p.lines {
@@ -464,17 +477,17 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			case !below:
 			case insideSentence(above, first):
 				asked.inside++
+			case strings.HasSuffix(first, ","): // "Dear Margaret,"
 			case short && running.add(first):
 				return true // the text comes below it
 			}
 			asked = nil
 			if below || !short {
-				add(last)
-				alone = alone[:0]
+				end, alone = last, alone[:0]
 				break
 			}
 			if len(alone) == 2 {
-				add(alone[0])
+				end = alone[0]
 				alone = append(alone[:0], alone[1])
 			}
 			alone = append(alone, first)
@@ -492,15 +505,33 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	return chapters, breaks
 }
 
-// insideSentence reports whether a sentence goes on from one line to another: the
-// first has no end, and the second begins with a small letter, or with one of a
-// script that has only one kind. A date, a quote or a dash can begin a chapter. In
-// Thai, Lao and Khmer nothing marks the end of a sentence.
-func insideSentence(before, after string) bool {
-	last, _ := utf8.DecodeLastRuneInString(before)
-	next, _ := utf8.DecodeRuneInString(after)
-	open := unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
-	return open && unicode.IsLetter(next) && !unicode.IsUpper(next)
+// insideSentence reports whether a sentence goes on from one of the last lines
+// above a number to a line below it: the first has no end, and the second begins
+// with a small letter. A date, a quote or a dash can begin a chapter.
+func insideSentence(above []string, below string) bool {
+	next, _ := utf8.DecodeRuneInString(below)
+	if !unicode.IsLetter(next) || unicode.IsUpper(next) {
+		return false
+	}
+	// A name below a letter and "To be continued" have no end, either, but they are
+	// short. A script without small letters tells less: there a date with a place and
+	// a verse have to be told apart, too, and the text ends where a sentence does.
+	small, least := unicode.IsLower(next), 40
+	if small {
+		least = 20
+	}
+	for _, line := range slices.Backward(above) {
+		// In Thai, Lao and Khmer nothing marks the end of a sentence.
+		last, _ := utf8.DecodeLastRuneInString(line)
+		open := unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
+		switch {
+		case open && columns(line, least) >= least:
+			return true
+		case !open && !small:
+			return false
+		}
+	}
+	return false
 }
 
 // numberOf returns the number that a line consists of, or 0.

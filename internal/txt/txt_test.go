@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"math/rand/v2"
 	"reflect"
 	"regexp"
 	"slices"
@@ -351,12 +352,32 @@ func TestNumbers(t *testing.T) {
 		return "The Lamp on the Pier.\n\n" + strconv.Itoa(n) + "\n\nINES CALDER\n\nThe Lamp"
 	}
 	twoAbove := func(n int) string { return "INES CALDER\n\nTHE LAMP\n\n" + strconv.Itoa(n) }
-	misread := func(n int) string {
+	unreadable := func(n int) string {
 		if n%3 == 0 {
 			return twoAbove(n)
 		}
-		return fmt.Sprintf("INES C%dLDER\n\nTHE L%[1]dMP\n\n%[1]d", n)
+		const noise = "|!lI.,;:'/~^<>()[]{}#&%$@=+|!lI.,;:'/~^<>()"
+		return noise[n*7%26:][:9] + "\n\n" + noise[n*11%26:][:12] + "\n\n" + strconv.Itoa(n)
 	}
+	// Three titles on each page. One of them is misread, in turns.
+	oneMisread := func(misread func(title string, n int) string) string {
+		return scanned(func(n int) string {
+			titles := []string{"INA CALDER", "THE LAMP ON THE PIER", "TWO NOVELS"}
+			titles[n%3] = misread(titles[n%3], n)
+			return titles[0] + "\n\n" + strconv.Itoa(n) + "\n\n" + titles[1] + "\n\n" + titles[2]
+		})
+	}
+	wrong := func(title string, n int) string { // three of ten letters
+		letters := []byte(title)
+		for i := range letters {
+			if (i+n)%10 < 3 {
+				letters[i] = '#'
+			}
+		}
+		return string(letters)
+	}
+	noStart := func(title string, n int) string { return title[1+n/3%2:] }
+	noEnd := func(title string, n int) string { return title[:len(title)-1-n/3%2] }
 	pictures := "" // one line on each page
 	for i := range 12 {
 		pictures += fmt.Sprintf("%d\n\n%s\n\n", i+1, []string{
@@ -409,10 +430,48 @@ func TestNumbers(t *testing.T) {
 	}
 	twelve := strings.Fields("1 2 3 4 5 6 7 8 9 10 11 12")
 	chinese := strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。\n\n", 40)
+	hebrew := strings.Repeat("הוא הלך לאט בשביל הקטן וראה את האור הרחוק. הרוח מן הים התחזקה, והוא נזכר בלילה ההוא לפני שנים רבות.\n\n", 20)
 	thai := strings.Repeat("เช้าวันนั้นเรือออกจากท่าแล้วเขาก็เดินกลับบ้านตามทางเดินริมทะเลกับน้องชายของเขาที่มารออยู่ตั้งแต่เมื่อคืน\n\n", 16)
+	// Twelve chapters of sentences that are all different. Every line has an empty
+	// line after it, or none has.
+	prose := func(words []string, space, stop string, seed, sentences int) string {
+		rnd := rand.New(rand.NewPCG(uint64(seed), 0))
+		text := ""
+		for range sentences {
+			sentence := ""
+			for range 12 + rnd.IntN(9) {
+				sentence += space + words[rnd.IntN(len(words))]
+			}
+			first, size := utf8.DecodeRuneInString(sentence[len(space):])
+			text += space + string(unicode.ToUpper(first)) + sentence[len(space)+size:] + stop
+		}
+		return text[len(space):]
+	}
+	english := strings.Fields("the lamp burned low over grey water while somebody walked up and down on a pier and waited for boats")
+	signs := strings.Split("他慢慢地走过了那条小路看见远处的灯光海上的风越来越大", "")
+	airy, dense, airyChinese := "", "", ""
+	for i := range 12 {
+		text := prose(english, " ", ".", i, 30)
+		airy += fmt.Sprintf("%d\n\n", i+1) + strings.ReplaceAll(wrap(text, 60, ""), "\n", "\n\n")
+		dense += fmt.Sprintf("%d\n", i+1) + wrap(text, 36, "")
+		airyChinese += fmt.Sprintf("%d\n\n", i+1)
+		for line := range slices.Chunk([]rune(prose(signs, "", "。", i, 100))[:60*26], 26) {
+			airyChinese += string(line) + "\n\n"
+		}
+		airyChinese += "欲知后事如何，且听下回分解。\n\n" // as in every chapter of a classic novel
+	}
 	cut := "" // every second page ends inside a sentence
 	for i, n := range []rune("一二三四五六七八九十百千") {
 		cut += fmt.Sprintf("%d\n\n%s%s他慢慢地走过了那条小路，看见远处的第%c座%s\n\n", i+1, []string{"", "的灯光。"}[i%2], chinese, n, []string{"", "灯光。"}[i%2])
+	}
+	narrow := "" // pages with lines of 22 signs
+	for i := range 12 {
+		page := []rune(strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。", 16)[3*7*i:])
+		narrow += fmt.Sprintf("%d\n\n", i+1)
+		for line := range slices.Chunk(page[:22*26], 22) {
+			narrow += string(line) + "\n"
+		}
+		narrow += "\n"
 	}
 
 	for _, c := range []struct {
@@ -429,10 +488,16 @@ func TestNumbers(t *testing.T) {
 		{"two chapters and one sentence", "1\n\n" + chapter + "And then, at last, he saw\n\n2\n\nwhat nobody had seen before.\n\n" + chapter, []string{"1", "2"}, 2, 0, 0},
 		{"chapters that end with a name", odd(chapter, "", "Your loving friend, Margaret\n\n"), twelve, 12, 0, 0},
 		{"chapters that begin in the middle", odd(chapter, "and so it went on. ", ""), twelve, 12, 0, 0},
+		{"chapters that begin in the middle and end with a name", framed("and so it went on.", chapter, "Robert|Margaret|Anna|Ines Calder|Peter|John|Mary Ann"), twelve, 12, 0, 0},
 		{"chapters with prime numbers", odd(chapter, "", "", 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37), strings.Fields("2 3 5 7 11 13 17 19 23 29 31 37"), 12, 0, 0},
 		{"Chinese chapters, to be continued", odd(chinese, "", "未完待续\n\n"), twelve, 12, 0, 0},
 		{"Thai chapters, without full stops", odd(thai, "", ""), twelve, 12, 0, 0},
+		{"chapters with an empty line after every line", airy, twelve, 12, 0, 0},
+		{"chapters in short lines, without empty lines", dense, twelve, 12, 0, 0},
+		{"Chinese chapters with an empty line after every line", airyChinese, twelve, 12, 0, 0},
+		{"Chinese chapters, the first of which has no full stop at the end", framed("海上的灯光还亮着。", chinese, "他慢慢地走过了那条小路，看见远处的灯光，海上的风越来越大|||||||||||"), twelve, 12, 0, 0},
 		{"Chinese pages", cut, []string{"Part 1"}, 0, 0, 12},
+		{"Chinese pages of cut lines", narrow, []string{"Part 1"}, 0, 0, 12},
 		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
 		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
 		{"pages in chapters", scanned(strconv.Itoa), roman, 12, 0, 32},
@@ -442,9 +507,13 @@ func TestNumbers(t *testing.T) {
 		{"pages with two running titles in turns", scanned(two), roman, 12, 0, 32},
 		{"pages with running titles on both sides", scanned(both), roman, 12, 0, 32},
 		{"pages with two lines above the number", scanned(twoAbove), roman, 12, 0, 32},
-		{"pages with two lines above the number, most of them misread", scanned(misread), roman, 12, 0, 32},
+		{"pages with two lines above the number, most of them unreadable", scanned(unreadable), roman, 12, 0, 32},
+		{"pages with three running titles, one of which has wrong letters", oneMisread(wrong), roman, 12, 0, 32},
+		{"pages with three running titles, one of which has no beginning", oneMisread(noStart), roman, 12, 0, 32},
+		{"pages with three running titles, one of which has no end", oneMisread(noEnd), roman, 12, 0, 32},
 		{"chapters told by two people", narrators, roman, 12, 0, 0},
 		{"letters with the date first", framed("18 May 1880", chapter, "Your affectionate brother,\n\nRobert"), twelve, 12, 0, 0},
+		{"letters with the place and the date at the end", framed("Dear Margaret,|18 May 1880|“Come home,” you say.", chapter, "Written at the harbour of Port Erin in January|Written in the house at the end of the pier|Written on the last day of the year at home|Written by the light of the old lamp in May"), twelve, 12, 0, 0},
 		{"letters that begin with a quote", framed("“Come home,” you say, and I will.", chapter, "Your affectionate brother,\n\nRobert"), twelve, 12, 0, 0},
 		{"letters in Chinese", framed("亲爱的玛格丽特：", chinese, "你亲爱的兄弟和最忠实的朋友，\n\n罗伯特"), twelve, 12, 0, 0},
 		{"chapters that end with a verse and a name, and begin with a dash", framed("– Is it late already? she said.", chapter, "and all the boats have gone away\n\nINES CALDER"), twelve, 12, 0, 0},
@@ -452,7 +521,14 @@ func TestNumbers(t *testing.T) {
 		{"letters that begin and end in many ways", framed("18 May 1880|Dear Margaret,|“Come home,” you say.|My dear brother,|– Is it late already?|Dear Robert,", chapter,
 			"and all the boats have gone away|and nobody ever came back to us|and the sea was as black as the sky|and the lamp burned until the morning|and that was the last of the summer"), twelve, 12, 0, 0},
 		{"letters in Chinese from many people", framed("亲爱的玛格丽特：", chinese, "玛格丽特|罗伯特|约翰|安娜|彼得|玛丽"), twelve, 12, 0, 0},
-		{"chapters, two of which begin in the middle of a sentence", framed("|what nobody had seen before.|||||who it was.|||||", chapter,
+		{"letters in Chinese with a last sentence that has no end", framed("亲爱的玛格丽特：", chinese, "代我向你的父亲母亲和所有的朋友们问好，祝大家身体健康\n\n玛格丽特|希望我们很快能够在上海再次见面，到时候再慢慢告诉你一切\n\n罗伯特|孩子们每天都在海边的小路上等着你回来，他们都很想念你\n\n约翰"), twelve, 12, 0, 0},
+		{"letters in Chinese with the date and the place at the end", framed("亲爱的玛格丽特：", chinese,
+			"罗伯特\n\n一九三二年一月二十三日于上海|罗伯特\n\n民国二十一年十二月二十五日夜，南京|安娜\n\n一九三三年八月十五日于北平寓所"), twelve, 12, 0, 0},
+		{"chapters in Chinese that end with a verse", framed("海上的灯光还亮着。", chinese, "春风得意马蹄疾，一日看尽长安花|山重水复疑无路，柳暗花明又一村|独在异乡为异客，每逢佳节倍思亲|海内存知己，天涯若比邻，"), twelve, 12, 0, 0},
+		{"letters in Hebrew", framed("מרגרט היקרה,", hebrew, "אחיך האוהב, רוברט, ירושלים|שלך בידידות ובאהבה, אחיך הנאמן|תל אביב, כ״ה בכסלו שנת תרצ״ב, לילה|להתראות בקרוב, ונשיקות לילדים|נכתב בחיפה, בבית הקטן על שפת הים"), twelve, 12, 0, 0},
+		{"letters in German", framed("Liebe Margarete,\n\nich habe lange nicht geschrieben. ", chapter,
+			"In Liebe, Dein Bruder Robert|Viele Grüße aus dem kalten Hamburg|Mit herzlichen Grüßen an die Kinder|Es umarmt Dich Deine Schwester Anna"), twelve, 12, 0, 0},
+		{"chapters, two of which begin in the middle of a sentence", framed("|what nobody had seen before.||and so it went on.|||who it was.||and so it went on.|||", chapter,
 			"And then, at last, he saw|||||And she never told anybody|||||"), twelve, 12, 0, 0},
 		{"pages with one line each", pictures, []string{"Part 1"}, 0, 0, 12},
 		{"pages of uncut lines", uncut, []string{"Part 1"}, 0, 0, 24},
