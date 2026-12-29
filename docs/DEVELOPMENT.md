@@ -131,7 +131,7 @@ While it runs, the hub looks after this folder, at its start and once a day (`hu
 copies the database, and deletes for good what is over: books whose 30 days in the Trash have
 passed, with their files, titles and history; events, sync batches and records of added files
 older than 30 days; Kobos that were unpaired for 30 days; and files that were left half-written.
-It goes by the time of the clean-up on the day before, so that a clock that is wrong for a while
+It goes by the time of the clean-up on the day before, so that a clock that is wrong on one day
 deletes nothing early. Of a deleted book only the ID stays, so that a Kobo that was away for months
 still removes it. Its details are also in the daily copies until those are replaced.
 

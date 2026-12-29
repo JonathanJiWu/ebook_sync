@@ -200,15 +200,21 @@ func TestCleanUpWrongClock(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		wrong   time.Duration
-		deleted bool // the book is moved to the Trash while the clock is wrong
+		deleted bool          // the book is moved to the Trash while the clock is wrong
+		before  time.Duration // how wrong the clock was when another book was added long ago
 	}{
-		{"right", 0, false},
-		{"40 days ahead", 40 * day, false},
-		{"70 years ahead", 70 * 365 * day, false},
-		{"a year behind", -365 * day, true},
+		{"right", 0, false, 0},
+		{"40 days ahead", 40 * day, false, 0},
+		{"70 years ahead", 70 * 365 * day, false, 0},
+		{"a year behind", -365 * day, true, 0},
+		{"four years ahead, long ago", 0, false, 4 * 365 * day},
+		{"four years ahead long ago, and 40 days now", 40 * day, false, 4 * 365 * day},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l, clock := newTestLib(t)
+			clock.advance(c.before)
+			ingest(t, l, epubBook("Another", uidB, prose(2, 3, nil)), "b.epub", OutcomePublished)
+			clock.advance(-c.before)
 			for range 3 {
 				cleanUp(t, l)
 				clock.advance(day)

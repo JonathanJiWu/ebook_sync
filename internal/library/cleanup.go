@@ -36,7 +36,7 @@ func (l *Library) CleanUp() error {
 			return err
 		}
 		before := model.FormatTime(now.AddDate(0, 0, -RecordDays))
-		list, err := findOver(tx, model.FormatTime(now), before)
+		list, err := l.findOver(tx, now, before)
 		if err != nil {
 			return err
 		}
@@ -94,10 +94,15 @@ type over struct {
 // findOver lists the books whose time in the Trash ended before now, and the
 // files that arrived before the given time. A question that waits for an
 // answer stays, and so does what is wrong with a file in the Kobo folder.
-func findOver(tx *sql.Tx, now, before string) ([]*over, error) {
+func (l *Library) findOver(tx *sql.Tx, now time.Time, before string) ([]*over, error) {
 	var out []*over
+	// A time that ends later than any can: it counts from a change that was
+	// made while the clock was ahead (see Trash). When the book was deleted
+	// counts then.
+	tooLate := model.FormatTime(l.now().AddDate(0, 0, TrashDays+1))
 	rows, err := tx.Query(`SELECT b.book_id, r.record_json FROM books b JOIN revisions r ON r.book_id = b.book_id
-		WHERE b.status = 'trashed' AND b.restorable_until < ? ORDER BY b.book_id`, now)
+		WHERE b.status = 'trashed' AND (b.restorable_until < ? OR b.restorable_until > ? AND b.trashed_at < ?) ORDER BY b.book_id`,
+		model.FormatTime(now), tooLate, model.FormatTime(now.AddDate(0, 0, -TrashDays)))
 	if err != nil {
 		return nil, err
 	}
