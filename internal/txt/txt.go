@@ -405,7 +405,8 @@ func (s *numbers) are() kind {
 	return heading
 }
 
-// titles are the last lines that stood above or below a number.
+// titles are the last lines that stood above or below a number, two for each of
+// four numbers.
 type titles [8]string
 
 // add reports whether a line is a running title: the last numbers had it, too.
@@ -422,13 +423,16 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	l.arabic, l.roman = number, number
 	var arabic, roman numbers
 	var running titles
-	var asked *numbers      // the text is not known yet that follows its last one
-	at, before := 0, ""     // before: the end of the text before
-	single, above := "", "" // the part before, if it is a single line, and the end of the text above it
-	beyond := ""            // the end of the text above the running title that stands above the number
+	var asked *numbers   // the text is not known yet that follows its last one
+	at := 0              // how far the text was read
+	end, above := "", "" // the end of the text so far, and of the text above the last number
+	var alone []string   // the short lines after it, two at most, that can be running titles if a number follows
+	add := func(line string) {
+		if end = line; columns(line, 20) < 20 {
+			end = "" // a name below a letter, or "To be continued": it ends here
+		}
+	}
 	l.walk(text, func(p part) bool {
-		last := single
-		single = ""
 		switch p.kind {
 		case sceneBreak:
 			breaks++
@@ -444,28 +448,36 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 				asked = &roman
 			}
 			asked.add(n, at)
-			if beyond = ""; last != "" && running.add(last) {
-				beyond = above
+			for _, line := range alone {
+				if !running.add(line) {
+					add(line)
+				}
 			}
+			above, alone = end, alone[:0]
 		default:
-			first, isSingle := p.lines[0], len(p.lines) == 1
+			first, last := p.lines[0], p.lines[len(p.lines)-1]
 			for _, line := range p.lines {
 				at += utf8.RuneCountInString(line)
 			}
+			below, short := asked != nil, len(p.lines) == 1 && columns(first, 80) < 80
 			switch {
-			case asked == nil:
-			case insideSentence(before, first), insideSentence(beyond, first):
+			case !below:
+			case insideSentence(above, first):
 				asked.inside++
-			case isSingle && running.add(first):
+			case short && running.add(first):
 				return true // the text comes below it
 			}
 			asked = nil
-			if isSingle {
-				single, above = first, before
+			if below || !short {
+				add(last)
+				alone = alone[:0]
+				break
 			}
-			if before = p.lines[len(p.lines)-1]; isSingle && columns(before, 20) < 20 {
-				before = "" // a name below a letter, or "To be continued": it ends here
+			if len(alone) == 2 {
+				add(alone[0])
+				alone = append(alone[:0], alone[1])
 			}
+			alone = append(alone, first)
 		}
 		return true
 	})
@@ -480,13 +492,15 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	return chapters, breaks
 }
 
-// insideSentence reports whether a sentence goes on from one line to another.
-// In Thai, Lao and Khmer nothing marks its end.
+// insideSentence reports whether a sentence goes on from one line to another: the
+// first has no end, and the second begins with a small letter, or with one of a
+// script that has only one kind. A date, a quote or a dash can begin a chapter. In
+// Thai, Lao and Khmer nothing marks the end of a sentence.
 func insideSentence(before, after string) bool {
 	last, _ := utf8.DecodeLastRuneInString(before)
 	next, _ := utf8.DecodeRuneInString(after)
 	open := unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
-	return open && !unicode.IsUpper(next)
+	return open && unicode.IsLetter(next) && !unicode.IsUpper(next)
 }
 
 // numberOf returns the number that a line consists of, or 0.

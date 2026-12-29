@@ -350,6 +350,44 @@ func TestNumbers(t *testing.T) {
 	both := func(n int) string {
 		return "The Lamp on the Pier.\n\n" + strconv.Itoa(n) + "\n\nINES CALDER\n\nThe Lamp"
 	}
+	twoAbove := func(n int) string { return "INES CALDER\n\nTHE LAMP\n\n" + strconv.Itoa(n) }
+	misread := func(n int) string {
+		if n%3 == 0 {
+			return twoAbove(n)
+		}
+		return fmt.Sprintf("INES C%dLDER\n\nTHE L%[1]dMP\n\n%[1]d", n)
+	}
+	pictures := "" // one line on each page
+	for i := range 12 {
+		pictures += fmt.Sprintf("%d\n\n%s\n\n", i+1, []string{
+			fmt.Sprintf("Boat number %d came back one day,", i), "with nobody on it at all;", "and the whole town came run-", "ning down to look at the sea.",
+		}[i%4])
+	}
+	uncut := "" // one line for each paragraph, and titles of which two in three are misread
+	for i := range 24 {
+		title := "THE LAMP"
+		if i%3 > 0 {
+			title = fmt.Sprintf("THE L%dMP", i)
+		}
+		uncut += fmt.Sprintf("%s And there it was, the\n\nINES CALDER: %s\n\n%d\n\n%[2]s\n\nlast of the boats.\n\n", evening, title, i+1)
+	}
+	talk := func(last string) (s string) { // ten lines on each page
+		for i := range 12 {
+			for j := range 9 {
+				s += fmt.Sprintf("“That is boat number %d,” she said.\n\n", 10*i+j)
+			}
+			s += fmt.Sprintf(last, 10*i+9) + "\n\nINES CALDER\n\nTHE LAMP\n\n" + strconv.Itoa(i+1) + "\n\nlamp in his hand.\n\n"
+		}
+		return s
+	}
+	// Twelve chapters that begin with one of the lines, and end with one, in turns.
+	framed := func(starts, text, ends string) (s string) {
+		first, last := strings.Split(starts, "|"), strings.Split(ends, "|")
+		for i := range 12 {
+			s += fmt.Sprintf("%d\n\n%s\n\n%s%s\n\n", i+1, first[i%len(first)], text, last[i%len(last)])
+		}
+		return s
+	}
 	// Twelve chapters that end and begin in unusual ways.
 	odd := func(text, start, end string, numbers ...int) string {
 		var b strings.Builder
@@ -372,7 +410,10 @@ func TestNumbers(t *testing.T) {
 	twelve := strings.Fields("1 2 3 4 5 6 7 8 9 10 11 12")
 	chinese := strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。\n\n", 40)
 	thai := strings.Repeat("เช้าวันนั้นเรือออกจากท่าแล้วเขาก็เดินกลับบ้านตามทางเดินริมทะเลกับน้องชายของเขาที่มารออยู่ตั้งแต่เมื่อคืน\n\n", 16)
-	cut := "的灯光。" + chinese + "他慢慢地走过了那条小路，看见远处\n\n" // begins and ends inside a sentence
+	cut := "" // every second page ends inside a sentence
+	for i, n := range []rune("一二三四五六七八九十百千") {
+		cut += fmt.Sprintf("%d\n\n%s%s他慢慢地走过了那条小路，看见远处的第%c座%s\n\n", i+1, []string{"", "的灯光。"}[i%2], chinese, n, []string{"", "灯光。"}[i%2])
+	}
 
 	for _, c := range []struct {
 		name, text     string
@@ -385,12 +426,13 @@ func TestNumbers(t *testing.T) {
 		{"chapters that begin again in the second part", "Part One\n\n" + numbered(1, chapter) + "Part Two\n\n" + numbered(1, chapter),
 			strings.Split("Part One|1|2|3|4|5|6|7|8|9|10|11|12|Part Two|1|2|3|4|5|6|7|8|9|10|11|12", "|"), 26, 0, 0},
 		{"two chapters", "1\n\n" + chapter + "2\n\n" + chapter, []string{"1", "2"}, 2, 0, 0},
+		{"two chapters and one sentence", "1\n\n" + chapter + "And then, at last, he saw\n\n2\n\nwhat nobody had seen before.\n\n" + chapter, []string{"1", "2"}, 2, 0, 0},
 		{"chapters that end with a name", odd(chapter, "", "Your loving friend, Margaret\n\n"), twelve, 12, 0, 0},
 		{"chapters that begin in the middle", odd(chapter, "and so it went on. ", ""), twelve, 12, 0, 0},
 		{"chapters with prime numbers", odd(chapter, "", "", 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37), strings.Fields("2 3 5 7 11 13 17 19 23 29 31 37"), 12, 0, 0},
 		{"Chinese chapters, to be continued", odd(chinese, "", "未完待续\n\n"), twelve, 12, 0, 0},
 		{"Thai chapters, without full stops", odd(thai, "", ""), twelve, 12, 0, 0},
-		{"Chinese pages", odd(cut, "", ""), []string{"Part 1"}, 0, 0, 12},
+		{"Chinese pages", cut, []string{"Part 1"}, 0, 0, 12},
 		{"stanzas", stanzas, []string{"Part 1"}, 0, 12, 0},
 		{"verses in chapters", "Chapter 1\n\n" + numbered(1, morning+"\n\n") + "Chapter 2\n\n" + numbered(1, morning+"\n\n"), []string{"Chapter 1", "Chapter 2"}, 2, 24, 0},
 		{"pages in chapters", scanned(strconv.Itoa), roman, 12, 0, 32},
@@ -399,7 +441,23 @@ func TestNumbers(t *testing.T) {
 		{"pages with a running title in turns", scanned(inTurns), roman, 12, 0, 32},
 		{"pages with two running titles in turns", scanned(two), roman, 12, 0, 32},
 		{"pages with running titles on both sides", scanned(both), roman, 12, 0, 32},
+		{"pages with two lines above the number", scanned(twoAbove), roman, 12, 0, 32},
+		{"pages with two lines above the number, most of them misread", scanned(misread), roman, 12, 0, 32},
 		{"chapters told by two people", narrators, roman, 12, 0, 0},
+		{"letters with the date first", framed("18 May 1880", chapter, "Your affectionate brother,\n\nRobert"), twelve, 12, 0, 0},
+		{"letters that begin with a quote", framed("“Come home,” you say, and I will.", chapter, "Your affectionate brother,\n\nRobert"), twelve, 12, 0, 0},
+		{"letters in Chinese", framed("亲爱的玛格丽特：", chinese, "你亲爱的兄弟和最忠实的朋友，\n\n罗伯特"), twelve, 12, 0, 0},
+		{"chapters that end with a verse and a name, and begin with a dash", framed("– Is it late already? she said.", chapter, "and all the boats have gone away\n\nINES CALDER"), twelve, 12, 0, 0},
+		{"chapters that end with a verse, and begin with a quote", framed("“Come home,” she said.", chapter, "and all the boats have gone away"), twelve, 12, 0, 0},
+		{"letters that begin and end in many ways", framed("18 May 1880|Dear Margaret,|“Come home,” you say.|My dear brother,|– Is it late already?|Dear Robert,", chapter,
+			"and all the boats have gone away|and nobody ever came back to us|and the sea was as black as the sky|and the lamp burned until the morning|and that was the last of the summer"), twelve, 12, 0, 0},
+		{"letters in Chinese from many people", framed("亲爱的玛格丽特：", chinese, "玛格丽特|罗伯特|约翰|安娜|彼得|玛丽"), twelve, 12, 0, 0},
+		{"chapters, two of which begin in the middle of a sentence", framed("|what nobody had seen before.|||||who it was.|||||", chapter,
+			"And then, at last, he saw|||||And she never told anybody|||||"), twelve, 12, 0, 0},
+		{"pages with one line each", pictures, []string{"Part 1"}, 0, 0, 12},
+		{"pages of uncut lines", uncut, []string{"Part 1"}, 0, 0, 24},
+		{"pages of talk", talk("“And number %d,” said the man with the"), []string{"Part 1"}, 0, 0, 12},
+		{"pages of talk, with a longer end", talk("“And number %d?”\n\nHe looked at all the boats there.\nThen he held up the one with the"), []string{"Part 1"}, 0, 0, 12},
 		{"any numbers", strings.Repeat("12\n\n"+chapter+"7\n\n"+chapter+"365\n\n"+chapter, 4), []string{"Part 1"}, 0, 0, 12},
 	} {
 		var labels []string
