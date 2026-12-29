@@ -130,7 +130,8 @@ func TestDamagedLibrary(t *testing.T) {
 // TestSavedForGood: a power cut takes back what the disk was not made to
 // write, so each of the database's connections has to wait for the disk, but
 // for the one that writes notes. And each waits for its turn for long enough:
-// ten seconds were not enough on a slow disk that others kept busy.
+// ten seconds were not enough on a slow disk that others kept busy. A note is
+// not worth such a wait.
 func TestSavedForGood(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -141,7 +142,8 @@ func TestSavedForGood(t *testing.T) {
 		name  string
 		db    *sql.DB
 		level int // 2 is FULL, 1 is NORMAL
-	}{{"DB", s.DB, 2}, {"Notes", s.Notes, 1}} {
+		wait  int // in milliseconds
+	}{{"DB", s.DB, 2, 60000}, {"Notes", s.Notes, 1, 2000}} {
 		for i := range d.db.Stats().MaxOpenConnections {
 			c, err := d.db.Conn(context.Background())
 			if err != nil {
@@ -152,8 +154,8 @@ func TestSavedForGood(t *testing.T) {
 			if err := c.QueryRowContext(context.Background(), `PRAGMA synchronous`).Scan(&level); err != nil || level != d.level {
 				t.Errorf("%s, connection %d: synchronous is %d (%v), want %d", d.name, i+1, level, err, d.level)
 			}
-			if err := c.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&wait); err != nil || wait != 60000 {
-				t.Errorf("%s, connection %d: waits %d ms for its turn (%v)", d.name, i+1, wait, err)
+			if err := c.QueryRowContext(context.Background(), `PRAGMA busy_timeout`).Scan(&wait); err != nil || wait != d.wait {
+				t.Errorf("%s, connection %d: waits %d ms for its turn (%v), want %d", d.name, i+1, wait, err, d.wait)
 			}
 		}
 	}

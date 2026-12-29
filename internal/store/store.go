@@ -32,9 +32,9 @@ const schemaVersion = 1
 // Store is the hub's persistent state: one SQLite database plus blobs.
 type Store struct {
 	DB *sql.DB
-	// Notes is the same database, for what nobody misses when the power goes
-	// a moment later: when a Kobo last called, the lines of the Activity list.
-	// Writing it does not wait for the disk.
+	// Notes is the same database, for what nobody misses if it is lost: when
+	// a Kobo last called, the lines of the Activity list. Writing it does not
+	// wait for the disk, and not for long while something else is written.
 	Notes *sql.DB
 	Blobs *Blobs
 	Dir   string
@@ -56,11 +56,11 @@ func Open(dir string) (*Store, error) {
 	}
 	// FULL, not NORMAL: a book that a power cut takes out of the library again
 	// may be on a Kobo already, and would be there twice once it is added again.
-	db, err := connect(path, "FULL", 4)
+	db, err := connect(path, "FULL", 4, patience)
 	if err != nil {
 		return nil, err
 	}
-	notes, err := connect(path, "NORMAL", 1)
+	notes, err := connect(path, "NORMAL", 1, 2*time.Second)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -89,10 +89,11 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-// connect prepares connections to a library's database.
-func connect(path, synchronous string, most int) (*sql.DB, error) {
+// connect prepares connections to a library's database, at most so many.
+// Each waits for its turn to write for the given time.
+func connect(path, synchronous string, most int, wait time.Duration) (*sql.DB, error) {
 	q := url.Values{}
-	for _, p := range []string{"journal_mode(WAL)", "foreign_keys(1)", fmt.Sprintf("busy_timeout(%d)", patience.Milliseconds()), "synchronous(" + synchronous + ")"} {
+	for _, p := range []string{"journal_mode(WAL)", "foreign_keys(1)", fmt.Sprintf("busy_timeout(%d)", wait.Milliseconds()), "synchronous(" + synchronous + ")"} {
 		q.Add("_pragma", p)
 	}
 	q.Set("_txlock", "immediate")

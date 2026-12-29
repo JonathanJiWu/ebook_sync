@@ -1123,6 +1123,29 @@ func TestRequestHygiene(t *testing.T) {
 	}
 }
 
+// TestBusyLibrary: a Kobo does not wait for its notes to be written while
+// something else has the library to itself for a long time.
+func TestBusyLibrary(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("The Lighthouse", 11, nil)
+	e.sync()
+	other, err := store.Open(e.lib.S.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	begin := time.Now()
+	resp, _, err := e.dev.Do(http.MethodGet, "/v1/library/"+id+"/metadata", nil, nil)
+	if took := time.Since(begin); err != nil || resp.StatusCode != http.StatusOK || took > 10*time.Second {
+		t.Errorf("a book's details: %v %v after %s", resp, err, took.Round(time.Second))
+	}
+}
+
 // told counts the events of one kind in the Activity list.
 func (e *env) told(kind string) int {
 	e.t.Helper()
