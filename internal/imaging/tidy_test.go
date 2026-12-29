@@ -98,7 +98,19 @@ func TestTidy(t *testing.T) {
 		return b.Bytes()
 	}
 
-	for name, b := range map[string][]byte{"PNG": pngFile, "PNG with a palette": palettePNG, "JPEG": jpegFile, "GIF": gifFile, "animated GIF": animated(3, 9, 9)} {
+	// The packed picture can be cut into parts of any size.
+	inParts := func(sizes ...int) []byte {
+		at := bytes.Index(pngFile, []byte("IDAT")) - 4
+		packed := pngFile[at+8 : at+8+int(binary.BigEndian.Uint32(pngFile[at:]))]
+		var parts [][]byte
+		for _, n := range append(sizes, len(packed)) {
+			n = min(n, len(packed))
+			parts, packed = append(parts, chunk("IDAT", packed[:n])), packed[n:]
+		}
+		return insert(append(bytes.Clone(pngFile[:at]), chunk("IEND", nil)...), at, parts...)
+	}
+
+	for name, b := range map[string][]byte{"PNG": pngFile, "PNG in tiny parts": inParts(1, 1, 1, 5), "PNG with a palette": palettePNG, "JPEG": jpegFile, "GIF": gifFile, "animated GIF": animated(3, 9, 9)} {
 		if out, whole, err := Tidy(b); err != nil || !whole || !bytes.Equal(out, b) {
 			t.Errorf("%s: an ordinary picture was changed (whole %v, %v)", name, whole, err)
 		}
@@ -108,6 +120,7 @@ func TestTidy(t *testing.T) {
 		"PNG with text, a profile and a part that nobody knows": {
 			insert(insert(pngFile, len(pngFile)-12, chunk("tEXt", []byte("Comment\x00hello")), chunk("xyZz", nil)), ihdrEnd,
 				chunk("zTXt", []byte("c\x00\x00bomb")), chunk("iCCP", []byte("p\x00\x00bomb")), chunk("eXIf", []byte("MM"))), pngFile},
+		"PNG with an empty part":       {inParts(0, 1), inParts(1)},
 		"PNG that is animated":         {insert(pngFile, ihdrEnd, chunk("acTL", make([]byte, 8)), chunk("fcTL", make([]byte, 26))), pngFile},
 		"PNG with something behind it": {append(bytes.Clone(pngFile), "PK\x03\x04 and a ZIP file"...), pngFile},
 		"PNG with two palettes":        {insert(palettePNG, bytes.Index(palettePNG, []byte("IDAT"))-4, chunk("PLTE", make([]byte, 9))), palettePNG},

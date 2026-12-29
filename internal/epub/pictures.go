@@ -49,7 +49,7 @@ func (b *Book) processImages() error {
 				continue
 			}
 			if !whole {
-				b.warn("IMG-003", it.Path, "A part of the image %s is damaged or missing. The rest of it is still there.", it.Path)
+				b.warn("IMG-003", it.Path, "A part of the image %s may be damaged or missing. The rest of it is there.", it.Path)
 			}
 			// A GIF can be larger than it said.
 			if w, h, err = b.measure(it, tidy); err != nil {

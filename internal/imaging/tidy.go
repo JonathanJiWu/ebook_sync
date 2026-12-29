@@ -96,9 +96,10 @@ func (p pngPart) bytes() []byte {
 }
 
 func (t *tidier) png() (whole bool, err error) {
-	var kind byte  // how it stores colors
-	palette := 0   // the number of colors in its palette
-	begun := false // there is some of the picture
+	var kind byte     // how it stores colors
+	palette := 0      // the number of colors in its palette
+	begun := false    // the picture has begun
+	var packed []byte // its first two bytes, which can be in two parts
 	seen := map[string]bool{}
 	whole = true
 	t.keep(0, 8)
@@ -135,10 +136,11 @@ parts:
 		case "pHYs": // how large it is meant to be
 			stays = !begun && !seen[p.name] && n == 9
 		case "IDAT":
-			if kind == 3 && palette == 0 || !begun && !zlibOK(p.data) {
+			packed = append(packed, p.data[:min(n, 2-len(packed))]...)
+			if kind == 3 && palette == 0 || len(packed) == 2 && !zlibOK(packed) {
 				return false, errNoPicture
 			}
-			begun, stays = true, true
+			begun, stays = true, n > 0
 		case "IEND":
 			break parts
 		default:
@@ -159,7 +161,7 @@ parts:
 		}
 		pos = p.end
 	}
-	if !begun {
+	if len(packed) < 2 {
 		return false, errNoPicture
 	}
 	if p := pngPartAt(t.src, pos); p.name == "IEND" && p.right && len(p.data) == 0 {
@@ -180,9 +182,9 @@ func pngHeaderOK(h []byte) bool {
 		h[10] == 0 && h[11] == 0 && h[12] <= 1
 }
 
-// zlibOK reports whether packed data begins the way it has to.
+// zlibOK reports whether packed data can begin with these two bytes.
 func zlibOK(b []byte) bool {
-	return len(b) >= 2 && b[0]&0x0F == 8 && b[0]>>4 <= 7 && b[1]&0x20 == 0 && binary.BigEndian.Uint16(b)%31 == 0
+	return b[0]&0x0F == 8 && b[0]>>4 <= 7 && b[1]&0x20 == 0 && binary.BigEndian.Uint16(b)%31 == 0
 }
 
 func (t *tidier) jpeg() (whole bool, err error) {
