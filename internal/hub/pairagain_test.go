@@ -787,6 +787,73 @@ func TestPairAgainLate(t *testing.T) {
 	}
 }
 
+// TestPairAgainNoAnswer: the Kobo has called with its new pairing, but the answer
+// to its Sync did not arrive. It still shows the token that the pairing before gave
+// it, also when it is not used for weeks after that.
+func TestPairAgainNoAnswer(t *testing.T) {
+	for _, how := range []string{"over USB", "in the browser", "by hand"} {
+		t.Run(how, func(t *testing.T) {
+			k := newKoboInUse(t)
+			k.sync()
+			for _, id := range []string{k.listed, k.outdated} {
+				k.download(id)
+			}
+			before := k.counts()
+			k.pairings()[how]()
+			for range 2 {
+				k.dev.DropAfter = 1
+				if _, err := k.dev.Sync(); err == nil {
+					t.Fatal("the answer arrived")
+				}
+				k.lieAround(40)
+			}
+			for range 2 {
+				k.sync()
+			}
+			k.wantNotAgain(before)
+			k.wantLedger()
+		})
+	}
+}
+
+// TestNameStays: a Kobo that was set up by hand has its name from an earlier
+// pairing. It keeps it when that one is deleted, whatever is paired after that.
+func TestNameStays(t *testing.T) {
+	k := newKoboInUse(t)
+	want := func(when string) {
+		t.Helper()
+		var serial, name string
+		k.must(k.h.S.DB.QueryRow(`SELECT serial, name FROM devices WHERE revoked = 0 AND kobo_device_id = ?`, k.dev.KoboID).Scan(&serial, &name))
+		if serial != k.v.Serial || name != koboName(k.v) {
+			t.Errorf("%s, the Kobo is called %q, serial number %q, want %q, %q", when, name, serial, koboName(k.v), k.v.Serial)
+		}
+	}
+	k.byHand()
+	k.sync()
+	want("set up by hand")
+	k.lieAround(1)
+	k.sync()
+	k.lieAround(40)
+	var others int
+	k.must(k.h.S.DB.QueryRow(`SELECT COUNT(*) FROM devices WHERE revoked = 1`).Scan(&others))
+	if others > 0 {
+		t.Error("the earlier pairing is still there")
+	}
+	other := k.second()
+	other.byHand()
+	other.sync()
+	other.overUSB("192.168.1.20")
+	other.sync()
+	want("when another one was paired")
+	k.must(k.h.S.DB.QueryRow(`SELECT COUNT(*) FROM devices WHERE serial = ''`).Scan(&others))
+	if others > 0 {
+		t.Error("the other Kobo has a name now, but the pairing by hand that it had before has none")
+	}
+	k.byHand()
+	k.sync()
+	want("set up by hand again")
+}
+
 // TestUnpairAfterByHand: a Kobo whose settings were changed by hand is no
 // longer listed once the browser has unpaired it. If another one has tried to
 // sync with the same line, this can be either, and the person is told.

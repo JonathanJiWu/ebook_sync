@@ -148,13 +148,13 @@ func EndPairings(q store.Queryer, which, arg, at string) error {
 // knows what is on the Kobo, what the others knew is out of date.
 func TakeOver(q store.Queryer, deviceID, at string) error {
 	// A line that was typed in is known by the ID of the Kobo that called with it.
-	// If it has a serial number, that is of a Kobo with the line in its settings,
-	// and there may be two of them. The one of the ID is what a pairing in the
-	// browser, or over USB, has.
+	// If it has a serial number then, that is of a Kobo with the line in its
+	// settings, and there may be two of them. The one of the ID is what a pairing in
+	// the browser, or over USB, has, or a line that got it from one of these before.
 	const known = ` FROM devices d WHERE d.kobo_device_id = devices.kobo_device_id AND d.serial != ''
-		AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || d.device_id) ORDER BY d.last_sync_at DESC, d.rowid DESC LIMIT 1`
-	if _, err := q.Exec(`UPDATE devices SET serial = COALESCE((SELECT d.serial` + known + `), ''), name = COALESCE((SELECT d.name` + known + `), 'Kobo')
-		WHERE kobo_device_id IS NOT NULL AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || device_id))`); err != nil {
+		AND NOT (d.device_id = ?1 AND EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || ?1)) ORDER BY d.last_sync_at DESC, d.rowid DESC LIMIT 1`
+	if _, err := q.Exec(`UPDATE devices SET serial = COALESCE((SELECT d.serial`+known+`), ''), name = COALESCE((SELECT d.name`+known+`), 'Kobo')
+		WHERE kobo_device_id IS NOT NULL AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'manual_pair:' || device_id))`, deviceID); err != nil {
 		return err
 	}
 	// One of them knows what is on the Kobo. Newer ones, which it did not call

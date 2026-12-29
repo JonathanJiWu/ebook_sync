@@ -140,6 +140,11 @@ func (g *Gateway) sync(w http.ResponseWriter, r *http.Request, dev *Device) {
 	err := g.S.Tx(r.Context(), func(tx *sql.Tx) error {
 		switch kind {
 		case tokValid:
+			if tok.Dev != dev.ID { // no answer of this pairing has reached the Kobo
+				if _, err := tx.Exec(`UPDATE devices SET last_contact_at = ? WHERE device_id = ?`, now, tok.Dev); err != nil {
+					return err
+				}
+			}
 			if tok.Store != nil {
 				storeTok = *tok.Store
 			}

@@ -276,12 +276,14 @@ func forgetRecords(tx *sql.Tx, now, before string) error {
 // What a Kobo was paired with before stays until it has synced with its new
 // pairing, or that one is over as well: only the earlier one knows what is on the
 // Kobo, or which ID it has, and the Kobo still shows the token that it got there.
-// As long as nobody can tell whose the earlier pairing was, it stays, too.
+// As long as nobody can tell whose the earlier pairing was, it stays, too. A Sync
+// whose answer was lost does not count: the Kobo showed the old token with it (see
+// gateway.sync), and will do so again.
 func endedPairings(tx *sql.Tx, now, before string) ([]string, error) {
 	rows, err := tx.Query(`SELECT device_id FROM devices d WHERE
 		CASE WHEN revoked = 1 THEN COALESCE(last_contact_at, created_at) < ?2 AND NOT EXISTS (SELECT 1 FROM devices n
-			WHERE n.device_id != d.device_id AND n.last_sync_at IS NULL AND (n.revoked = 0 OR n.last_contact_at >= ?2)
-			AND NOT (n.serial = '' AND n.bound_at IS NULL AND COALESCE(n.bind_deadline, n.created_at) < ?1) AND `+sameKobo("n", "d", "1")+`)
+			WHERE n.device_id != d.device_id AND COALESCE(n.last_sync_at, '') <= COALESCE(d.last_contact_at, d.created_at) AND (n.revoked = 0 OR n.last_contact_at >= ?2)
+			AND NOT (n.serial = '' AND n.bound_at IS NULL AND COALESCE(n.bind_deadline, n.created_at) < ?1) AND `+sameKobo("n", "d", "n.last_sync_at IS NULL")+`)
 		ELSE bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?2
 			AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'pending_pair:' || device_id)
 				OR NOT EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = d.device_id)

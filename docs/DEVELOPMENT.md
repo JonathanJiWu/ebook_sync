@@ -133,11 +133,11 @@ copies the database, and deletes for good what is over: books whose 30 days in t
 passed, with their files, titles and history; events, sync batches and records of added files
 older than 30 days; pairings that ended 30 days ago, or that could no longer be used by then and
 never were; and files that were left half-written. A pairing that ended stays longer if a newer one
-that has not synced yet may be of the same Kobo: it knows what is on it. The last event about a
-second Kobo that used a pairing stays with that pairing: unpairing asks for it. The clean-up goes by
-the time of the one on the day before, so that a clock that is wrong on one day deletes nothing
-early. Of a deleted book only the ID stays, so that a Kobo that was away for months still removes
-it. Its details are also in the daily copies until those are replaced.
+may be of the same Kobo and no Sync with that has had an answer yet: the old one knows what is on
+the Kobo. The last event about a second Kobo that used a pairing stays with that pairing: unpairing
+asks for it. The clean-up goes by the time of the one on the day before, so that a clock that is
+wrong on one day deletes nothing early. Of a deleted book only the ID stays, so that a Kobo that was
+away for months still removes it. Its details are also in the daily copies until those are replaced.
 
 ### Backups, and a damaged library
 
