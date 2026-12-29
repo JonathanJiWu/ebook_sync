@@ -154,6 +154,10 @@ async function plugIn() {
   }, files);
 }
 
+// writesAsked tells, for each write to the Kobo since it was last called, whether
+// the browser would have asked before the page was left in that moment.
+const writesAsked = () => page.evaluate(() => window.asked.splice(0));
+
 // koboFiles lists the Kobo's settings folder in the browser's file system.
 function koboFiles() {
   return page.evaluate(async () => {
@@ -227,9 +231,18 @@ before(async () => {
 
   browser = await chromium.launch();
   context = await browser.newContext({ viewport: { width: 1200, height: 860 }, deviceScaleFactor: 2 });
-  // The folder picker returns the fake Kobo in the browser's file system.
+  // The folder picker returns the fake Kobo in the browser's file system. Each
+  // write to it notes whether the browser would ask before the page is left then.
   await context.addInitScript(() => {
     window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("KOBOeReader");
+    window.asked = [];
+    const files = window.FileSystemFileHandle?.prototype, open = files?.createWritable;
+    if (open) files.createWritable = function (...args) {
+      const e = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(e);
+      window.asked.push(e.defaultPrevented);
+      return open.apply(this, args);
+    };
   });
   page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -298,8 +311,10 @@ describe("ebook_sync online", () => {
     assert.match(await vol.textContent(), /Kobo Libra 2/);
     await shot("02-found", page, { fullPage: true });
     await accessible(page, "a Kobo to pair");
+    await writesAsked();
     await vol.locator("text=Pair this Kobo").click();
     await page.locator(".success", { hasText: "Paired" }).waitFor({ timeout: 15000 });
+    assert.deepEqual(await writesAsked(), [true, true], "the browser asks before the page is left while it writes to the Kobo");
     await page.locator("#step-connect.done").waitFor();
 
     const after = await koboFiles();
@@ -559,6 +574,8 @@ describe("ebook_sync online", () => {
     await page.locator(".vol").locator("text=Unpair").click();
     await page.click("#confirm-ok");
     await page.locator(".success", { hasText: "Unpaired" }).waitFor({ timeout: 15000 });
+    const asked = await writesAsked();
+    assert.ok(asked.length > 1 && asked.every(Boolean), `the browser asks while it writes to the Kobo: ${asked}`);
     const files = await koboFiles();
     assert.equal(files["Kobo eReader.conf"], stockConf, "unpairing put the settings file back as it was");
     const names = Object.keys(files);

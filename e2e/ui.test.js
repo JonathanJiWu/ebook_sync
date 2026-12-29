@@ -485,10 +485,16 @@ describe("ebook_sync app", () => {
     await waitText(".toast", "Settings saved");
     await page.click("#open-settings");
     assert.equal(await page.inputValue("#set-cap"), "7", "saving again would bring back the old number");
-    await page.click("#settings-cancel");
     const free = setInterval(() => { while (held.length) held.shift()(); }, 50);
     await endRoutes();
     clearInterval(free);
+    // Another window saves other settings while this one only shows them.
+    const r = await page.request.post(`http://127.0.0.1:${ports.app}/api/settings`,
+      { headers: { "X-EBS": "1" }, data: { kobo_folder: dirs.kobo, new_book_cap: 6 } });
+    assert.ok(r.ok(), await r.text());
+    await until(() => page.evaluate(() => state.settings.new_book_cap === 6), 5000, "the page to know");
+    assert.equal(await leavingAsks(), false, "nothing was typed");
+    await page.click("#settings-cancel");
     await settings({ cap: 5 });
     await page.locator("#settings").waitFor({ state: "hidden" });
   });
@@ -498,6 +504,7 @@ describe("ebook_sync app", () => {
     await settings({ folder: path.basename(deep) });
     await waitText("#set-error", "not a full path");
     assert.deepEqual(await wrong("#set-folder"), [true, "true", "set-error"]);
+    assert.ok(await leavingAsks(), "the browser asks before the page is left");
     await accessible(page, "settings with an error");
     await page.fill("#set-folder", dirs.kobo);
     await page.fill("#set-cap", "0");
@@ -507,6 +514,10 @@ describe("ebook_sync app", () => {
     assert.equal(await page.getAttribute("#set-folder", "aria-invalid"), null);
     await page.click("#settings-cancel");
     await page.locator("#settings").waitFor({ state: "hidden" });
+    assert.equal(await leavingAsks(), false, "the settings were given up");
+    await page.click("#open-settings");
+    assert.deepEqual(await page.$$eval("#set-folder, #set-cap", (l) => l.map((n) => n.value)), [dirs.kobo, "5"]);
+    await page.click("#settings-cancel");
   });
 
   it("searches and sorts the library", async () => {
@@ -597,8 +608,15 @@ describe("ebook_sync app", () => {
     await page.fill("#f-series", "Rivers");
     await page.$eval("#f-cover", (n) => n.dispatchEvent(new Event("cancel", { bubbles: true })));
     assert.equal(await page.isVisible("#confirm"), false, "the book's window is about to close");
+    await hold("**/cover");
     await page.setInputFiles("#f-cover", picture);
+    await until(() => held.length, 5000, "the picture");
+    await page.fill("#f-series", "");
+    assert.ok(await leavingAsks(), "the browser asks before the page is left");
+    await page.fill("#f-series", "Rivers");
+    await letGo();
     await waitText(".toast", "Cover changed");
+    await endRoutes();
     await until(async () => (await cover()) !== before, 5000, "the new cover");
     assert.equal(await page.inputValue("#f-series"), "Rivers");
     await page.fill("#f-series", "");
@@ -837,6 +855,32 @@ describe("ebook_sync app", () => {
     await waitText("#detail-head", "#4");
     await closeBook();
     await elsewhere(title, 2);
+  });
+
+  it("puts back only what was edited when saving failed", async () => {
+    const title = "Salt and Iron";
+    const { id } = (await state()).books.find((b) => b.title === title);
+    allowedFailures.add(`507 POST /api/books/${id}/metadata`);
+    await hold("**/metadata");
+    await openBook(title);
+    await page.fill("#f-title", "Salt and Iron: A Novel");
+    await page.click("text=Save details");
+    await closeBook();
+    await letGo({ status: 507, json: { error: "The disk is full." } });
+    const failure = page.locator(".toast.error", { hasText: `The changes to “${title}” were not saved.` });
+    await failure.waitFor();
+    await endRoutes();
+    // Meanwhile, another window puts the book in a series.
+    await elsewhere(title, 3);
+    await failure.locator("button", { hasText: "Edit again" }).click();
+    await page.locator("#detail[open] #detail-title", { hasText: title }).waitFor();
+    assert.deepEqual(await page.$$eval("#f-title, #f-series, #f-index", (l) => l.map((n) => n.value)), ["Salt and Iron: A Novel", "Seasons", "3"]);
+    await page.fill("#f-title", title);
+    await page.fill("#f-series", "");
+    await page.fill("#f-index", "");
+    await page.click("text=Save details");
+    await until(async () => !(await state()).books.find((b) => b.id === id).series, 5000, "the series to be gone");
+    await closeBook();
   });
 
   it("keeps your place when something changes elsewhere", async () => {

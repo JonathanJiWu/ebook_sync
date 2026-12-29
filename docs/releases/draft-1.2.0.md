@@ -7,7 +7,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 **Books**
 
 - **Kindle AZW3 files (KF8) are read without another program.** Of a file that holds the book in the old and the new format, the new one is used. A Kindle file that cannot be read says why: copy protection, damage, or another kind of file.
-- **Text files (TXT) read better.** Lines that belong together become one paragraph, poems keep their lines, and neither a list of contents at the start nor the numbers of pages turn into chapters. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
+- **Text files (TXT) read better.** Lines that belong together become one paragraph, and poems keep their lines. A list of contents at the start no longer turns into chapters, nor, as a rule, do the page numbers of a scanned book. When ebook_sync is not sure how a file's letters are stored, it shows you a sample and asks.
 - **Web pages, RTF and FB2 files are refused,** with the advice to save them as EPUB. Before, they became text books full of codes.
 - **One odd or damaged book no longer stops ebook_sync.** Such a file could end the program, and again at every start when it was in your Kobo folder. It is now refused, with the reason, and everything else goes on.
 - **Copy-protected books from the Kobo store are recognized.** Many went to the Kobo as empty or odd pages before. ebook_sync cannot send them; a book that you bought from Kobo is in your Kobo library already.
@@ -35,14 +35,14 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 
 **Your Kobo**
 
-- **Pairing a Kobo again changes only the way to it,** also when you type the new address in by hand, or pair it after weeks. Before, it got every book again, those that you had removed from it too, and an update of the book that you were reading was no longer held back.
+- **Pairing a Kobo again changes only the way to it,** also when you type the new address in by hand, or up to 30 days after you unpaired it. Before, it got every book again, those that you had removed from it too, and an update of the book that you were reading was no longer held back.
 - **Highlights should show up in more books.** Others found that a Kobo hides the highlights of a chapter if the book's list of contents gives anything but the plain address of its page. ebook_sync now writes the list that way wherever a chapter begins its page. Nobody has checked this on a real Kobo yet: see [what can still go wrong](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/SAFETY.md#what-can-still-go-wrong).
 - **The first Sync also works when the Kobo's sign-in at the store has run out.** The Kobo renews it by itself, now that it is told.
 
 **The app**
 
 - **It can be used with the keyboard alone, and with large text.** The focus is visible and stays where you are, and nothing sticks out of the page on a small screen. Fields, buttons and messages are marked up for screen readers, too, but nobody has tried the app with one yet.
-- **Nothing you type gets lost** when something else changes in the app at the same time, when saving fails after you closed the book's window, or when you are signed out in the meantime. You are asked before you leave the page with something unsaved.
+- **Nothing you type gets lost** when something else changes in the app at the same time, when saving fails after you closed the book's window, or when you are signed out in the meantime. You are asked before you leave the page with something unsaved, or while it writes to your Kobo.
 - **When ebook_sync does not answer, the app says so everywhere,** and never shows an action as done that failed. Before, a book's window hid that message, and so did a server's proxy.
 - **More than six open tabs work.** They blocked each other before.
 - **When a Kobo keeps breaking off downloads,** the app says that the Kobo may be full.

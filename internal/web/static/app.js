@@ -139,6 +139,7 @@ function goTo(part, block = "start") {
 // ---- talking to the hub ----
 
 let offline = false;
+let changing = 0; // how many changes are on their way to the hub, or to a Kobo
 const SIGNED_OUT = "You are signed out. Sign in in another tab to go on here.";
 
 // api asks the hub for something, or to do something. Every answer of the hub
@@ -162,6 +163,7 @@ async function api(method, path, body, headers) {
     opt.headers["Content-Type"] = "application/json";
   }
   let r, data;
+  if (!reading) changing++;
   try {
     r = await fetch(path, opt);
     data = await r.json().catch((e) => {
@@ -172,6 +174,8 @@ async function api(method, path, body, headers) {
   } catch {
     setOffline(true);
     throw Object.assign(new Error("ebook_sync is not answering. Is it still running?"), { offline: true });
+  } finally {
+    if (!reading) changing--;
   }
   setOffline(false);
   if (!r.ok) throw Object.assign(new Error(data.signin ? SIGNED_OUT : data.error || strange(r)), { status: r.status, data });
@@ -1093,7 +1097,17 @@ const koboFiles = (() => {
     return { ...plan, saved, warning };
   }
 
-  return { supported, choose, inspect, pair, unpair };
+  // A change of the Kobo is more than its requests to the server.
+  const whole = (change) => async (...args) => {
+    changing++;
+    try {
+      return await change(...args);
+    } finally {
+      changing--;
+    }
+  };
+
+  return { supported, choose, inspect, pair: whole(pair), unpair: whole(unpair) };
 })();
 
 const browserPairUI = (() => {
@@ -1634,9 +1648,9 @@ function unsaved() {
 const saves = new Map(); // the end of the last save of each book
 const failed = new Set();
 
-// atStake tells whether something would be lost with this page: words that are
-// not saved, or books that are on their way.
-const atStake = () => unsaved() || saves.size > 0 || failed.size > 0 || adding > 0;
+// atStake tells whether something would be lost with this page: words or
+// settings that are not saved, or a change that is on its way.
+const atStake = () => unsaved() || settingsTyped() || saves.size > 0 || failed.size > 0 || changing > 0;
 
 // closeDetail closes the window, and says whether it did: the person may want
 // to go on in it.
@@ -1876,19 +1890,20 @@ async function saveWords(book, title, now, sep) {
     if (shown()) formProblem("");
   } catch (e) {
     if (shown()) formProblem(sentence(e.message));
-    else notSaved(book.id, title, now, sentence(e.message));
+    else notSaved(book.id, title, FIELDS.filter((f) => now[f] !== book.form[f]).map((f) => [f, now[f]]), sentence(e.message));
   } finally {
     if (book.saving === now) book.saving = null;
   }
 }
 
 // notSaved says that words were not saved whose window is closed, and keeps
-// them for as long as it says so.
+// them for as long as it says so: the fields that were edited, no others. What
+// these say may be out of date by the time the words are edited again.
 function notSaved(id, title, words, why) {
   const again = async () => {
     const free = await closeDetail();
     if (free) await openDetail(id);
-    if (free && detail.id === id && detail.form) for (const f of FIELDS) $(`#f-${f}`).value = words[f];
+    if (free && detail.id === id && detail.form) for (const [f, word] of words) $(`#f-${f}`).value = word;
     else notSaved(id, title, words, why);
     failed.delete(again);
   };
@@ -1898,11 +1913,9 @@ function notSaved(id, title, words, why) {
 
 // ---- adding books ----
 
-let adding = 0; // how many lots of books are being added
-
 async function upload(files) {
   if (!files.length) return;
-  adding++;
+  changing++; // until the last file was sent
   $("#uploads").hidden = false;
   const limit = state ? state.limits.max_upload_mb : 200;
   for (const f of files) {
@@ -1919,7 +1932,7 @@ async function upload(files) {
       finishUpload(row, "bad", e.message);
     }
   }
-  adding--;
+  changing--;
   scheduleRefresh();
 }
 
@@ -2040,9 +2053,10 @@ function phoneAppText() {
 function openSettings() {
   if (!state) return;
   const s = state.settings;
-  $("#set-folder").value = s.kobo_folder;
-  $("#set-cap").value = String(s.new_book_cap);
+  $("#set-folder").defaultValue = s.kobo_folder;
+  $("#set-cap").defaultValue = String(s.new_book_cap);
   $("#set-cap").max = String(state.limits.max_new_book_cap);
+  $("#settings-form").reset();
   settingsProblem("");
   $("#settings-info").replaceChildren(...(online() ? onlineInfo() : [
     el("dt", {}, "Version"), el("dd", {}, state.version),
@@ -2051,6 +2065,9 @@ function openSettings() {
     el("dt", {}, "Ports"), el("dd", {}, `${state.ports[0]} for the Kobo, ${state.ports[1]} for this app`)]));
   openDialog($("#settings"));
 }
+
+// settingsTyped tells whether other settings are in the window than it opened with.
+const settingsTyped = () => $("#settings").open && ["#set-folder", "#set-cap"].some((f) => $(f).value !== $(f).defaultValue);
 
 // settingsProblem says what is wrong with the settings, at the field it is
 // about, if it is about one.
