@@ -446,6 +446,7 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 	end := ""          // the last line of the text so far, without those in alone
 	var alone []string // the short lines after it, two at most, that can be running titles if a number follows
 	var above []string // the lines above the last number that can be the end of the text
+	var ends [8]string // end, as it was above the last number and those before it
 	l.walk(text, func(p part) bool {
 		switch p.kind {
 		case sceneBreak:
@@ -463,6 +464,8 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			}
 			asked.add(n, at)
 			above = append(above[:0], end)
+			copy(ends[1:], ends[:])
+			ends[0] = end
 			for _, line := range alone {
 				known, same := running.add(line)
 				if !known {
@@ -483,12 +486,16 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 			below, one, short := asked != nil, len(p.lines) == 1, columns(last, 80) < 80
 			switch {
 			case !below:
-			case insideSentence(above, first):
+			case insideSentence(above, ends[1:], first):
 				asked.inside++
 			case strings.HasSuffix(first, ","): // "Dear Margaret,"
 			case one && short:
 				if known, _ := running.add(first); known {
 					return true // the text comes below it
+				}
+			case !one && !l.spaced && columns(first, 80) < 80: // or on the next line, if it is long
+				if known, _ := running.add(first); known && insideSentence(above, ends[1:], p.lines[1]) {
+					asked.inside++
 				}
 			}
 			asked = nil
@@ -520,24 +527,26 @@ func (l *layout) findNumbers(text string) (chapters, breaks int) {
 
 // insideSentence reports whether a sentence goes on from one of the last lines
 // above a number to a line below it: the first has no end, and the second begins
-// with a small letter. A date, a quote or a dash can begin a chapter.
-func insideSentence(above []string, below string) bool {
+// with a small letter. A date, a quote or a dash can begin a chapter. The lines in
+// before stood above other numbers.
+func insideSentence(above, before []string, below string) bool {
 	next, _ := utf8.DecodeRuneInString(below)
 	if !unicode.IsLetter(next) || unicode.IsUpper(next) {
 		return false
 	}
 	// A name below a letter and "To be continued" have no end, either, but they are
-	// short. A script without small letters tells less: there a date with a place and
-	// a verse have to be told apart, too, and the text ends where a sentence does.
+	// short. A script without small letters tells less: there a date with a place, a
+	// verse and what every chapter ends with have to be told apart, too, and the text
+	// ends where a sentence does.
 	small, least := unicode.IsLower(next), 40
 	if small {
 		least = 20
 	}
 	for _, line := range slices.Backward(above) {
-		// In Thai, Lao and Khmer nothing marks the end of a sentence.
-		last, _ := utf8.DecodeLastRuneInString(line)
-		open := unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
+		open := unfinished(line)
 		switch {
+		case !small && slices.Contains(before, line):
+			return false
 		case open && columns(line, least) >= least:
 			return true
 		case !open && !small:
@@ -545,6 +554,13 @@ func insideSentence(above []string, below string) bool {
 		}
 	}
 	return false
+}
+
+// unfinished reports whether a line ends inside a sentence. In Thai, Lao and
+// Khmer nothing marks the end of one.
+func unfinished(line string) bool {
+	last, _ := utf8.DecodeLastRuneInString(line)
+	return unicode.IsLetter(last) && !unicode.In(last, unicode.Thai, unicode.Lao, unicode.Khmer) || strings.ContainsRune(",;-，、；", last)
 }
 
 // numberOf returns the number that a line consists of, or 0.
@@ -728,7 +744,8 @@ func (l layout) walk(text string, emit func(part) bool) {
 				addHeading(block[0])
 				addText(block[1:])
 			}
-		case !l.spaced && isHeading(block[n-1]): // the line before it is long
+		// The line before it is long. But "said" and "I." below it are no chapter.
+		case !l.spaced && isHeading(block[n-1]) && !(strings.HasSuffix(block[n-1], ".") && unfinished(block[n-2])):
 			addText(block[:n-1])
 			addHeading(block[n-1])
 		default:

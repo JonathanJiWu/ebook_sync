@@ -438,7 +438,6 @@ func TestNumbers(t *testing.T) {
 	twelve := strings.Fields("1 2 3 4 5 6 7 8 9 10 11 12")
 	chinese := strings.Repeat("他慢慢地走过了那条小路，看见远处的灯光。海上的风越来越大，他想起了许多年前的那个夜晚。\n\n", 40)
 	hebrew := strings.Repeat("הוא הלך לאט בשביל הקטן וראה את האור הרחוק. הרוח מן הים התחזקה, והוא נזכר בלילה ההוא לפני שנים רבות.\n\n", 20)
-	thai := strings.Repeat("เช้าวันนั้นเรือออกจากท่าแล้วเขาก็เดินกลับบ้านตามทางเดินริมทะเลกับน้องชายของเขาที่มารออยู่ตั้งแต่เมื่อคืน\n\n", 16)
 	// Twelve chapters of sentences that are all different. Every line has an empty
 	// line after it, or none has.
 	prose := func(words []string, space, stop string, seed, sentences int) string {
@@ -456,6 +455,13 @@ func TestNumbers(t *testing.T) {
 	}
 	english := strings.Fields("the lamp burned low over grey water while somebody walked up and down on a pier and waited for boats")
 	signs := strings.Split("他慢慢地走过了那条小路看见远处的灯光海上的风越来越大", "")
+	thai := "" // nothing marks the end of a sentence
+	for i := range 96 {
+		if i%8 == 0 {
+			thai += fmt.Sprintf("%d\n\n", i/8+1)
+		}
+		thai += prose(strings.Fields("เช้า วัน นั้น เรือ ออก จาก ท่า แล้ว เขา เดิน กลับ บ้าน ตาม ทาง ริม ทะเล กับ น้องชาย ของ มา รอ เมื่อคืน"), "", "", i, 4) + "\n\n"
+	}
 	inLines := func(text string, lines, width int) (out []string) {
 		for line := range slices.Chunk([]rune(text)[:lines*width-1], width) {
 			out = append(out, string(line))
@@ -477,34 +483,81 @@ func TestNumbers(t *testing.T) {
 		oneLine += fmt.Sprintf("%d\n\n%s\n\n", i+1, line)
 	}
 	// Twelve chapters without empty lines. The first line of each paragraph is indented,
-	// and the last one is long, too. The number stands above each chapter, or below
-	// every page of 30 lines, alone or with a title above it.
-	solid := func(title string, paragraph func(seed int) []string) (chapters, pages, titled string) {
-		lines := 0
+	// and the last one is long, too. The number stands above each chapter, or, with
+	// titles or without, below every page of 30 lines.
+	solid := func(paragraph func(chapter, n int) []string) (chapters string, pages func(between string) string) {
+		var all []string
 		for i := range 12 {
 			chapters += fmt.Sprintf("%d\n", i+1)
 			for j := range 8 {
-				for _, line := range paragraph(100*i + j) {
-					chapters += line + "\n"
-					pages += line + "\n"
-					titled += line + "\n"
-					if lines++; lines%30 == 0 {
-						pages += fmt.Sprintf("%d\n", lines/30)
-						titled += fmt.Sprintf("%s\n%d\n", title, lines/30)
-					}
-				}
+				lines := paragraph(i, j)
+				chapters += strings.Join(lines, "\n") + "\n"
+				all = append(all, lines...)
 			}
 		}
-		return chapters, pages, titled
+		return chapters, func(between string) (s string) {
+			for i, line := range all {
+				s += line + "\n"
+				if i%30 == 29 {
+					s += strings.ReplaceAll(between, "N", strconv.Itoa(i/30+1)) + "\n"
+				}
+			}
+			return s
+		}
 	}
-	solidChapters, solidPages, solidTitled := solid("THE LAMP", func(seed int) []string {
-		lines := strings.Split(wrap(prose(english, " ", ".", seed, 9), 60, "    "), "\n")[:7]
+	paragraph := func(i, j int) []string {
+		lines := strings.Split(wrap(prose(english, " ", ".", 100*i+j, 9), 60, "    "), "\n")[:7]
 		lines[6] = strings.TrimSuffix(lines[6], ".") + "."
 		return lines
+	}
+	inChinese := func(i, j int) []string { return inLines("　　"+prose(signs, "", "。", 100*i+j, 24), 7, 36) }
+	solidChapters, solidPages := solid(paragraph)
+	solidChinese, solidChinesePages := solid(inChinese)
+	// Some paragraphs end with a number that had no room on the line above.
+	counted, _ := solid(func(i, j int) []string {
+		lines := paragraph(i, j)
+		if j == 3 {
+			lines = append(lines[:6], []string{"“And that is all I know about the boats,” said", "“And the rest of the story you will find in our", "He looked for the house for hours. It was number"}[i%3],
+				[]string{"I.", "Chapter 2.", "12."}[i%3])
+		}
+		return lines
 	})
-	solidChinese, solidChinesePages, solidChineseTitled := solid("海上的灯光", func(seed int) []string {
-		return inLines("　　"+prose(signs, "", "。", seed, 24), 7, 36)
+	// Every chapter ends with the same two lines, or nearly the same one.
+	sameNote, _ := solid(func(i, j int) []string {
+		if j < 7 {
+			return inChinese(i, j)
+		}
+		return append(inChinese(i, j), "　　未完待续。如果您喜欢这部作品，欢迎您来起点中文网投推荐票和月票，", "您的支持，就是我最大的动力。")
 	})
+	const longNote = "求推荐票，求收藏，求月票，请大家多多支持本书，每天早上和晚上各有一章，新的一卷马上就要开始了，谢谢各位书友"
+	// Or with a verse, or the number has a full stop.
+	verses, _ := solid(func(i, j int) []string {
+		if j < 7 {
+			return paragraph(i, j)
+		}
+		return append(paragraph(i, j), "    "+paragraph(i, 9)[2])
+	})
+	withStops := regexp.MustCompile(`(?m)^(\d+)$`).ReplaceAllString(solidChapters, "$1.")
+	nextTime, _ := solid(func(i, j int) []string {
+		if j < 7 {
+			return inChinese(i, j)
+		}
+		return append(inChinese(i, j)[:6], inChinese(i, 9)[1], fmt.Sprintf("且听第%c回分解。", []rune("二三四五六七八九十百千万")[i]))
+	})
+	newPages := "" // every chapter begins on a new page, so its number stands below that of the page
+	for i := range 12 {
+		newPages += roman[i] + "\n"
+		for j := range 8 {
+			lines := inChinese(i, j)
+			switch j {
+			case 4:
+				lines[0] += fmt.Sprintf("\n%d", 2*i+1)
+			case 7:
+				lines[6] = lines[6][len(lines[6])/3*2:] + fmt.Sprintf("\n%d", 2*i+2)
+			}
+			newPages += strings.Join(lines, "\n") + "\n"
+		}
+	}
 	cut := "" // every second page ends inside a sentence
 	for i, n := range []rune("一二三四五六七八九十百千") {
 		cut += fmt.Sprintf("%d\n\n%s%s他慢慢地走过了那条小路，看见远处的第%c座%s\n\n", i+1, []string{"", "的灯光。"}[i%2], chinese, n, []string{"", "灯光。"}[i%2])
@@ -538,17 +591,30 @@ func TestNumbers(t *testing.T) {
 		{"chapters that begin in the middle and end with a name", framed("and so it went on.", chapter, "Robert|Margaret|Anna|Ines Calder|Peter|John|Mary Ann"), twelve, 12, 0, 0},
 		{"chapters with prime numbers", odd(chapter, "", "", 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37), strings.Fields("2 3 5 7 11 13 17 19 23 29 31 37"), 12, 0, 0},
 		{"Chinese chapters, to be continued", odd(chinese, "", "未完待续\n\n"), twelve, 12, 0, 0},
-		{"Thai chapters, without full stops", odd(thai, "", ""), twelve, 12, 0, 0},
+		{"Thai chapters, without full stops", thai, twelve, 12, 0, 0},
 		{"chapters with an empty line after every line", airy, twelve, 12, 0, 0},
 		{"chapters in short lines, without empty lines", dense, twelve, 12, 0, 0},
 		{"Chinese chapters with an empty line after every line", airyChinese, twelve, 12, 0, 0},
 		{"chapters without empty lines, of paragraphs that end with a long line", solidChapters, twelve, 12, 0, 0},
 		{"Chinese chapters without empty lines, of paragraphs that end with a long line", solidChinese, twelve, 12, 0, 0},
 		{"Chinese chapters that all end with the same words", framed("海上的灯光还亮着。", chinese, "求推荐票，求收藏，求月票，请大家多多支持"), twelve, 12, 0, 0},
-		{"pages without empty lines", solidPages, []string{"Part 1"}, 0, 0, 0},
-		{"pages without empty lines, with a running title above the number", solidTitled, []string{"Part 1"}, 0, 0, 22},
-		{"Chinese pages without empty lines", solidChinesePages, []string{"Part 1"}, 0, 0, 0},
-		{"Chinese pages without empty lines, with a running title above the number", solidChineseTitled, []string{"Part 1"}, 0, 0, 22},
+		{"Chinese chapters that all end with the same long line", framed("海上的灯光还亮着。", chinese, longNote), twelve, 12, 0, 0},
+		{"Chinese chapters that all end with the same long line and one more", framed("海上的灯光还亮着。", chinese, longNote+"\n\n（本章完）"), twelve, 12, 0, 0},
+		{"Chinese chapters that end with the same long line in turns", framed("海上的灯光还亮着。", chinese, longNote+"|"), twelve, 12, 0, 0},
+		{"chapters without empty lines, that end with a verse", verses, twelve, 12, 0, 0},
+		{"chapters without empty lines, with a full stop after the number", withStops, strings.Fields("1. 2. 3. 4. 5. 6. 7. 8. 9. 10. 11. 12."), 12, 0, 0},
+		{"chapters without empty lines, of paragraphs that end with a number", counted, twelve, 12, 0, 0},
+		{"Chinese chapters without empty lines, that all end with the same two lines", sameNote, twelve, 12, 0, 0},
+		{"Chinese chapters without empty lines, that all end with nearly the same line", nextTime, twelve, 12, 0, 0},
+		{"Chinese chapters without empty lines, that begin on new pages", newPages, roman, 12, 0, 12},
+		{"pages without empty lines", solidPages("N"), []string{"Part 1"}, 0, 0, 0},
+		{"pages without empty lines, with a running title above the number", solidPages("THE LAMP\nN"), []string{"Part 1"}, 0, 0, 22},
+		{"pages without empty lines, with a running title of two lines above the number", solidPages("The Lamp on the Pier\nand Other Stories\nN"), []string{"Part 1"}, 0, 0, 22},
+		{"pages without empty lines, with a running title below the number", solidPages("N\nTHE LAMP"), []string{"Part 1"}, 0, 0, 0},
+		{"pages without empty lines, with a long running title below the number", solidPages("N\nThe Lamp on the Pier at Port Erin, and Other Stories"), []string{"Part 1"}, 0, 0, 0},
+		{"Chinese pages without empty lines", solidChinesePages("N"), []string{"Part 1"}, 0, 0, 0},
+		{"Chinese pages without empty lines, with the number twice", solidChinesePages("N\nN"), []string{"Part 1"}, 0, 0, 22},
+		{"Chinese pages without empty lines, with a running title above the number", solidChinesePages("海上的灯光\nN"), []string{"Part 1"}, 0, 0, 22},
 		{"Chinese chapters, the first of which has no full stop at the end", framed("海上的灯光还亮着。", chinese, "他慢慢地走过了那条小路，看见远处的灯光，海上的风越来越大|||||||||||"), twelve, 12, 0, 0},
 		{"Chinese pages", cut, []string{"Part 1"}, 0, 0, 12},
 		{"Chinese pages of cut lines", narrow, []string{"Part 1"}, 0, 0, 12},
