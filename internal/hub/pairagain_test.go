@@ -816,6 +816,61 @@ func TestPairAgainNoAnswer(t *testing.T) {
 	}
 }
 
+// TestPairAgainUnconfirmed: the Kobo got a page of a Sync, but then the connection
+// was lost. That it has the page, it can only say with its new pairing. Until then
+// the person has decided otherwise about some of the books.
+func TestPairAgainUnconfirmed(t *testing.T) {
+	for _, how := range []string{"over USB", "in the browser", "by hand"} {
+		for _, days := range []int{0, 40} {
+			t.Run(fmt.Sprintf("%s, %d days later", how, days), func(t *testing.T) {
+				k := newKoboInUse(t)
+				fresh := k.add("Fresh", nil)
+				k.add("On it", map[int]int{1: 1})
+				if _, err := k.dev.SyncPage(); err != nil {
+					t.Fatal(err)
+				}
+				before := k.counts()
+				if b := k.dev.Books; !b[k.deleted].Removed || !b[k.leaving].Removed || b[fresh] == nil || b[k.onIt].File != nil {
+					t.Fatal("the page has not what it should")
+				}
+				k.must(k.h.L.Restore(k.deleted))
+				k.must(k.h.L.SendAgain(k.leaving, k.device()))
+				k.must(k.h.L.Trash(fresh, true))
+				k.lieAround(days)
+				k.pairings()[how]()
+				k.dev.DropAfter = 1
+				if _, err := k.dev.Sync(); err == nil {
+					t.Fatal("the answer arrived")
+				}
+				for range 2 {
+					k.sync()
+				}
+				for _, id := range []string{k.deleted, k.leaving, k.onIt} {
+					k.download(id)
+				}
+				for range 2 {
+					k.sync()
+				}
+				k.wantLedger()
+				if !k.dev.Books[fresh].Removed {
+					t.Error("a book that was deleted is still on the Kobo")
+				}
+				// Two come back, one goes, and three have a new address.
+				once := []string{k.deleted, k.leaving, fresh, k.onIt, k.outdated, k.listed}
+				for id, n := range k.counts() {
+					want := before[id]
+					if slices.Contains(once, id) {
+						want++
+					}
+					if n != want {
+						t.Errorf("%s was sent %d times, want %d", k.dev.Books[id].Title, n, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestNameStays: a Kobo that was set up by hand has its name from an earlier
 // pairing. It keeps it when that one is deleted, whatever is paired after that.
 func TestNameStays(t *testing.T) {

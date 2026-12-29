@@ -44,12 +44,13 @@ func ApplyEnvelope(q store.Queryer, deviceID string, e LedgerEnvelope, at string
 	return err
 }
 
-// AckBatch applies every envelope of an unacknowledged batch. It returns
-// false if the batch is unknown, already acknowledged or discarded.
-func AckBatch(q store.Queryer, deviceID, batchID, at string) (bool, error) {
+// AckBatch applies every envelope of an unacknowledged batch, which came from
+// this pairing or from an earlier one of the same Kobo. It returns false if the
+// batch is unknown, already acknowledged or discarded.
+func AckBatch(q store.Queryer, deviceID, from, batchID, at string) (bool, error) {
 	var raw string
 	err := q.QueryRow(`SELECT envelopes_json FROM sync_batches WHERE batch_id = ? AND device_id = ? AND acked_at IS NULL AND discarded = 0`,
-		batchID, deviceID).Scan(&raw)
+		batchID, from).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -66,8 +67,18 @@ func AckBatch(q store.Queryer, deviceID, batchID, at string) (bool, error) {
 		}
 	}
 	_, err = q.Exec(`UPDATE sync_batches SET acked_at = ? WHERE batch_id = ?`, at, batchID)
+	if err == nil && from != deviceID {
+		_, err = q.Exec(announceAgain, deviceID)
+	}
 	return err == nil, err
 }
+
+// announceAgain is for a Kobo that was paired again as device ?1. A file that it
+// has not downloaded yet has to be announced once more: the address that it knows
+// for it is one of an earlier pairing.
+const announceAgain = `UPDATE device_books SET delivered_content_rev = COALESCE(downloaded_content_rev, 0),
+	download_state = 'none', download_content_rev = NULL, download_ranges = '[]', interrupted_count = 0
+	WHERE device_id = ?1 AND state = 'acked' AND downloaded_content_rev IS NOT delivered_content_rev`
 
 // ImplicitAck applies the newest unacknowledged envelope for a book: a
 // download or a state PUT proves the device has the entitlement (plan 5.6).
@@ -184,11 +195,7 @@ func TakeOver(q store.Queryer, deviceID, at string) error {
 			`UPDATE device_books SET device_id = ?1 WHERE device_id = ?2`,
 			`DELETE FROM reading_states WHERE device_id = ?2 AND book_id IN (SELECT book_id FROM reading_states WHERE device_id = ?1)`,
 			`UPDATE reading_states SET device_id = ?1 WHERE device_id = ?2`,
-			// A file that the Kobo has not downloaded yet has to be announced
-			// again: the address that it knows for it is one of the old pairing.
-			`UPDATE device_books SET delivered_content_rev = COALESCE(downloaded_content_rev, 0),
-				download_state = 'none', download_content_rev = NULL, download_ranges = '[]', interrupted_count = 0
-				WHERE device_id = ?1 AND state = 'acked' AND downloaded_content_rev IS NOT delivered_content_rev`,
+			announceAgain,
 		} {
 			if _, err := q.Exec(change, deviceID, last); err != nil {
 				return err
