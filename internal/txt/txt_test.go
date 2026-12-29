@@ -351,6 +351,9 @@ func TestNumbers(t *testing.T) {
 	both := func(n int) string {
 		return "The Lamp on the Pier.\n\n" + strconv.Itoa(n) + "\n\nINES CALDER\n\nThe Lamp"
 	}
+	const longTitle = "The Lamp on the Pier at Port Erin, and Other Stories of the Sea."
+	longBelow := func(n int) string { return strconv.Itoa(n) + "\n\n" + longTitle }
+	longAbove := func(n int) string { return longTitle + "\n\n" + strconv.Itoa(n) }
 	twoAbove := func(n int) string { return "INES CALDER\n\nTHE LAMP\n\n" + strconv.Itoa(n) }
 	unreadable := func(n int) string {
 		if n%3 == 0 {
@@ -503,6 +506,8 @@ func TestNumbers(t *testing.T) {
 		{"pages in chapters", scanned(strconv.Itoa), roman, 12, 0, 32},
 		{"pages with a running title below the number", scanned(below), roman, 12, 0, 32},
 		{"pages with a running title above the number", scanned(above), roman, 12, 0, 32},
+		{"pages with a long running title below the number", scanned(longBelow), roman, 12, 0, 32},
+		{"pages with a long running title above the number", scanned(longAbove), roman, 12, 0, 32},
 		{"pages with a running title in turns", scanned(inTurns), roman, 12, 0, 32},
 		{"pages with two running titles in turns", scanned(two), roman, 12, 0, 32},
 		{"pages with running titles on both sides", scanned(both), roman, 12, 0, 32},

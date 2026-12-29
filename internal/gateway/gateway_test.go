@@ -325,6 +325,71 @@ func TestNewBookCap(t *testing.T) {
 	e.checkConsistent()
 }
 
+// TestOrderOfChanges: when not everything fits on one page, removals come
+// first, then new texts, new details and new books, and of each the oldest
+// change (plan section 5.6).
+func TestOrderOfChanges(t *testing.T) {
+	e := setup(t, func(c *gateway.Config) { c.MaxEnvelopes = 1; c.NewBookCap = 50; c.MaxHubPages = 1 })
+	var ids []string
+	add := func(name string, n int) {
+		for i := range n {
+			ids = append(ids, e.add(fmt.Sprintf("%s %d", name, i), uint64(400+len(ids)), nil))
+		}
+	}
+	add("Old", 6)
+	for len(e.hubVisible()) < 6 {
+		e.sync()
+	}
+	// The other way round, and not in the order in which the books were added.
+	add("New", 6)
+	for _, i := range []int{5, 4} {
+		title := fmt.Sprintf("Old %d, corrected", i)
+		if _, err := e.lib.EditMetadata(ids[i], library.MetadataPatch{Title: &title}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.lib.Decide(ids[i], library.DecisionPushMetadata); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, i := range []int{3, 2} {
+		e.add(fmt.Sprintf("Old %d", i), uint64(400+i), map[int]int{1: 0})
+	}
+	for _, i := range []int{1, 0} {
+		if err := e.lib.Trash(ids[i], true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"removed 1", "removed 0", "text 3", "text 2", "details 5", "details 4", "new 6", "new 7", "new 8", "new 9", "new 10", "new 11"}
+	var got []string
+	for range want {
+		before := map[string]kobosim.Book{}
+		for _, id := range ids {
+			if b := e.dev.Books[id]; b != nil {
+				before[id] = *b
+			}
+		}
+		e.sync() // brings one change
+		for i, id := range ids {
+			b, was := e.dev.Books[id], before[id]
+			switch {
+			case b == nil:
+			case b.Removed && !was.Removed:
+				got = append(got, fmt.Sprint("removed ", i))
+			case b.Announced > was.Announced:
+				got = append(got, fmt.Sprint("new ", i))
+			case b.URL != was.URL:
+				got = append(got, fmt.Sprint("text ", i))
+			case b.Changed > was.Changed:
+				got = append(got, fmt.Sprint("details ", i))
+			}
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the Kobo got\n%q, want\n%q", got, want)
+	}
+	e.checkConsistent()
+}
+
 // A safety stop: one Sync sends at most MaxHubPages hub pages, so the hub
 // can never keep a Kobo syncing; the next Sync carries on where it stopped.
 func TestSyncStopsAfterMaxHubPages(t *testing.T) {

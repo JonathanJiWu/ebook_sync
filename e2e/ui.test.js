@@ -943,11 +943,13 @@ describe("ebook_sync app", () => {
       document.createElement = function (...a) { n++; return create.apply(this, a); };
       const count = (change) => { n = 0; change(); return n; };
       const type = (text) => { const f = document.querySelector("#filter"); f.value = text; f.dispatchEvent(new Event("input")); };
+      // What it says about the book itself, not which version is on the Kobo.
+      const told = (id) => ["h3", ".meta"].map((part) => card(id).querySelector(part).innerText).join("\n");
       const out = { all: count(render), nothing: count(render) };
       out.one = count(() => { state = { ...state, books: books.map((b, i) => (i === 7 ? { ...b, title: "A new name", rev: 2 } : b)) }; render(); });
-      out.shown = card("book-7").innerText;
+      out.shown = told("book-7");
       out.back = count(() => { state = { ...state, books }; render(); });
-      out.shownBack = card("book-7").innerText;
+      out.shownBack = told("book-7");
       out.search = count(() => { type("Book 39"); type(""); });
       out.cards = document.querySelectorAll("#books .card").length;
       out.kobos = count(() => { state = { ...state, devices: [...real.devices, { ...real.devices[0], id: "another" }] }; render(); });
@@ -960,8 +962,8 @@ describe("ebook_sync app", () => {
     assert.ok(made.all > 2000, `${made.all} elements for 400 books`);
     const few = made.nothing + 40;
     assert.ok(made.nothing < 400 && made.one < few && made.back < few && made.search < 2 * few, JSON.stringify(made));
-    assert.match(made.shown, /A new name[^]*version 2/);
-    assert.match(made.shownBack, /Book 7\n/);
+    assert.match(made.shown, /^A new name\n.*version 2/);
+    assert.match(made.shownBack, /^Book 7\n/);
     assert.doesNotMatch(made.shownBack, /version 2/);
     assert.equal(made.cards, 400);
     assert.match(made.pills, /^Kobo.*: /, "with two Kobos, a book says which one it is on");
