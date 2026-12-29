@@ -35,7 +35,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 
 **Your Kobo**
 
-- **Pairing a Kobo again changes only the way to it,** also when you type the new address in by hand, or up to 30 days after you unpaired it. Before, it got every book again, those that you had removed from it too, and an update of the book that you were reading was no longer held back.
+- **Pairing a Kobo again changes only the way to it,** also when you type the new address in by hand, or up to 30 days after you unpaired it. But a Kobo that synced with the Kobo store in between gets its books once more, except those that you removed from it: ebook_sync cannot tell it from one that was reset. Before, every Kobo got every book again, those that you had removed from it too, and an update of the book that you were reading was no longer held back.
 - **Highlights should show up in more books.** Others found that a Kobo hides the highlights of a chapter if the book's list of contents gives anything but the plain address of its page. ebook_sync now writes the list that way wherever a chapter begins its page. Nobody has checked this on a real Kobo yet: see [what can still go wrong](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/SAFETY.md#what-can-still-go-wrong).
 - **The first Sync also works when the Kobo's sign-in at the store has run out.** The Kobo renews it by itself, now that it is told.
 

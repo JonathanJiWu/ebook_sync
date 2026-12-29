@@ -87,7 +87,9 @@ file, a bad firmware update and, rarely, a bad book.
   Kobo's Wi-Fi off elsewhere: a paired Kobo looks for your PC's address on any network. With
   [a home server](ONLINE.md) the connection is encrypted, wherever the Kobo is.
 - **A firmware update can set `api_endpoint` back** to the store. The Kobo then syncs with the store
-  as before; pair it again.
+  as before; pair it again. A Kobo that synced with the store in between gets its books once more,
+  except those that you removed from it: ebook_sync cannot tell it from one that was reset. This is
+  also so after you unpaired it.
 - **After unpairing,** the Kobo's next Sync with the store sends a sync token that ebook_sync
   issued. What the store does with it is not confirmed. We found no report of trouble from
   calibre-web users, whose tokens work the same way. If store syncing misbehaves, sign out on the

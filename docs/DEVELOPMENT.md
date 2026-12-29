@@ -208,13 +208,13 @@ can be a link to another one; links to folders inside it are not followed.
 - **The Kobo endpoint is plain HTTP on your local network** (the Kobo is not given a certificate
   in this phase). Its URL carries a 256-bit token. The hub stores only the token's SHA-256 and
   binds it to the first Kobo that uses it (`X-Kobo-Deviceid`, within 7 days of pairing). Pairing
-  again revokes the old token; the new pairing takes over what the old one knew about the Kobo
-  (`library.TakeOver`). It is the same Kobo if the serial number is the same or, where a setting
-  that was typed in by hand leaves that unknown, the `X-Kobo-Deviceid`. Someone who records the
-  network's traffic can read the token, the books, and the Kobo's sign-in to the store, which
-  passes through the hub (plan section 7.2, T2). So use it on a network you trust
-  ([SAFETY.md](SAFETY.md#what-can-still-go-wrong) tells users); HTTPS is a later phase (AT-30).
-  `ebsync host` has https.
+  again revokes the old token, at the latest when the Kobo calls with the new one; the new pairing
+  takes over what the old one knew about the Kobo (`library.TakeOver`). It is the same Kobo if the
+  serial number is the same or, where a setting that was typed in by hand leaves that unknown, the
+  `X-Kobo-Deviceid`. Someone who records the network's traffic can read the token, the books, and
+  the Kobo's sign-in to the store, which passes through the hub (plan section 7.2, T2). So use it
+  on a network you trust ([SAFETY.md](SAFETY.md#what-can-still-go-wrong) tells users); HTTPS is a
+  later phase (AT-30). `ebsync host` has https.
 - **Store traffic** is forwarded to the store unchanged. The hub does not store or log the Kobo's
   store credentials. Hub book IDs are removed from analytics and collection requests before they
   are forwarded, so the store does not learn about your own books from these. Highlights and notes
