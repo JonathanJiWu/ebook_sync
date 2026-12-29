@@ -21,7 +21,7 @@ type Spec struct {
 	UniqueID    string
 	Version     string   // "2.0" or "3.0" (default)
 	Chapters    []string // chapter bodies as XHTML fragments (or plain paragraphs separated by blank lines)
-	Cover       bool     // include a JPEG cover
+	Cover       bool     // include a small JPEG cover; drawing one takes far longer than all the rest
 	CoverColor  color.RGBA
 	ExtraHead   string            // markup inserted in every chapter's <head>
 	ExtraFiles  map[string][]byte // additional zip entries
@@ -113,9 +113,9 @@ func EPUB(s Spec) []byte {
 		if c.A == 0 {
 			c = color.RGBA{40, 80, 160, 255}
 		}
-		img := image.NewRGBA(image.Rect(0, 0, 600, 800))
-		for y := 0; y < 800; y++ {
-			for x := 0; x < 600; x++ {
+		img := image.NewRGBA(image.Rect(0, 0, 60, 80))
+		for y := 0; y < 80; y++ {
+			for x := 0; x < 60; x++ {
 				img.Set(x, y, c)
 			}
 		}

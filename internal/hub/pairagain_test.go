@@ -45,7 +45,7 @@ func (k *koboInUse) add(title string, edits map[int]int) string {
 		seed = seed*31 + uint64(c)
 	}
 	res, err := k.h.L.Ingest(library.IngestRequest{Filename: title + ".epub", Data: testbooks.EPUB(testbooks.Spec{Title: title, Author: "Ada Writer", Language: "en",
-		UniqueID: "urn:x:" + title, Chapters: testbooks.Prose(seed, 5, edits)})})
+		UniqueID: "urn:x:" + title, Chapters: testbooks.Prose(seed, 5, edits), Cover: true})})
 	if err != nil || res.Outcome != library.OutcomePublished {
 		k.Fatalf("adding %s: %+v, %v", title, res, err)
 	}

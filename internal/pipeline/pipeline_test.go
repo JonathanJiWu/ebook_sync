@@ -150,7 +150,7 @@ func TestEPUBPipeline(t *testing.T) {
 	if r.Metadata.Identifiers.ISBN13 != "9780000000002" {
 		t.Fatalf("isbn: %+v", r.Metadata.Identifiers)
 	}
-	if r.Cover == nil || r.Cover.Generated || r.Cover.Width != 600 {
+	if r.Cover == nil || r.Cover.Generated || r.Cover.Width != 60 {
 		t.Fatalf("cover: %+v", r.Cover)
 	}
 	a, err := r.Build(bookID, false)

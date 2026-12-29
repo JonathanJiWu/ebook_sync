@@ -151,13 +151,13 @@ func (f *folder) intakeRows() int {
 
 func book(edits map[int]int) []byte {
 	return testbooks.EPUB(testbooks.Spec{Title: "Folder Book", Author: "Ada Writer", Language: "en",
-		UniqueID: "urn:uuid:dddddddd-4444-4444-8444-444444444444", Chapters: testbooks.Prose(5, 4, edits)})
+		UniqueID: "urn:uuid:dddddddd-4444-4444-8444-444444444444", Chapters: testbooks.Prose(5, 4, edits), Cover: true})
 }
 
 // numbered makes different books.
 func numbered(i int) []byte {
 	return testbooks.EPUB(testbooks.Spec{Title: fmt.Sprintf("Harbor %02d", i), Author: "Ada Writer", Language: "en",
-		UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", i), Chapters: testbooks.Prose(uint64(i), 4, nil)})
+		UniqueID: fmt.Sprintf("urn:uuid:00000000-0000-4000-8000-%012d", i), Chapters: testbooks.Prose(uint64(i), 4, nil), Cover: true})
 }
 
 func TestFolderImport(t *testing.T) {
@@ -682,29 +682,36 @@ func TestAnsweredFile(t *testing.T) {
 // does not wait until all new files are added. The next start goes on.
 func TestStopWhileAdding(t *testing.T) {
 	f := newFolder(t)
-	const n = 30
+	const n = 8
 	for i := range n {
 		f.put(fmt.Sprintf("%02d.epub", i), numbered(i))
 	}
-	run := func(until int) {
-		w := New(f.l, f.root, nil)
-		w.Stable = 50 * time.Millisecond
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		done := make(chan struct{})
-		go func() { defer close(done); w.Run(ctx) }()
-		for deadline := time.Now().Add(30 * time.Second); len(f.books()) < until; {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d books after 30 seconds", len(f.books()))
+	// stopAfter runs the watcher and stops it when it has looked at so many
+	// files. It gives up after two minutes.
+	stopAfter := func(files int) {
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		looked := 0
+		w := New(f.l, f.root, slog.New(slog.NewTextHandler(lines(func(line string) {
+			if strings.Contains(line, "looked at a file") {
+				if looked++; looked == files {
+					stop()
+				}
 			}
-			time.Sleep(time.Millisecond)
-		}
-		cancel()
-		<-done
+		}), nil)))
+		w.Stable = 50 * time.Millisecond
+		w.Run(ctx)
 	}
-	run(1)
-	if got := len(f.books()); got > n/2 {
-		t.Fatalf("%d of %d books were added before the watcher stopped", got, n)
-	}
-	run(n)
+	stopAfter(1)
+	f.wantBooks(1, "after stopping the watcher at the first file")
+	stopAfter(n - 1)
+	f.wantBooks(n, "after the next start")
+}
+
+// lines is told each line of a log.
+type lines func(line string)
+
+func (f lines) Write(b []byte) (int, error) {
+	f(string(b))
+	return len(b), nil
 }
