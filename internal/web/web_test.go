@@ -373,8 +373,19 @@ func TestUploadAndActions(t *testing.T) {
 	if w := call(s, "POST", "/api/books/"+id+"/trash", nil, posting); w.Code != 200 {
 		t.Fatalf("trash: %d %s", w.Code, w.Body)
 	}
-	if st := state(); len(st.Books) != 0 || len(st.Trash) != 1 || st.Trash[0].Restorable == "" {
-		t.Errorf("after trash: %d books, trash %+v", len(st.Books), st.Trash)
+	// Also when the library was changed once while the computer's clock was ahead.
+	for _, stored := range []string{"restorable_until", "'2099-01-01T00:00:00Z'"} {
+		if _, err := s.H.S.DB.Exec(`UPDATE books SET restorable_until = ` + stored); err != nil {
+			t.Fatal(err)
+		}
+		st := state()
+		if len(st.Books) != 0 || len(st.Trash) != 1 {
+			t.Fatalf("after trash: %d books, trash %+v", len(st.Books), st.Trash)
+		}
+		until, err := time.Parse(time.RFC3339, st.Trash[0].Restorable)
+		if left := time.Until(until); err != nil || left > library.TrashDays*24*time.Hour || left < library.TrashDays*24*time.Hour-time.Minute {
+			t.Errorf("the Trash gives the book back until %q", st.Trash[0].Restorable)
+		}
 	}
 	s.H.L.Now = func() time.Time { return time.Now().AddDate(0, 0, library.TrashDays+1) }
 	if st := state(); len(st.Trash) != 0 {

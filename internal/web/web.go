@@ -394,9 +394,9 @@ func recordView(r *model.RevisionRecord) bookView {
 }
 
 // withRow adds what the library says about the book.
-func (v bookView) withRow(b *library.Row) bookView {
+func (v bookView) withRow(l *library.Library, b *library.Row) bookView {
 	v.Status, v.UpdatedAt, v.PushPolicy = b.Status, b.UpdatedAt, b.PushPolicy
-	v.Renderer, v.UserHold, v.Restorable = b.RendererPref, b.UserHold, b.Restorable
+	v.Renderer, v.UserHold, v.Restorable = b.RendererPref, b.UserHold, l.RestorableUntil(b)
 	v.Devices = []bookDeviceView{}
 	if v.PushPolicy == "" {
 		v.PushPolicy = model.PushDeferIfReading
@@ -423,7 +423,7 @@ func (s *Server) bookViews(books []*library.Row) map[string]*bookView {
 			v = recordView(read.Rec)
 		}
 		list[b.BookID] = v
-		v = v.withRow(b)
+		v = v.withRow(s.H.L, b)
 		views[b.BookID] = &v
 	}
 	s.list = list
@@ -731,7 +731,7 @@ func (s *Server) book(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	devs, _ := s.devices()
-	v := recordView(b.Rec).withRow(&b.Row)
+	v := recordView(b.Rec).withRow(s.H.L, &b.Row)
 	views := map[string]*bookView{id: &v}
 	_ = s.deviceStatus(views, devs)
 	rv := []revisionView{} // newest first, as Revisions returns them

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
 	"github.com/JonathanJiWu/ebook_sync/internal/testbooks"
 )
@@ -239,14 +240,21 @@ func TestCleanUpWrongClock(t *testing.T) {
 			clock.advance(-c.wrong)
 
 			gone := 0
+			var until time.Time // as the Trash says
 			for n := 1; n <= 40 && gone == 0; n++ {
 				cleanUp(t, l)
-				b, err := l.Book(nil, id)
-				switch {
-				case err != nil:
+				if b, err := l.Book(nil, id); err != nil {
 					gone = n
-				case n <= 30 && l.Expired(&b.Row):
-					t.Fatalf("on day %d the book cannot be restored any more", n)
+					if late := l.now().Sub(until); late < 0 || late > 2*day {
+						t.Errorf("deleted for good on %s, and until then the Trash said %s", l.now(), until)
+					}
+				} else {
+					if over := l.Expired(&b.Row); over != (n > 30) {
+						t.Fatalf("on day %d it is too late to restore the book: %v", n, over)
+					}
+					if until, err = model.ParseTime(l.RestorableUntil(&b.Row)); err != nil {
+						t.Fatal(err)
+					}
 				}
 				clock.advance(day)
 			}

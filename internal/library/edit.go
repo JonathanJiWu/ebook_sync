@@ -357,10 +357,24 @@ func (l *Library) Trash(bookID string, confirm bool) error {
 	return err
 }
 
+// RestorableUntil is when the time in the Trash ends for a book that is there.
+// CleanUp goes by the same rule: a time that ends later than any can counts from
+// a change that was made while the computer's clock was ahead (see Trash). When
+// the book was deleted counts then.
+func (l *Library) RestorableUntil(b *Row) string {
+	if t, err := model.ParseTime(b.TrashedAt); err == nil && b.Restorable > l.tooLate() {
+		return model.FormatTime(t.AddDate(0, 0, TrashDays))
+	}
+	return b.Restorable
+}
+
+// tooLate is a time that the Trash cannot promise to a book.
+func (l *Library) tooLate() string { return model.FormatTime(l.now().AddDate(0, 0, TrashDays+1)) }
+
 // Expired reports whether a book's time in the Trash is over: CleanUp will
 // delete it.
 func (l *Library) Expired(b *Row) bool {
-	t, err := model.ParseTime(b.Restorable)
+	t, err := model.ParseTime(l.RestorableUntil(b))
 	return b.Status == "trashed" && err == nil && l.now().After(t)
 }
 

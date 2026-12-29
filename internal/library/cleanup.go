@@ -96,13 +96,10 @@ type over struct {
 // answer stays, and so does what is wrong with a file in the Kobo folder.
 func (l *Library) findOver(tx *sql.Tx, now time.Time, before string) ([]*over, error) {
 	var out []*over
-	// A time that ends later than any can: it counts from a change that was
-	// made while the clock was ahead (see Trash). When the book was deleted
-	// counts then.
-	tooLate := model.FormatTime(l.now().AddDate(0, 0, TrashDays+1))
+	// See RestorableUntil.
 	rows, err := tx.Query(`SELECT b.book_id, r.record_json FROM books b JOIN revisions r ON r.book_id = b.book_id
 		WHERE b.status = 'trashed' AND (b.restorable_until < ? OR b.restorable_until > ? AND b.trashed_at < ?) ORDER BY b.book_id`,
-		model.FormatTime(now), tooLate, model.FormatTime(now.AddDate(0, 0, -TrashDays)))
+		model.FormatTime(now), l.tooLate(), model.FormatTime(now.AddDate(0, 0, -TrashDays)))
 	if err != nil {
 		return nil, err
 	}
