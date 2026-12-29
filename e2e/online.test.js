@@ -466,6 +466,33 @@ describe("ebook_sync online", () => {
     await page.click("#uploads-close");
   });
 
+  it("keeps what was typed when the session is over", async () => {
+    const asked = [];
+    const answer = (d) => { asked.push(d.type()); d.dismiss(); };
+    page.on("dialog", answer);
+    await page.locator("#books .card", { hasText: "Winter Orchard" }).click();
+    await page.locator("#detail[open]").waitFor();
+    await page.fill("#f-series", "Orchards");
+    signedOut = true;
+    const r = await context.request.post(`${origin}/api/signout`, { headers: { "X-EBS": "1" } }); // in another tab
+    assert.ok(r.ok(), await r.text());
+    for (let i = 0; i < 3; i++) await page.evaluate(() => refresh());
+    const said = page.locator(".toast.error", { hasText: "You are signed out. Sign in in another tab to go on here." });
+    await said.waitFor();
+    assert.equal(await said.count(), 1);
+    await page.click("text=Save details");
+    await page.locator("#f-error", { hasText: "You are signed out." }).waitFor();
+    assert.deepEqual(asked, [], "the browser asks whether to leave the page");
+    const [tab] = await Promise.all([context.waitForEvent("page"), said.locator("button", { hasText: "Sign in" }).click()]);
+    await signIn(tab);
+    await tab.close();
+    signedOut = false;
+    await page.click("text=Save details");
+    await page.locator("#detail-head", { hasText: "Orchards #2" }).waitFor();
+    await page.click("#detail-close");
+    page.off("dialog", answer);
+  });
+
   it("tells when the server took no note of an unpairing", async () => {
     allowedFailures.push("507 POST /api/kobo/unpair/done");
     await once("**/api/kobo/unpair/done", { status: 507, json: { error: "The disk is full." } });

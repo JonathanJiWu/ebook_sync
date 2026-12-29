@@ -677,6 +677,40 @@ describe("ebook_sync app", () => {
     assert.equal(await leavingAsks(), false);
   });
 
+  it("keeps what was typed last when it is saved twice in a row", async () => {
+    const title = "Winter Orchard: A Novel";
+    await hold("**/metadata");
+    await openBook(title);
+    await page.fill("#f-title", "Winter Orchard: The Beginning");
+    await page.click("text=Save details");
+    await until(() => held.length, 5000, "the first request");
+    await page.fill("#f-title", title); // taken back
+    await page.fill("#f-index", "3");
+    await page.click("text=Save details");
+    await letGo();
+    await letGo();
+    await waitText("#detail-head", "Seasons #3");
+    await waitText("#detail-title", title);
+    assert.equal(await leavingAsks(), false, "everything is saved");
+    await closeBook();
+    // The first one fails: what it was to change goes with the second.
+    allowedFailures.add(`507 POST /api/books/${(await state()).books.find((b) => b.title === title).id}/metadata`);
+    await openBook(title);
+    await page.fill("#f-series", "Orchards");
+    await page.click("text=Save details");
+    await until(() => held.length, 5000, "the first request");
+    await page.fill("#f-index", "4");
+    await page.click("text=Save details");
+    await letGo({ status: 507, json: { error: "The disk is full." } });
+    await waitText("#f-error", "The disk is full.");
+    await letGo();
+    await waitText("#detail-head", "Orchards #4");
+    assert.equal(await page.isVisible("#f-error"), false);
+    await closeBook();
+    await endRoutes();
+    await elsewhere(title, 2);
+  });
+
   it("does not mix up two books while one is being saved", async () => {
     const title = "Winter Orchard: A Novel";
     const form = () => page.$eval("#detail-form", (n) => [...n.querySelectorAll("input[type=text]")].map((i) => i.value).join("|"));
@@ -698,13 +732,42 @@ describe("ebook_sync app", () => {
     await hold("**/metadata");
     await save("3");
     await card(title).locator(".series", { hasText: "#3" }).waitFor();
-    // Saving fails after the window was closed.
-    allowedFailures.add(`507 POST /api/books/${(await state()).books.find((b) => b.title === title).id}/metadata`);
+    // Saving fails after the window was closed. The words are not lost.
+    const id = (await state()).books.find((b) => b.title === title).id;
+    allowedFailures.add(`507 POST /api/books/${id}/metadata`);
     await save("4", { status: 507, json: { error: "The disk is full." } });
     const failure = page.locator(".toast.error", { hasText: `The changes to “${title}” were not saved. The disk is full.` });
+    const again = failure.locator("button", { hasText: "Edit again" });
     await failure.waitFor();
-    await failure.locator("button", { hasText: "Close" }).click();
     await endRoutes();
+    // Neither when the book cannot be shown, nor when a window is open in which
+    // other words were typed.
+    allowedFailures.add(`502 GET /api/books/${id}`);
+    await once(`**/api/books/${id}`, { status: 502, body: "" });
+    await again.click();
+    await waitText(".toast", "ebook_sync is not answering");
+    await page.locator("#offline").waitFor({ state: "hidden", timeout: 10000 });
+    const goOn = async (book) => {
+      await openBook(book);
+      await page.fill("#f-series", "Metals");
+      await again.click();
+      await waitText("#confirm[open]", "Close without saving?");
+      await page.click("#confirm-cancel");
+      await again.waitFor();
+      assert.equal(await page.inputValue("#f-series"), "Metals", book);
+    };
+    await goOn(title);
+    await page.click("#detail-close");
+    await confirm("Close without saving");
+    await goOn("Salt and Iron");
+    await again.click();
+    await confirm("Close without saving");
+    await page.locator("#detail[open] #detail-title", { hasText: title }).waitFor();
+    assert.equal(await page.inputValue("#f-index"), "4");
+    assert.equal(await failure.count(), 0);
+    await page.click("text=Save details");
+    await waitText("#detail-head", "#4");
+    await closeBook();
     await elsewhere(title, 2);
   });
 

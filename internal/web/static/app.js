@@ -139,6 +139,7 @@ function goTo(part, block = "start") {
 // ---- talking to the hub ----
 
 let offline = false;
+const SIGNED_OUT = "You are signed out. Sign in in another tab to go on here.";
 
 // api asks the hub for something, or to do something. Every answer of the hub
 // is JSON, and says in "error" what went wrong. Another one comes from what is
@@ -173,7 +174,7 @@ async function api(method, path, body, headers) {
     throw Object.assign(new Error("ebook_sync is not answering. Is it still running?"), { offline: true });
   }
   setOffline(false);
-  if (!r.ok) throw Object.assign(new Error(data.error || strange(r)), { status: r.status, data });
+  if (!r.ok) throw Object.assign(new Error(data.signin ? SIGNED_OUT : data.error || strange(r)), { status: r.status, data });
   return data;
 }
 
@@ -442,15 +443,20 @@ async function look() {
   }
   for (const k of ["books", "trash", "intake", "missing", "refused", "devices", "events", "addresses"]) s[k] = s[k] || [];
   state = s;
+  toldSignedOut = false;
   document.documentElement.dataset.platform = s.platform;
   render();
   if (s.online) startPhoneApp();
 }
 
+let toldSignedOut = false;
 function signedOut(data) {
-  // Online, the server's own page asks for the password.
+  // Online, the server's own page asks for the password. This one stays while
+  // something on it would be lost.
   if (data && data.signin) {
-    location.assign(data.signin);
+    if (!unsaved() && !adding) location.assign(data.signin);
+    else if (!toldSignedOut) toast(SIGNED_OUT, "error", { label: "Sign in", run: () => window.open(data.signin, "_blank") });
+    toldSignedOut = true;
     return;
   }
   $("#main").replaceChildren(el("section", { class: "panel setup" },
@@ -1602,14 +1608,14 @@ async function deleteBook(b) {
 
 // ---- book detail ----
 
-// detail is the book in the window. form holds the words its form began with,
-// and saving those that are on their way to the hub.
-const detail = { id: null, form: null, saving: null };
+// detail is the book in the window. form holds the words of its form that the
+// hub has, and saving those that are on their way there. It is a new one each
+// time the window opens: saving may take longer than that.
+let detail = { id: null, form: null, saving: null };
 const FIELDS = ["title", "authors", "series", "index"];
 
 async function openDetail(id) {
-  detail.id = id;
-  detail.form = null;
+  detail = { id, form: null, saving: null };
   await loadDetail(id, false);
 }
 
@@ -1620,13 +1626,17 @@ function unsaved() {
   return !!detail.form && !formHas(detail.form);
 }
 
+// closeDetail closes the window, and says whether it did: the person may want
+// to go on in it.
 async function closeDetail() {
   if (unsaved() && !(detail.saving && formHas(detail.saving))) {
     const yes = await ask({ title: "Close without saving?", body: ["What you changed in this book's details is not saved yet."],
       ok: "Close without saving", cancel: "Keep editing", danger: true });
-    if (!yes) return;
+    if (!yes) return false;
   }
-  $("#detail").close();
+  const win = $("#detail");
+  if (win.open) await new Promise((done) => { win.addEventListener("close", done, { once: true }); win.close(); });
+  return true;
 }
 
 async function loadDetail(id, refreshing) {
@@ -1763,7 +1773,7 @@ function renderForm(id, m) {
     index: m.series && m.series.index != null ? String(m.series.index) : "",
   };
   const field = (f, extra) => el("input", { type: "text", id: `f-${f}`, value: detail.form[f], dir: "auto", autocomplete: "off", ...extra });
-  show($("#detail-form"), el("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); saveForm(id, sep); } },
+  show($("#detail-form"), el("form", { novalidate: true, onsubmit: (e) => { e.preventDefault(); saveForm(sep); } },
     el("div", { class: "edit-grid" },
       el("label", { for: "f-title" }, "Title"), field("title", { maxlength: MAX_TITLE }),
       el("label", { for: "f-authors" }, "Authors"), field("authors", { placeholder: `Separate names with ${sep === "," ? "commas" : "semicolons"}` }),
@@ -1796,48 +1806,79 @@ function formProblem(msg, field) {
   n.focus();
 }
 
-// saveForm saves the details that were edited, and only those.
-async function saveForm(id, sep) {
-  const now = Object.fromEntries(FIELDS.map((f) => [f, $(`#f-${f}`).value]));
-  const { form } = detail, title = $("#detail-title").textContent;
+// edits returns what the words in the form change of those that the hub has.
+// The error for words that cannot be saved names the field.
+function edits(form, now, sep) {
   const edited = (f) => now[f] !== form[f];
+  const problem = (msg, field) => Object.assign(new Error(msg), { field });
   const patch = {};
   if (edited("title")) {
     patch.title = now.title.trim();
-    if (!patch.title) return formProblem("A book needs a title.", "title");
+    if (!patch.title) throw problem("A book needs a title.", "title");
   }
   if (edited("authors")) {
     patch.authors = splitAuthors(now.authors, sep);
-    if (!patch.authors.length) return formProblem("A book needs at least one author.", "authors");
+    if (!patch.authors.length) throw problem("A book needs at least one author.", "authors");
   }
   if (edited("series") || edited("index")) {
     patch.series = now.series.trim();
     const number = now.index.trim().replace(/^#/, "").replace(",", ".");
     if (number) {
-      if (!/^\d+(\.\d+)?$/.test(number)) return formProblem("The number in the series must be a number, such as 2 or 2.5.", "index");
-      if (!patch.series) return formProblem("Type the name of the series too, or leave out the number.", "index");
+      if (!/^\d+(\.\d+)?$/.test(number)) throw problem("The number in the series must be a number, such as 2 or 2.5.", "index");
+      if (!patch.series) throw problem("Type the name of the series too, or leave out the number.", "index");
       patch.series_index = Number(number);
     }
   }
-  formProblem("");
-  if (!Object.keys(patch).length) {
-    toast("Nothing was changed");
-    return;
-  }
-  // The window may be closed before the answer comes, and show another book.
-  const same = () => detail.form === form;
-  detail.saving = now;
+  return patch;
+}
+
+// saveForm saves the details that were edited, and only those. Saving again
+// waits for the last time to end: what is edited depends on what was saved.
+let lastSave = Promise.resolve();
+function saveForm(sep) {
+  const now = Object.fromEntries(FIELDS.map((f) => [f, $(`#f-${f}`).value]));
   try {
-    const rec = await api("POST", `/api/books/${id}/metadata`, patch);
-    if (same()) detail.form = now;
-    toast(rec && rec.rev ? `Saved as version ${rec.rev}` : "Saved", "ok");
-    scheduleRefresh();
+    if (!Object.keys(edits(detail.form, now, sep)).length && !detail.saving) toast("Nothing was changed");
+    else {
+      detail.saving = now;
+      const book = detail, title = $("#detail-title").textContent;
+      lastSave = lastSave.then(() => saveWords(book, title, now, sep));
+    }
+    formProblem("");
   } catch (e) {
-    if (same()) formProblem(sentence(e.message));
-    else toast(`The changes to “${title}” were not saved. ${sentence(e.message)}`, "error");
-  } finally {
-    if (detail.saving === now) detail.saving = null;
+    formProblem(e.message, e.field);
   }
+}
+
+async function saveWords(book, title, now, sep) {
+  const shown = () => detail === book; // or its window is closed by now
+  try {
+    const patch = edits(book.form, now, sep);
+    if (Object.keys(patch).length) {
+      const rec = await api("POST", `/api/books/${book.id}/metadata`, patch);
+      toast(rec && rec.rev ? `Saved as version ${rec.rev}` : "Saved", "ok");
+      scheduleRefresh();
+    }
+    book.form = now;
+    if (shown()) formProblem("");
+  } catch (e) {
+    if (shown()) formProblem(sentence(e.message));
+    else notSaved(book.id, title, now, sentence(e.message));
+  } finally {
+    if (book.saving === now) book.saving = null;
+  }
+}
+
+// notSaved says that words were not saved whose window is closed, and keeps
+// them for as long as it says so.
+function notSaved(id, title, words, why) {
+  const again = async () => {
+    const free = await closeDetail();
+    if (free) await openDetail(id);
+    if (!free || detail.id !== id || !detail.form) return notSaved(id, title, words, why);
+    for (const f of FIELDS) $(`#f-${f}`).value = words[f];
+  };
+  toast(`The changes to “${title}” were not saved. ${why}`, "error", { label: "Edit again", run: again });
 }
 
 // ---- adding books ----
@@ -2107,7 +2148,7 @@ document.addEventListener("DOMContentLoaded", () => {
     e.preventDefault();
     closeDetail();
   });
-  $("#detail").addEventListener("close", () => { detail.id = detail.form = detail.saving = null; });
+  $("#detail").addEventListener("close", () => { detail = { id: null, form: null, saving: null }; });
   closeOnBackdrop($("#detail"), closeDetail);
   closeOnBackdrop($("#settings"), () => $("#settings").close());
   for (const d of document.querySelectorAll("dialog")) d.addEventListener("close", keepInFront);
