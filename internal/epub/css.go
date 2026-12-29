@@ -188,7 +188,9 @@ func sanitizeCSS(src []byte, rewrite refRewriter) ([]byte, cssStats) {
 		case css.FunctionToken:
 			fn := cssName(data)
 			if fn == "url(" {
-				// The name is written with escapes.
+				// The name is written with escapes. Not every program reads what comes
+				// next in the same way, so none may get to see the original.
+				st.Broken++
 				writeURL(unquoteCSSURL("(" + arguments() + ")"))
 				continue
 			}

@@ -268,6 +268,7 @@ var trickyChapters = map[string]string{
 	"image() with a string":                 `<head><style>p { background: image("http://evil.example/x.png") } q { background: im\61ge-set("http://evil.example/x.png" 1x) }</style></head>`,
 	"an escaped url() in an attribute":      `<body><p style="background: u\72l(http://evil.example/x.png)">x</p></body>`,
 	"SVG paint from the internet":           `<body><svg><rect fill="url(http://evil.example/a.svg#x)" filter="u\72l(//evil.example/f.svg#x)" mask="url('http://evil.example/m.svg')"/></svg></body>`,
+	"a quote in an escaped url()":           `<body><svg><rect filter="u\72l(/a.svg')//x mask=url('http://evil.example/m.svg')"/></svg></body>`,
 	"backslashes in an image address":       `<body><img src="\\evil.example\x.png"/><img src="/\evil.example/x.png"/></body>`,
 	"a tab in an image address":             `<body><img src="/&#9;/evil.example/x.png"/><img src="ht&#10;tp://evil.example/x.png"/></body>`,
 	"a tab in a stylesheet address":         `<head><link rel="stylesheet" href="&#9;//evil.example/x.css"/><meta http-equiv="Refresh" content="0;url=http://evil.example/"/></head>`,
