@@ -483,9 +483,9 @@ func RedactEndpoint(ep string) string {
 	return ep
 }
 
-// ErrUnverifiedFirmware means the Kobo runs a firmware version pairing has
-// not been verified with; Pair needs force to go ahead.
-var ErrUnverifiedFirmware = errors.New("unverified firmware")
+// ErrUnverifiedFirmware means that the Kobo runs another firmware; Pair needs
+// force to go ahead.
+var ErrUnverifiedFirmware = errors.New("ebook_sync is made for Kobo firmware 4.x")
 
 // ErrNoAddress means this computer has no private network address to give
 // the Kobo.
@@ -496,10 +496,10 @@ var ErrNoAddress = errors.New("no private network address found; connect this co
 func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, error) {
 	out := &PairOutcome{Volume: v}
 	if !v.LibraTwo() {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("This Kobo (%s) has not been tested; only the Libra 2 has.", v.Model))
+		out.Warnings = append(out.Warnings, fmt.Sprintf("ebook_sync is made for the Kobo Libra 2, and has not been tried on this one (%s).", v.Model))
 	}
 	if v.FirmwareMajor() != 4 && !force {
-		return nil, fmt.Errorf("%w: the Kobo's firmware %s has not been tested (only 4.x has)", ErrUnverifiedFirmware, v.Firmware)
+		return nil, fmt.Errorf("%w, and this Kobo has %s", ErrUnverifiedFirmware, v.Firmware)
 	}
 	if ip == "" {
 		addrs := pairing.LANAddresses()

@@ -49,12 +49,12 @@ func (v *Volume) ConfPath() string {
 // DBPath is the device database on a volume.
 func (v *Volume) DBPath() string { return filepath.Join(v.Root, ".kobo", "KoboReader.sqlite") }
 
-// Model IDs from community references; only the Libra 2 is the tested target.
+// Model IDs from community references. ebook_sync is made for the Libra 2.
 var models = map[string]string{
 	"00000000-0000-0000-0000-000000000388": "Libra 2",
 }
 
-// LibraTwo reports whether the volume is the supported model.
+// LibraTwo reports whether the volume is the model that ebook_sync is made for.
 func (v *Volume) LibraTwo() bool { return v.Model == "Libra 2" }
 
 // FirmwareMajor returns the major firmware version (4 for 4.38.x).

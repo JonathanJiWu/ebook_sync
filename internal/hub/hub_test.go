@@ -249,8 +249,9 @@ func TestCrashIsLogged(t *testing.T) {
 func TestPairChecksFirmware(t *testing.T) {
 	h := testHub(t, "http://127.0.0.1:1")
 	v := testVolume(t, "5.2.10000")
-	if _, err := h.Pair(v, "192.168.1.20", false); err == nil {
-		t.Fatal("paired an unverified firmware without --force")
+	want := "ebook_sync is made for Kobo firmware 4.x, and this Kobo has 5.2.10000"
+	if _, err := h.Pair(v, "192.168.1.20", false); !errors.Is(err, ErrUnverifiedFirmware) || err.Error() != want {
+		t.Fatalf("paired without --force, or did not say why not: %v", err)
 	}
 	if conf, _ := os.ReadFile(v.ConfPath()); string(conf) != kobosim.StockConf {
 		t.Error("a refused pairing changed the Kobo's settings")

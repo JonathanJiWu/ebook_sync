@@ -683,6 +683,11 @@ function renderSetup() {
 
 // ---- pairing over USB ----
 
+// untried says how little is known about ebook_sync on this Kobo.
+const untried = (v) => el("p", { class: "note warn" }, v.tested
+  ? "ebook_sync has not been tried on a real Kobo yet, only on a simulated one."
+  : "ebook_sync is made for the Kobo Libra 2, and has not been tried on this model.", " Pairing can be undone with Unpair.");
+
 const pairUI = (() => {
   const results = el("div", { class: "pair-results", "aria-live": "polite" });
   const findBtn = el("button", { type: "button", class: "btn primary", onclick: () => find() }, icon("usb"), "Find my Kobo");
@@ -755,7 +760,7 @@ const pairUI = (() => {
         el("div", {}, el("strong", {}, `Kobo ${v.model}`),
           el("div", { class: "muted small" }, `${v.root} · serial …${v.serial.slice(-4)} · firmware ${v.firmware || "unknown"}`)),
         el("span", { class: `pill ${cls}` }, label)),
-      !v.tested ? el("p", { class: "note warn" }, "This model has not been tested yet; only the Kobo Libra 2 has. Pairing can be undone with Unpair.") : null,
+      v.pairing === "this" ? null : untried(v),
       ipField,
       addrs.length === 1 ? el("p", { class: "muted small" }, `Your Kobo will reach this computer at ${addrs[0]}.`) : null,
       el("div", { class: "row-actions" }, pairBtn,
@@ -1185,7 +1190,7 @@ const browserPairUI = (() => {
         el("div", {}, el("strong", {}, `Kobo ${v.model}`),
           el("div", { class: "muted small" }, `${k.name} · serial …${v.serial.slice(-4)} · firmware ${v.firmware || "unknown"}`)),
         el("span", { class: `pill ${cls}` }, label)),
-      !v.tested ? el("p", { class: "note warn" }, "This model has not been tested yet; only the Kobo Libra 2 has. Pairing can be undone with Unpair.") : null,
+      v.pairing === "this" ? null : untried(v),
       el("p", { class: "muted small" }, `Your Kobo will sync with ${state.online.origin}.`),
       el("div", { class: "row-actions" }, pairBtn,
         v.pairing === "this" || v.pairing === "other" ? button("Unpair", () => unpair(k, status), "danger") : null),

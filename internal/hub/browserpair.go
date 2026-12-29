@@ -88,10 +88,10 @@ func (h *Hub) PlanBrowserPair(k BrowserKobo, force bool) (*BrowserPairPlan, erro
 	}
 	out := &BrowserPairPlan{Volume: v, Warnings: []string{}}
 	if !v.LibraTwo() {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("This Kobo (%s) has not been tested; only the Libra 2 has.", v.Model))
+		out.Warnings = append(out.Warnings, fmt.Sprintf("ebook_sync is made for the Kobo Libra 2, and has not been tried on this one (%s).", v.Model))
 	}
 	if v.FirmwareMajor() != 4 && !force {
-		return nil, fmt.Errorf("%w: the Kobo's firmware %s has not been tested (only 4.x has)", ErrUnverifiedFirmware, v.Firmware)
+		return nil, fmt.Errorf("%w, and this Kobo has %s", ErrUnverifiedFirmware, v.Firmware)
 	}
 	now := time.Now().UTC()
 	devID, token, err := gateway.NewDevice(h.S.DB, now, "Kobo "+v.Model)

@@ -327,7 +327,7 @@ func TestBrowserPairRefusals(t *testing.T) {
 		want string
 	}{
 		"not set up":     {notSetUp, "KoboReader.sqlite"},
-		"firmware 5":     {newer, "unverified firmware"},
+		"firmware 5":     {newer, "ebook_sync is made for Kobo firmware 4.x, and this Kobo has 5.2.10000"},
 		"not a Kobo's":   {BrowserKobo{Version: k.Version, Conf: []byte("hello\n"), DBSize: 1}, ""},
 		"empty settings": {BrowserKobo{Version: k.Version, DBSize: 1}, ""},
 		"bad serial":     {BrowserKobo{Version: "../../x,4.1.15,4.38.21908", Conf: k.Conf, DBSize: 1}, "serial"},
@@ -354,7 +354,7 @@ func TestBrowserPairRefusals(t *testing.T) {
 	if _, err := h.PlanBrowserPair(newer, true); err != nil {
 		t.Errorf("forced pairing: %v", err)
 	}
-	if plan, err := h.PlanBrowserPair(other, false); err != nil || len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "not been tested") {
+	if plan, err := h.PlanBrowserPair(other, false); err != nil || len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "made for the Kobo Libra 2") {
 		t.Errorf("another model: %+v %v", plan, err)
 	}
 	if _, err := h.FinishBrowserPair("no-such-device", ""); err == nil {

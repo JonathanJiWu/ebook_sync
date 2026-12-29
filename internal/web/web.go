@@ -1015,7 +1015,7 @@ type volumeView struct {
 	*pairing.Volume
 	Pairing  string `json:"pairing"` // this, other, store or unknown
 	DeviceID string `json:"device_id,omitempty"`
-	Tested   bool   `json:"tested"`   // the Libra 2
+	Tested   bool   `json:"tested"`   // the Libra 2, so far a simulated one
 	Verified bool   `json:"verified"` // firmware 4.x
 }
 

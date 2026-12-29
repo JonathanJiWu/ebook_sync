@@ -309,6 +309,7 @@ describe("ebook_sync online", () => {
     await chooseKobo("Syncs with the Kobo store");
     const vol = page.locator(".vol");
     assert.match(await vol.textContent(), /Kobo Libra 2/);
+    assert.match(await vol.locator(".note.warn").innerText(), /^ebook_sync has not been tried on a real Kobo yet/);
     await shot("02-found", page, { fullPage: true });
     await accessible(page, "a Kobo to pair");
     await writesAsked();
@@ -591,6 +592,7 @@ describe("ebook_sync online", () => {
     await page.reload();
     await page.click("text=Re-pair or unpair over USB");
     await chooseKobo("Paired with this server");
+    assert.equal(await page.locator(".vol .note").count(), 0, "a warning about the first pairing");
     await page.locator(".vol").locator("text=Unpair").click();
     await page.click("#confirm-ok");
     await page.locator(".success", { hasText: "Unpaired" }).waitFor({ timeout: 15000 });

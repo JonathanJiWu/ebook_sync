@@ -333,7 +333,15 @@ describe("ebook_sync app", () => {
     await page.click("text=Check this location");
     const vol = page.locator(".vol");
     await vol.waitFor();
-    assert.match(await vol.textContent(), /Kobo Libra 2/);
+    // It says how little is known about this Kobo, and about another model.
+    await waitText(".vol .note.warn", "ebook_sync has not been tried on a real Kobo yet, only on a simulated one. Pairing can be undone with Unpair.");
+    const version = path.join(dirs.vol, ".kobo", "version"), libraTwo = fs.readFileSync(version, "utf8");
+    fs.writeFileSync(version, libraTwo.replace(/388$/, "383"));
+    await page.click("text=Check this location");
+    await waitText(".vol .note.warn", "ebook_sync is made for the Kobo Libra 2, and has not been tried on this model. Pairing can be undone with Unpair.");
+    fs.writeFileSync(version, libraTwo);
+    await page.click("text=Check this location");
+    await vol.locator("strong", { hasText: /^Kobo Libra 2$/ }).waitFor();
     assert.match(await vol.textContent(), /Syncs with the Kobo store/);
     assert.match(await vol.textContent(), new RegExp(`reach this computer at ${LAN.replaceAll(".", "\\.")}`));
     await page.click(".pair > .explain summary");
@@ -1406,6 +1414,7 @@ describe("ebook_sync app", () => {
     await page.fill("#usb .manual input", dirs.vol);
     await page.click("#usb >> text=Check this location");
     await waitText("#usb .vol", "Paired with this computer");
+    assert.equal(await page.locator("#usb .vol .note").count(), 0, "a warning about the first pairing");
     await page.click("#usb .vol >> text=Unpair");
     await confirm("Unpair");
     await waitText(".success", "Unpaired");
