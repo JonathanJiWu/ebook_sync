@@ -31,7 +31,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **The Kobo folder tells you which files it cannot add,** and why. It can now also be a link to a folder on another disk; before, nothing was added from there.
 - **The app warns before the disk with your library is full.**
 - **One ebook_sync at a time runs with a library.** A second one waits for the first to stop. If you double-click the program twice, one app opens; before, the second window showed an error.
-- **Quick with a large library.** With 5,000 books, adding one takes about a sixth of the time it did, and each step of a Sync about a tenth.
+- **Quick with a large library.** With 5,000 books, adding one takes about a seventh of the time it did, and each step of a Sync about a tenth.
 
 **Your Kobo**
 
@@ -51,7 +51,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 **Online**
 
 - **Signing out ends the session on the server too.** A stranger who tries passwords can no longer lock you out of a browser that you have signed in with before.
-- **The app loads faster:** in about half the time with 1,000 books, on a connection of 10 Mbit/s.
+- **The app loads faster:** in about a third of the time with 1,000 books, on a connection of 10 Mbit/s.
 - **A server with 512 MB of memory is enough** for books of up to about 100 MB. A larger one is refused with that reason. Before, it could stop the server.
 
 It is built with a newer version of Go and of the libraries it uses, in which known security faults are fixed. The zip and the container image now carry the licenses of those components.
