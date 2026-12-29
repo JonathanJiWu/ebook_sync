@@ -16,6 +16,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 - **Chapters arrive whole.** EPUB files may write an empty element in a short form, which ebook_sync misread: in some books, the rest of the chapter was missing. Labels in drawings are shown again. Old Kindle books got two line breaks for each one, so poems were stretched.
 - **No letter goes missing.** Some books say that their letters are stored in one way when they are stored in another. Their accented letters, quotes and dashes disappeared. In a few others, a code stood in place of a sign that the book describes itself.
 - **Old Kindle books (MOBI) keep the names of their chapters.** Before, the Kobo listed them as "Section 1", "Section 2" and so on. A file that is made of several pages is no longer cut off after the first one.
+- **A book's details are read better.** Authors who share one line ("A & B", "A, B and C") are told apart, an ISBN is found behind a label such as "ISBN-13:", and a "<" in a description no longer swallows the words after it.
 - **Convert again.** Books already in your library keep the files they have. To give one the better conversion, click it, then *Convert again*: your Kobo gets it as an update.
 - **What you corrected stays corrected.** The title, author, series and cover that you set are kept when you add a new version of the book.
 

@@ -506,7 +506,7 @@ func (p *Package) ExtractMetadata() RawMeta {
 			continue
 		}
 		switch {
-		case scheme == "isbn" || strings.HasPrefix(lv, "urn:isbn:") || strings.HasPrefix(lv, "isbn:"):
+		case scheme == "isbn" || strings.HasPrefix(strings.TrimPrefix(lv, "urn:"), "isbn"):
 			m.Identifiers = append(m.Identifiers, model.EmbeddedID{Scheme: "isbn", Value: v})
 		case scheme == "calibre" || strings.Contains(id.Get("id"), "calibre"):
 			m.Identifiers = append(m.Identifiers, model.EmbeddedID{Scheme: "calibre_uuid", Value: strings.TrimPrefix(lv, "urn:uuid:")})

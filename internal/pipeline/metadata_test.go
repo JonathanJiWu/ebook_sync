@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,6 +54,56 @@ func TestInvisibleDetails(t *testing.T) {
 	}
 	if len(f) < 2 || f[0].Code != "META-001" || f[1].Code != "META-002" {
 		t.Errorf("findings %+v", f)
+	}
+}
+
+// One entry can name several people.
+func TestJointAuthors(t *testing.T) {
+	for in, want := range map[string]string{
+		"Neil Gaiman & Terry Pratchett":                                 "Neil Gaiman|Terry Pratchett",
+		"Neil Gaiman and Terry Pratchett":                               "Neil Gaiman|Terry Pratchett",
+		"Gaiman, Neil; Pratchett, Terry;":                               "Neil Gaiman|Terry Pratchett",
+		"Gaiman, Neil & Pratchett, Terry":                               "Neil Gaiman|Terry Pratchett",
+		"Plato; Aristotle":                                              "Plato|Aristotle",
+		"Erich Gamma, Richard Helm, Ralph Johnson and John Vlissides":   "Erich Gamma|Richard Helm|Ralph Johnson|John Vlissides",
+		"Erich Gamma, Richard Helm, Ralph Johnson, & John Vlissides":    "Erich Gamma|Richard Helm|Ralph Johnson|John Vlissides",
+		"Neil Gaiman & Terry Pratchett & neil gaiman":                   "Neil Gaiman|Terry Pratchett",
+		"Penn & Teller":                                                 "Penn & Teller",
+		"Crosby, Stills & Nash":                                         "Crosby, Stills & Nash",
+		"Arkady and Boris Strugatsky":                                   "Arkady and Boris Strugatsky",
+		"Department of Health and Human Services":                       "Department of Health and Human Services",
+		"National Academies of Sciences, Engineering, and Medicine":     "National Academies of Sciences, Engineering, and Medicine",
+		"Martin Luther King, Jr. and Coretta Scott King":                "Martin Luther King, Jr. and Coretta Scott King",
+		"Martin Luther King, Jr.":                                       "Martin Luther King, Jr.",
+		"Small Press, Inc.":                                             "Small Press, Inc.",
+		"AT&T Laboratories":                                             "AT&T Laboratories",
+		"Anderson Sandoval":                                             "Anderson Sandoval",
+		"Gaiman, Neil":                                                  "Neil Gaiman",
+		strings.Repeat("Ada Writer & Bo Reader; Someone Else; ", 1<<20): "Ada Writer|Bo Reader|Someone Else",
+		strings.Repeat("Ada Writer and ", 1<<20) + "Bo Reader":          "Ada Writer",
+		";;": "Unknown",
+	} {
+		m, _ := NormalizeMetadata(epub.RawMeta{Creators: []epub.RawCreator{{Name: in, Role: "aut"}}}, "x.epub")
+		if got := strings.Join(m.AuthorNames(), "|"); got != want {
+			t.Errorf("%.80q: %q, want %q", in, got, want)
+		}
+	}
+	m, _ := NormalizeMetadata(epub.RawMeta{Creators: []epub.RawCreator{
+		{Name: "Neil Gaiman & Terry Pratchett", FileAs: "Gaiman, Neil & Pratchett, Terry"},
+		{Name: "Ada Writer & Bo Reader", FileAs: "Writer"},
+		{Name: "Cy Drawer and Di Painter", Role: "ill"},
+	}}, "x.epub")
+	want := []model.Person{{Name: "Neil Gaiman", FileAs: "Gaiman, Neil", Role: "author"}, {Name: "Terry Pratchett", FileAs: "Pratchett, Terry", Role: "author"},
+		{Name: "Ada Writer", Role: "author"}, {Name: "Bo Reader", Role: "author"}}
+	if !slices.Equal(m.Authors, want) {
+		t.Errorf("%+v, want %+v", m.Authors, want)
+	}
+	many := make([]string, 40)
+	for i := range many {
+		many[i] = "Ada " + itoa(i)
+	}
+	if m, _ = NormalizeMetadata(epub.RawMeta{Creators: []epub.RawCreator{{Name: strings.Join(many, " & ")}}}, "x.epub"); len(m.Authors) != MaxAuthors {
+		t.Errorf("%d authors", len(m.Authors))
 	}
 }
 
@@ -134,7 +185,12 @@ func TestDescriptions(t *testing.T) {
 	for in, want := range map[string]string{
 		"Tom &amp; Jerry&#8217;s day.\n\nIt \x00rains.":                    "<p>Tom &amp; Jerry’s day.</p><p>It rains.</p>",
 		"&lt;p&gt;One&lt;/p&gt;&lt;p&gt;Two &amp;amp; three":               "<p>One</p><p>Two &amp; three</p>",
-		"It is 5 < 6 & 7 > 6":                                              "It is 5 &lt; 6 &amp; 7 &gt; 6",
+		"It is 5 < 6 & 7 > 6":                                              "<p>It is 5 &lt; 6 &amp; 7 &gt; 6</p>",
+		"I <3 it.\n\nIf a<b or b>a, &amp; <Name> too":                      "<p>I &lt;3 it.</p><p>If a&lt;b or b&gt;a, &amp; &lt;Name&gt; too</p>",
+		"<B>Cut off in the mid":                                            "<b>Cut off in the mid</b>",
+		"One<BR/>two":                                                      "One<br/>two",
+		`One <span class="x">two`:                                          "One two",
+		"One <o:p>two</o:p>":                                               "One two",
 		`<p onclick="x()">A <b>bold</b> <a href="javascript:x">link</a>`:   "<p>A <b>bold</b> link</p>",
 		"<script>alert(1)</script><style>p{}</style><p>Night</p>":          "<p>Night</p>",
 		"<div>One</div><div>Two<br>Three</div>":                            "One<br/>Two<br/>Three",

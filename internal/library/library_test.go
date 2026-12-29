@@ -184,6 +184,19 @@ func TestSeriesNumberInDuplicateCheck(t *testing.T) {
 	}
 }
 
+// Versions before 1.2.0 kept several authors in one name, as many files do.
+func TestJointAuthorsInDuplicateCheck(t *testing.T) {
+	l, _ := newTestLib(t)
+	first := ingest(t, l, epubBook("Harbour Lights", uidA, prose(21, 3, nil)), "one.epub", OutcomePublished)
+	if _, err := l.EditMetadata(first.BookID, MetadataPatch{Authors: &[]string{"Ada Writer & Bo Reader"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := ingest(t, l, epubBook("Harbour Lights", uidB, prose(22, 3, nil)), "two.epub", OutcomeNeedsInput)
+	if res.Reason != ReasonPossibleDup {
+		t.Fatalf("reason %s", res.Reason)
+	}
+}
+
 func TestOwnArtifactRoundTrip(t *testing.T) {
 	l, _ := newTestLib(t)
 	res := ingest(t, l, epubBook("Round Trip", uidA, prose(3, 3, nil)), "rt.epub", OutcomePublished)

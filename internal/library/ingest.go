@@ -503,8 +503,9 @@ type titleKey struct {
 func titleOf(m model.Metadata) bookTitle {
 	author := ""
 	if len(m.Authors) > 0 {
-		f := strings.Fields(m.Authors[0].Name)
-		if len(f) > 0 {
+		// Before 1.2.0, the name of the first author could be those of all.
+		first := pipeline.People(epub.RawCreator{Name: m.Authors[0].Name})[0]
+		if f := strings.Fields(first.Name); len(f) > 0 {
 			author = f[len(f)-1]
 		}
 	}

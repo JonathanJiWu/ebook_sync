@@ -309,6 +309,7 @@ func TestIdentifiers(t *testing.T) {
 	for name, metadata := range map[string]string{
 		"EPUB 2":           `<dc:identifier opf:scheme="ISBN">9780141439761</dc:identifier><dc:identifier opf:scheme="MOBI-ASIN">B00ABCDEFG</dc:identifier><dc:identifier opf:scheme="calibre">` + uuid + `</dc:identifier>`,
 		"EPUB 3":           `<dc:identifier>isbn:9780141439761</dc:identifier><dc:identifier>mobi-asin:B00ABCDEFG</dc:identifier><dc:identifier>calibre:` + uuid + `</dc:identifier><dc:identifier>http://www.gutenberg.org/11</dc:identifier>`,
+		"with a label":     `<dc:identifier>ISBN-13: 9780141439761</dc:identifier><dc:identifier>asin:B00ABCDEFG</dc:identifier><dc:identifier>calibre:` + uuid + `</dc:identifier>`,
 		"a store's number": `<dc:identifier>urn:isbn:9780141439761</dc:identifier><dc:identifier>amazon:B00ABCDEFG</dc:identifier><dc:identifier id="calibre_id">urn:uuid:` + uuid + `</dc:identifier>`,
 	} {
 		b, err := Open(bookOf(t, opfOf(metadata, "", ""), nil), DefaultLimits)
@@ -318,7 +319,7 @@ func TestIdentifiers(t *testing.T) {
 		got := map[string]string{}
 		for _, id := range b.Pkg.ExtractMetadata().Identifiers {
 			if id.Scheme != "epub_unique_id" {
-				got[id.Scheme] = strings.TrimPrefix(strings.TrimPrefix(id.Value, "urn:"), "isbn:")
+				got[id.Scheme] = id.Value[strings.LastIndexAny(id.Value, ": ")+1:]
 			}
 		}
 		if !maps.Equal(got, want) {

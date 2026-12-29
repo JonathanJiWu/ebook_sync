@@ -396,7 +396,10 @@ func TestGeneratedCover(t *testing.T) {
 }
 
 func TestISBN(t *testing.T) {
-	cases := map[string]string{"0-306-40615-2": "9780306406157", "978-0-306-40615-7": "9780306406157", "urn:isbn:9780306406150": "", "123": ""}
+	const want = "9780306406157"
+	cases := map[string]string{"0-306-40615-2": want, "978-0-306-40615-7": want, "urn:isbn:9780306406150": "", "123": "",
+		"ISBN-13: 978-0-306-40615-7": want, "ISBN 13 978 0 306 40615 7": want, "isbn13:9780306406157": want, "ISBN\u201110: 0-306-40615-2": want,
+		"urn:isbn:0306406152": want, "ISBN 1-338-09913-2": "9781338099133", "ISBN 1338099132": "9781338099133", "eISBN 978-0-306-40615-7 (pbk.)": want}
 	for in, want := range cases {
 		if got := NormalizeISBN(in); got != want {
 			t.Errorf("%s: %q want %q", in, got, want)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -108,21 +109,60 @@ var roleMap = map[string]string{
 	"trl": "translator", "translator": "translator", "ill": "illustrator", "illustrator": "illustrator",
 }
 
-var suffixRE = regexp.MustCompile(`(?i)^(jr\.?|sr\.?|ii|iii|iv|phd|md)$`)
+var (
+	suffixRE   = regexp.MustCompile(`(?i)^(?:jr|sr|ii|iii|iv|ph\.? ?d|m\.?d|esq|inc|ltd|llc|corp|gmbh)\.?$`)
+	togetherRE = regexp.MustCompile(`(?i),? (?:&|and) `)
+	bodyRE     = regexp.MustCompile(`(?i)\b(?:of|for|the)\b`)
+)
 
-// normalizePerson turns "Last, First" into "First Last" (keeping file-as).
-func normalizePerson(c epub.RawCreator) model.Person {
-	name, fileAs := Line(c.Name), Line(c.FileAs)
-	if parts := strings.Split(name, ","); len(parts) == 2 && (fileAs == "" || fileAs == name) {
-		last, first := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-		if last != "" && first != "" && !suffixRE.MatchString(first) {
-			fileAs = name
-			name = first + " " + last
-		}
-	}
+// People reads an entry for an author. It can name several, with ";", "&" or
+// "and" between them. A comma alone separates nobody: it is in "Last, First".
+func People(c epub.RawCreator) []model.Person {
 	role, ok := roleMap[strings.ToLower(strings.TrimSpace(c.Role))]
 	if !ok {
 		role = "contributor"
+	}
+	fileAs := Line(c.FileAs)
+	names, sorted := splitNames(Line(c.Name)), []string{fileAs}
+	if len(names) > 1 {
+		if sorted = splitNames(fileAs); len(sorted) != len(names) {
+			sorted = make([]string, len(names))
+		}
+	}
+	out := make([]model.Person, len(names))
+	for i, name := range names {
+		out[i] = normalizePerson(name, sorted[i], role)
+	}
+	return out
+}
+
+// splitNames splits a line at what stands between names. A pair such as
+// "Penn & Teller" or "Arkady and Boris Strugatsky" stays together, and so
+// does the "Department of Health and Human Services".
+func splitNames(line string) []string {
+	first := func(names []string) []string { return names[:min(len(names), MaxAuthors)] }
+	var out []string
+	for _, group := range first(strings.SplitN(line, ";", MaxAuthors+1)) {
+		names := first(togetherRE.Split(group, MaxAuthors+1))
+		if len(names) > 1 && slices.ContainsFunc(names, func(n string) bool { return !strings.Contains(n, ",") }) {
+			names = first(strings.SplitN(strings.Join(names, ","), ",", MaxAuthors+1)) // "A, B and C"
+		}
+		if bodyRE.MatchString(group) || slices.ContainsFunc(names, func(n string) bool { return len(strings.Fields(n)) < 2 }) {
+			names = []string{group}
+		}
+		out = append(out, names...)
+	}
+	return first(out)
+}
+
+// normalizePerson turns "Last, First" into "First Last" (keeping file-as).
+func normalizePerson(name, fileAs, role string) model.Person {
+	name, fileAs = strings.TrimSpace(name), strings.TrimSpace(fileAs)
+	last, first, ok := strings.Cut(name, ",")
+	last, first = strings.TrimSpace(last), strings.TrimSpace(first)
+	if ok && last != "" && first != "" && (fileAs == "" || fileAs == name) &&
+		!strings.Contains(first, ",") && !suffixRE.MatchString(first) && !togetherRE.MatchString(name) {
+		name, fileAs = first+" "+last, name
 	}
 	return model.Person{Name: epub.Shorten(name, MaxName), FileAs: epub.Shorten(fileAs, MaxName), Role: role}
 }
@@ -149,10 +189,12 @@ func NormalizeDate(s string) *string {
 	return &out
 }
 
+var isbnLabelRE = regexp.MustCompile(`(?i)isbn[\s\p{Pd}]*(?:1[03]\b)?`)
+
 // NormalizeISBN returns a valid ISBN-13 or "".
 func NormalizeISBN(s string) string {
 	var d []byte
-	for _, c := range strings.ToUpper(s) {
+	for _, c := range strings.ToUpper(isbnLabelRE.ReplaceAllString(s, "")) {
 		if (c >= '0' && c <= '9') || c == 'X' {
 			d = append(d, byte(c))
 		}
@@ -238,12 +280,12 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 	seen := map[string]bool{}
 	var all []model.Person
 	for _, c := range raw.Creators {
-		p := normalizePerson(c)
-		if p.Name == "" || seen[strings.ToLower(p.Name)] {
-			continue
+		for _, p := range People(c) {
+			if key := strings.ToLower(p.Name); key != "" && !seen[key] {
+				seen[key] = true
+				all = append(all, p)
+			}
 		}
-		seen[strings.ToLower(p.Name)] = true
-		all = append(all, p)
 	}
 	for _, p := range all {
 		if p.Role == "author" {
@@ -340,17 +382,20 @@ var (
 var (
 	blankLineRE = regexp.MustCompile(`\n\s*\n`)
 	tagRE       = regexp.MustCompile(`<[^>]*>`)
+	// markupRE finds what is only in text for a web page. "a<b" is not.
+	markupRE = regexp.MustCompile(`(?i)<!--|</[a-z]|<(?:p|br|hr|img|li|ul|ol|b|i|u|s|em|strong|small|big|sub|sup|a|span|font|div|center|blockquote|h[1-6]|table)(?:\s[^<>]*=[^<>]*)?\s*/?>`)
 )
 
 // SanitizeDescription keeps a description's basic formatting only.
 func SanitizeDescription(s string) string {
 	const enough = 32 * maxDescription // to have that much left without the markup
 	s = strings.ToValidUTF8(s[:min(len(s), enough)], "")
-	if !strings.Contains(s, "<") {
+	marked := markupRE.MatchString(s)
+	if !marked {
 		s = html.UnescapeString(s) // written for a web page, if without a tag
+		marked = markupRE.MatchString(s)
 	}
 	var nodes []*html.Node
-	marked := strings.Contains(s, "<")
 	if marked {
 		var err error
 		if nodes, err = html.ParseFragment(strings.NewReader(s), &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}); err != nil {
