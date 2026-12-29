@@ -1032,15 +1032,20 @@ func TestFullKobo(t *testing.T) {
 		r.Header.Set("User-Agent", kobosim.UserAgent)
 		s.H.G.ServeHTTP(&brokenOff{httptest.NewRecorder(), 1000}, r)
 	}
+	label := func(book int) string {
+		t.Helper()
+		for _, b := range stateOf(t, s).Books {
+			if b.ID == ids[book] {
+				return b.Devices[0].Label
+			}
+		}
+		return ""
+	}
 	labels := func(want ...string) {
 		t.Helper()
-		got := map[string]string{}
-		for _, b := range stateOf(t, s).Books {
-			got[b.ID] = b.Devices[0].Label
-		}
 		for i, w := range want {
-			if got[ids[i]] != w {
-				t.Errorf("book %d: %q, want %q", i, got[ids[i]], w)
+			if got := label(i); got != w {
+				t.Errorf("book %d: %q, want %q", i, got, w)
 			}
 		}
 	}
@@ -1061,7 +1066,10 @@ func TestFullKobo(t *testing.T) {
 	if err := kobo.Download(ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond) // it is written down after the last byte
+	// It is written down after the last byte.
+	for end := time.Now().Add(20 * time.Second); label(1) != done && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
 	labels(again, done)
 	breakOff(0)
 	labels(again, done)

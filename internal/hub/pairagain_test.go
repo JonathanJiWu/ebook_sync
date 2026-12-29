@@ -66,6 +66,23 @@ func (k *koboInUse) sync() {
 	k.must(err)
 }
 
+// download has the Kobo fetch a book, and waits until the hub has written that
+// down: it does so after the last byte, when the Kobo already goes on.
+func (k *koboInUse) download(id string) {
+	k.Helper()
+	k.must(k.dev.Download(id))
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		var known bool
+		k.must(k.h.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM device_books WHERE book_id = ? AND downloaded_content_rev = delivered_content_rev)`, id).Scan(&known))
+		if known {
+			return
+		}
+		if time.Now().After(end) {
+			k.Fatalf("the hub does not know that the Kobo has %s", k.dev.Books[id].Title)
+		}
+	}
+}
+
 // connect has the Kobo use the address in its settings, as a hub on this
 // computer answers there.
 func (k *koboInUse) connect(prefix string) {
@@ -96,7 +113,7 @@ func newKoboInUse(t *testing.T) *koboInUse {
 	k.takenOff, k.leaving, k.deleted, k.reading = k.add("Taken off", nil), k.add("Leaving", nil), k.add("Deleted", nil), k.add("Reading", nil)
 	k.sync()
 	for _, id := range []string{k.onIt, k.outdated, k.unwanted, k.takenOff, k.leaving, k.deleted, k.reading} {
-		k.must(k.dev.Download(id))
+		k.download(id)
 	}
 	k.listed = k.add("Listed", nil)
 	k.must(k.dev.Delete(k.unwanted))
@@ -402,7 +419,7 @@ func TestPairAgainMeanwhile(t *testing.T) {
 			k := newKoboInUse(t)
 			k.sync()
 			for _, id := range []string{k.listed, k.outdated} {
-				k.must(k.dev.Download(id))
+				k.download(id)
 			}
 			before := k.counts()
 			pairing, ep, err := k.h.ManualPair()
@@ -431,7 +448,7 @@ func TestPairAgainOlderLine(t *testing.T) {
 	k := newKoboInUse(t)
 	k.sync()
 	for _, id := range []string{k.listed, k.outdated} {
-		k.must(k.dev.Download(id))
+		k.download(id)
 	}
 	before := k.counts()
 	line := func() string {
@@ -466,7 +483,7 @@ func TestPairAgainWhichLast(t *testing.T) {
 				k := newKoboInUse(t)
 				k.sync()
 				for _, id := range []string{k.listed, k.outdated} {
-					k.must(k.dev.Download(id))
+					k.download(id)
 				}
 				before := k.counts()
 				_, err := k.h.S.DB.Exec(change)
@@ -504,7 +521,7 @@ func TestSameLineInTwoKobos(t *testing.T) {
 				k := newKoboInUse(t)
 				k.sync()
 				for _, id := range []string{k.listed, k.outdated} {
-					k.must(k.dev.Download(id))
+					k.download(id)
 				}
 				if c.byHand {
 					k.setUpByHand()
