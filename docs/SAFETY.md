@@ -71,6 +71,15 @@ file, a bad firmware update and, rarely, a bad book.
   likely, not impossible. See [If the Kobo is stuck](#if-the-kobo-is-stuck-or-will-not-start).
 - **The Kobo syncs through this computer.** While ebook_sync is not running, Sync fails, store
   purchases included. They arrive with the next Sync that works.
+- **Highlights and notes in your own books may not last, and Kobo gets them.** A Kobo that is
+  signed in sends them to a server of Kobo's, for your own books too, and then takes over what that
+  server answers. ebook_sync has no part in it. With other self-made sync servers, some people
+  lost the highlights in their own books. Others kept them, mostly those whose server passes the
+  store's answers on, as ebook_sync does. A Kobo also hides the highlights of a chapter if the
+  book's list of contents gives anything but the plain address of its page. ebook_sync writes the
+  list that way where it can. But some books, many from Project Gutenberg among them, keep several
+  chapters on one page, and there it cannot. Nobody has tried all this with ebook_sync yet, so
+  don't rely on highlights until you have seen them stay.
 - **At home, the connection is not encrypted.** A Kobo talks to its store over https, but to
   ebook_sync on your PC over plain http. Someone who can record the traffic on that Wi-Fi can read
   the books that go over it, and the Kobo's sign-in to the store, which may let them use the store
@@ -132,4 +141,10 @@ Reports and notes, not confirmed by Kobo: [Kobo sync API notes](https://code.bas
 [a Sage crash loop](https://www.mobileread.com/forums/showthread.php?p=4468853),
 [a Libra 2 watchdog restart](https://www.mobileread.com/forums/showthread.php?p=4170815),
 [a damaged settings file](https://www.mobileread.com/forums/showthread.php?p=4595786),
-[signing out](https://github.com/janeczku/calibre-web/issues/3492).
+[signing out](https://github.com/janeczku/calibre-web/issues/3492),
+[where highlights go](https://code.bas.es/arne/books/src/branch/main/docs/kobo-annotations-spike-findings.md),
+highlights [lost](https://github.com/janeczku/calibre-web/issues/2610) and
+[kept](https://www.mobileread.com/forums/showthread.php?t=359946) with other servers
+([also with Komga](https://github.com/gotson/komga/discussions/1677)),
+highlights [hidden by the list of contents](https://github.com/new-usemame/Calibre-Web-NextGen/issues/1657)
+([also on a Libra 2](https://www.mobileread.com/forums/showthread.php?t=344880)).

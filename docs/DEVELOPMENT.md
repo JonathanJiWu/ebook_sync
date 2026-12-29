@@ -211,7 +211,9 @@ can be a link to another one; links to folders inside it are not followed.
   a later phase (AT-30). `ebsync host` has https.
 - **Store traffic** is forwarded to the store unchanged. The hub does not store or log the Kobo's
   store credentials. Hub book IDs are removed from analytics and collection requests before they
-  are forwarded, so the store does not learn about your own books.
+  are forwarded, so the store does not learn about your own books from these. Highlights and notes
+  do not pass through the hub: the Kobo sends them to `reading_services_host`, which stays at
+  Kobo's own server ([SAFETY.md](SAFETY.md#what-can-still-go-wrong); plan T8 and [H12]).
 - **The app** listens on 127.0.0.1 only, and only answers requests whose `Host` is a loopback name
   (against DNS rebinding). It needs the sign-in cookie (HttpOnly, SameSite=Strict); changes need
   an `X-EBS` header and a same-origin `Origin` (against CSRF). It is served with a strict
@@ -450,6 +452,10 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   script it shows nothing.
 - A drawing whose elements all have a prefix (`<svg:svg>`) can lose its proportions, because
   kepubify's parser writes `viewBox` in small letters there.
+- A Kobo may hide the highlights in a chapter that does not begin its page: its entry in the list
+  of contents needs a `#place` then (`leadsTo` in `internal/epub/contents.go`). Splitting such
+  pages would help; [H12] and step 15 of [KOBO_TEST.md](KOBO_TEST.md) come first. The same goes for
+  the rare book whose chapters are outside the folder of its package document.
 - Titles that differ only in a number ("Book 1", "Book 2") are never offered as possible
   duplicates.
 - Oversized XHTML files are not split; external links are kept; sort titles use the
@@ -485,6 +491,7 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | Document | What it covers |
 |---|---|
 | [`README.md`](../README.md) | What ebook_sync is, and how to set it up and use it |
+| [`SECURITY.md`](../SECURITY.md) | How to report a security problem, and what is already known |
 | [`docs/SAFETY.md`](SAFETY.md) | What ebook_sync changes on a Kobo, how it checks its work, what can still go wrong, how to undo it, and how to recover a Kobo |
 | [`docs/KOBO_TEST.md`](KOBO_TEST.md) | The first tries with a real Kobo: what to do, what should happen, and what to write down |
 | [`docs/ONLINE.md`](ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, using it on a phone, the address check, security, moving from the Windows app |

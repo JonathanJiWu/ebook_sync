@@ -126,6 +126,9 @@ real Kobos, and it hasn't been yet. Here is what we know:
   make that less likely.
 - **While ebook_sync isn't running, your Kobo can't sync,** not even with the Kobo store. Store
   purchases arrive at the next Sync that works.
+- **Highlights and notes in your own books may not last.** With other apps like this, some people
+  lost theirs, and others kept them. Nobody has tried it with ebook_sync, so
+  [don't rely on them yet](docs/SAFETY.md#what-can-still-go-wrong).
 - **At home, what your Kobo and your PC send each other is not encrypted,** and that includes the
   Kobo's sign-in to the Kobo store. Use a Wi-Fi that has a password and that you trust, and keep
   the Kobo's Wi-Fi off elsewhere. With a
@@ -138,13 +141,25 @@ real Kobos, and it hasn't been yet. Here is what we know:
 **To undo it,** plug the Kobo into your PC by USB and tap **Connect**. In ebook_sync, open
 **Pair, re-pair or unpair a Kobo over USB**, click **Find my Kobo**, then **Unpair**. The Kobo's
 settings go back to how they were. You can also
-[undo it by hand](docs/SAFETY.md#how-to-undo-it), without ebook_sync.
+[undo it by hand](docs/SAFETY.md#how-to-undo-it), without ebook_sync. Do one of these before you
+delete ebook_sync: until then, your Kobo can't sync.
 
 **If your Kobo gets stuck or won't start,** follow
 [Kobo's own steps](docs/SAFETY.md#if-the-kobo-is-stuck-or-will-not-start). ebook_sync keeps every
 book you added: pair again and tap Sync to get them back.
 
 [docs/SAFETY.md](docs/SAFETY.md) has all the details, with sources.
+
+## Where your books and data go
+
+- **Your books stay with you,** on your PC (or your home server) and on your Kobo. There is no
+  account, and ebook_sync sends nothing to the people who make it.
+- **Kobo still gets what your Kobo always sent it.** ebook_sync passes that on, and takes out what is
+  about your own books. Highlights and notes are the exception: your Kobo sends them to Kobo by
+  another way, [also those in your own books](docs/SAFETY.md#what-can-still-go-wrong).
+- **To remove ebook_sync,** [unpair your Kobo](#is-it-safe-for-my-kobo) first. Then delete the
+  ebook_sync folder, and `%LOCALAPPDATA%\ebook_sync`, which holds your library. What is in your Kobo
+  folder stays.
 
 ## What it can't do yet
 
@@ -158,6 +173,15 @@ book you added: pair again and tap Sync to get them back.
 
 The [full list](docs/DEVELOPMENT.md#known-limitations-and-differences-from-the-plan) is in the
 notes for developers.
+
+## Questions and problems
+
+Open an [issue](https://github.com/JonathanJiWu/ebook_sync/issues). Say what you did, what you saw,
+and which version you have: it is at the bottom of the ebook_sync page. **Open the data folder**,
+next to it, leads to the file `ebsync.log`, which often shows what went wrong. It can name your
+books and folders, so look through it before you share it.
+
+If you found a security problem, please [report it privately](SECURITY.md).
 
 ## For developers
 
