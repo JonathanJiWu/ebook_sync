@@ -764,25 +764,78 @@ func (b *Book) addContents(g *epub.GenBook) {
 		}
 	case entries > 0:
 		for _, c := range g.Chapters {
-			found := listed[c.ID]
-			switch {
-			case len(found) == 1:
-				found[0].Label = bothNames(c.Title, found[0].Label)
-			case len(found) == 0 && c.Title != "":
-				found = []epub.TOCEntry{{Label: c.Title, Target: "OEBPS/text/" + c.ID + ".xhtml"}}
-			}
-			g.TOC = append(g.TOC, found...)
+			g.TOC = append(g.TOC, withHeading(c, listed[c.ID])...)
 		}
 	}
+}
+
+// withHeading adds the heading of a page to the entries that lead to the page,
+// unless one of them has it. If only one leads to the heading itself, that one
+// gets both names.
+func withHeading(c epub.GenChapter, entries []epub.TOCEntry) []epub.TOCEntry {
+	if c.Title == "" {
+		return entries
+	}
+	page := c.Page
+	if page == nil {
+		page = []byte(c.Body)
+	}
+	heading := headingRE.FindIndex(page)
+	above := shown(page[:heading[0]]) // where the last thing to see before the heading ends
+	id := func(e epub.TOCEntry) string {
+		_, id, _ := strings.Cut(e.Target, "#")
+		return id
+	}
+	place := map[string]int{} // where the tags with these IDs end; 0 is the top of the page
+	for _, e := range entries {
+		place[id(e)] = 0
+	}
+	for m := (&markup{page: page}); m.next(); {
+		if m.kind != pieceStart {
+			continue
+		}
+		for _, a := range attributes(m.piece) {
+			if a.name == "id" {
+				value := string(m.piece[a.valueStart:a.valueEnd])
+				if at, wanted := place[value]; wanted && at == 0 {
+					place[value] = m.at
+				}
+			}
+		}
+	}
+	below := len(entries) // the first entry that leads further down than the heading
+	var same []int        // those that lead to the heading
+	for i, e := range entries {
+		at := place[id(e)]
+		switch {
+		case at > heading[1]:
+			if words(e.Label) == words(c.Title) {
+				return entries
+			}
+			below = min(below, i)
+		case bothNames(c.Title, e.Label) == e.Label:
+			return entries
+		case at == 0 || at > above:
+			same = append(same, i)
+		}
+	}
+	if len(same) == 1 {
+		e := &entries[same[0]]
+		e.Label = bothNames(c.Title, e.Label)
+		return entries
+	}
+	return slices.Insert(entries, below, epub.TOCEntry{Label: c.Title, Target: "OEBPS/text/" + c.ID + ".xhtml"})
+}
+
+// words returns the words of a name in small letters, with a space between them.
+func words(name string) string {
+	return strings.Join(strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) }), " ")
 }
 
 // bothNames joins the heading of a page and its name in the list of contents. If
 // one of them says all that the other does, that one is enough, such as
 // "1. The Pier" for "The Pier".
 func bothNames(heading, label string) string {
-	words := func(s string) string {
-		return strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.N) }), " ")
-	}
 	a, b := words(heading), words(label)
 	switch {
 	case a == "", strings.Contains(" "+b+" ", " "+a+" "):

@@ -367,7 +367,7 @@ func contents(t *testing.T, files *epub.Files) string {
 	nav = nav[strings.Index(nav, "<ol>"):strings.LastIndex(nav, "</nav>")]
 	nav = navLink.ReplaceAllStringFunc(nav, func(link string) string {
 		m := navLink.FindStringSubmatch(link)
-		page := body(t, files, "OEBPS/text/"+m[1])
+		page := strings.ReplaceAll(body(t, files, "OEBPS/text/"+m[1]), "'", `"`)
 		if m[2] != "" {
 			_, rest, found := strings.Cut(page, `id="`+m[2]+`"`)
 			if !found {
@@ -418,6 +418,7 @@ func TestContents(t *testing.T) {
 	const bold = `<html><head></head><body><h2>Rights</h2><mbp:pagebreak/><h2>Thanks</h2><mbp:pagebreak/><p>One</p><mbp:pagebreak/><p>Two</p><mbp:pagebreak/><p>Three</p>` +
 		`<mbp:pagebreak/><h2>Author</h2><mbp:pagebreak/><h2>Newsletter</h2></body></html>`
 	const numbered = `<html><head></head><body><h2>1</h2><p>Pier</p><mbp:pagebreak/><h2>2</h2><p>Lamp</p><mbp:pagebreak/><h2>Notes 1</h2><mbp:pagebreak/><h2>Notes 2</h2><mbp:pagebreak/><h2>Index</h2></body></html>`
+	maps := strings.NewReplacer("No.4</h2><p>Text.</p>", "No.4</h2><p>Text.</p><p>Map</p>", "<h2>No.6", "<p>Motto</p><h2>No.6").Replace(many)
 	const together = `<html><head></head><body><h2>Boats</h2><p>One</p><p>Two</p><p>Three</p><mbp:pagebreak/><h2>Thanks</h2><mbp:pagebreak/><h2>Author</h2></body></html>`
 	at := func(s string) int {
 		i := strings.Index(plain, s)
@@ -468,7 +469,15 @@ func TestContents(t *testing.T) {
 		{"one name for all, and no headings", bare, entries{{Label: "License", Offset: strings.Index(bare, "Second")}}, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
 		{"one name for one page", "<html><body><p>First.</p></body></html>", entries{{Label: "Story", Offset: 12}}, "(Story=ch001:First.)"},
 		{"far fewer names than headings", many, list(many, "Cover", "Table of Contents=<h2>", "Start=<h2>"),
-			"(Cover=ch001:Cover)(Table of Contents=ch002:No.2)(Start=ch002:No.2)" + headings},
+			"(Cover=ch001:Cover)(Table of Contents=ch002:No.2)(Start=ch002:No.2)(No.2=ch002:No.2)" + headings},
+		{"a place below a heading", maps, list(maps, "Cover", "Map of No.4=<p>Map"),
+			"(Cover=ch001:Cover)(No.2=ch002:No.2)(No.3=ch003:No.3)(No.4=ch004:No.4)(Map of No.4=ch004:Map)(No.5=ch005:No.5)(No.6=ch006:Motto)(No.7=ch007:No.7)(No.8=ch008:No.8)(No.9=ch009:No.9)"},
+		{"a heading, and a place below it", maps, list(maps, "The Pier=<h2>No.4", "Map"),
+			"(No.2=ch002:No.2)(No.3=ch003:No.3)(No.4 – The Pier=ch004:No.4)(Map=ch004:Map)(No.5=ch005:No.5)(No.6=ch006:Motto)(No.7=ch007:No.7)(No.8=ch008:No.8)(No.9=ch009:No.9)"},
+		{"a place above a heading", maps, list(maps, "Cover", "Motto"),
+			"(Cover=ch001:Cover)(No.2=ch002:No.2)(No.3=ch003:No.3)(No.4=ch004:No.4)(No.5=ch005:No.5)(Motto=ch006:Motto)(No.6=ch006:Motto)(No.7=ch007:No.7)(No.8=ch008:No.8)(No.9=ch009:No.9)"},
+		{"headings that the list has, one of them with more words and one below it", maps, list(maps, "Start=<h2>No.2", "Part 1, No.2=<h2>No.2", "No.4=<p>Map"),
+			"(Start=ch002:No.2)(Part 1, No.2=ch002:No.2)(No.3=ch003:No.3)(No.4=ch004:Map)(No.5=ch005:No.5)(No.6=ch006:Motto)(No.7=ch007:No.7)(No.8=ch008:No.8)(No.9=ch009:No.9)"},
 		{"a cover, a list and a start", five, list(five, "Cover", "Contents", "Start=<h2>"), "(Cover=ch001:Cover)(Contents=ch004:Contents)" + theFive},
 		{"a cover, a start and an end", five, list(five, "Cover", "Start=<h2>", "About"), "(Cover=ch001:Cover)" + theFive},
 		{"a name for every page before the start", five, list(five, "Cover", "Rights", "Thanks", "Contents", "Start=<h2>"),
@@ -477,10 +486,10 @@ func TestContents(t *testing.T) {
 		{"parts whose chapters go on counting", chapters, list(chapters, "Pier", "Boats", "Lamp"), theChapters},
 		{"all chapters, which have no headings, but not what is around them", bold, list(bold, "One", "Two", "Three"),
 			"(Rights=ch001:Rights)(Thanks=ch002:Thanks)(One=ch003:One)(Two=ch004:Two)(Three=ch005:Three)(Author=ch006:Author)(Newsletter=ch007:Newsletter)"},
-		{"better names than the headings, but not for the notes", numbered, list(numbered, "The Pier=<h2>1", "The Lamp=<h2>2"),
+		{"better names than the headings, but not for the notes", numbered, list(numbered, "The Pier=<h2>1", "The Lamp=<mbp:pagebreak/><h2>2"),
 			"(1 – The Pier=ch001:1)(2 – The Lamp=ch002:2)(Notes 1=ch003:Notes)(Notes 2=ch004:Notes)(Index=ch005:Index)"},
 		{"several chapters in one page, but not what comes after it", together, list(together, "One", "Two", "Three"),
-			"(One=ch001:One)(Two=ch001:Two)(Three=ch001:Three)(Thanks=ch002:Thanks)(Author=ch003:Author)"},
+			"(Boats=ch001:Boats)(One=ch001:One)(Two=ch001:Two)(Three=ch001:Three)(Thanks=ch002:Thanks)(Author=ch003:Author)"},
 		{"a heading that has no name, and pages without headings", notes, list(notes, "First", "Second"), "(First=ch001:First.)(Second=ch002:Second.)"},
 		{"half as many names as headings", many, entries{{Label: "I", Offset: strings.Index(many, "<h2>No.2")}, {Label: "II", Offset: strings.Index(many, "<h2>No.4")}, {Label: "III", Offset: strings.Index(many, "<h2>No.6")}, {Label: "IV", Offset: strings.Index(many, "<h2>No.8")}},
 			"(I=ch002:No.2)(II=ch004:No.4)(III=ch006:No.6)(IV=ch008:No.8)"},

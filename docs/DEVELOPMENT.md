@@ -64,9 +64,9 @@ The container image is `ghcr.io/jonathanjiwu/ebook_sync`, for x86-64 and ARM, fr
   A chapter whose letters are UTF-8 is read as UTF-8, whatever it says about itself. Only for
   the others does the encoding that it names count.
   Kindle books are MOBI 6 or KF8 (AZW3) inside, whatever the file's name says. Of a file that
-  holds both, the KF8 half is used. Their own list of contents is used; one that is missing or
-  damaged is made of the headings. KFX, Topaz, PalmDOC and Print Replica files (a PDF inside)
-  are named and refused.
+  holds both, the KF8 half is used. Their own list of contents is used. If it leaves out most of
+  the headings, they are added to it, and one that is missing or damaged is made of them. KFX,
+  Topaz, PalmDOC and Print Replica files (a PDF inside) are named and refused.
 - **Safety.** DRM-protected files are rejected with a message (Adobe, encrypted content, DRM
   MOBI and KFX); font obfuscation is allowed. Zip limits (size, entry count, compression ratio, path
   traversal), XML parsing without external entities, and a sanitizer that removes scripts, event

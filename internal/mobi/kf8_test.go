@@ -287,6 +287,13 @@ func TestKF8Contents(t *testing.T) {
 	if got, want := contents(t, nav), "(A – Cover=part0001:A)(B – Start=part0002:B)(C=part0003:C)(D=part0004:D)(E=part0005:E)"; got != want {
 		t.Errorf("two names for five headings: %s, want %s", got, want)
 	}
+	five[0] = page8(`<h1 id="top">A</h1><p id="top">Text.</p>`)
+	const second = `<h1 class="map">B</h1><p>Text.</p><p id='map'>Map</p>`
+	five[1] = page8(second)
+	nav = kf8(t, testbooks.KF8Spec{Title: "T", TOC: []testbooks.KindleEntry{{Label: "Cover"}, {Label: "Map", Fragment: 1, Offset: strings.Index(second, "<p id")}}, Pages: five})
+	if got, want := contents(t, nav), "(A – Cover=part0001:A)(B=part0002:B)(Map=part0002:Map)(C=part0003:C)(D=part0004:D)(E=part0005:E)"; got != want {
+		t.Errorf("a place below a heading: %s, want %s", got, want)
+	}
 	for _, c := range []struct {
 		name    string
 		entries []testbooks.KindleEntry
