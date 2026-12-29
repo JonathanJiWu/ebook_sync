@@ -89,8 +89,26 @@ func guarded[T any](log *slog.Logger, filename string, crashed error, stage func
 		var none T
 		out, err = none, crashed
 	}()
-	return stage()
+	return withRoom(stage)
 }
+
+// room is how much of its stack a stage has in use without needing it. When a
+// nil pointer is read, Windows writes the processor's report on the stack of
+// the goroutine. Of a processor with large registers it can be longer than what
+// Go keeps free there, and then it overwrites other memory of the program
+// (https://go.dev/issue/81238). Go gives a goroutine with this much in use a
+// stack of twice the size, and leaves it to it while it tidies its memory.
+const room = 64 << 10
+
+func withRoom[T any](stage func() (T, error)) (T, error) {
+	var held [room]byte
+	out, err := stage()
+	keep(&held)
+	return out, err
+}
+
+//go:noinline
+func keep(*[room]byte) {}
 
 // bookExtensions name binary book formats. A file named like one that holds
 // text is damaged (a download cut short, or a web page saved under the

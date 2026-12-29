@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"path"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/text/encoding/charmap"
@@ -450,6 +452,65 @@ func TestPanicStaysWithTheBook(t *testing.T) {
 	if !strings.Contains(log.String(), "transform.go") {
 		t.Errorf("the log does not say where it happened: %q", log.String())
 	}
+}
+
+// A nil pointer that is read is reported by the processor, and Windows writes
+// that report on the stack of the goroutine. A stage has room for it (see room),
+// and Go does not take the room away while it tidies its memory.
+func TestRoomForFaults(t *testing.T) {
+	_, err := guarded(nil, "", errCrashed, func() (int, error) {
+		for range 5 {
+			runtime.GC()
+		}
+		at := onStack()
+		useStack()
+		if onStack() != at {
+			return 0, errors.New("the stack had to be moved to a larger place")
+		}
+		return 0, nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
+	for depth := range 300 {
+		if _, err := guarded(nil, "", errCrashed, func() (int, error) { return faultAt(depth), nil }); err != errCrashed {
+			t.Fatalf("a fault %d calls deep: %v", depth, err)
+		}
+	}
+	runtime.GC() // would find memory that was overwritten
+}
+
+// onStack tells where the stack is: the same place for the same caller,
+// unless Go moved it in the meantime.
+//
+//go:noinline
+func onStack() uintptr {
+	var x byte
+	return uintptr(unsafe.Pointer(&x))
+}
+
+// useStack needs 32 KB of stack, about three times the longest report.
+//
+//go:noinline
+func useStack() (n int) {
+	var used [32 << 10]byte
+	for i := range used {
+		used[i] = byte(i)
+	}
+	for i := range used {
+		n += int(used[i])
+	}
+	return n
+}
+
+var noBook *Result
+
+//go:noinline
+func faultAt(depth int) int {
+	if depth > 0 {
+		return faultAt(depth-1) + 1
+	}
+	return len(noBook.Findings)
 }
 
 func hasFinding(fs []model.Finding, code string) bool {
