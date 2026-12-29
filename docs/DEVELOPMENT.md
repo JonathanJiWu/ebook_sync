@@ -530,5 +530,5 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | [`docs/KOBO_TEST.md`](KOBO_TEST.md) | The first tries with a real Kobo: what to do, what should happen, and what to write down |
 | [`docs/ONLINE.md`](ONLINE.md) | Running ebook_sync online: on a home NAS with Tailscale Funnel, with a domain name and Caddy, on Fly.io or Railway; pairing from the browser, using it on a phone, the address check, security, moving from the Windows app |
 | [`docs/PRODUCT_PLAN.md`](PRODUCT_PLAN.md) | Product and software plan: scope, UX, architecture, format pipeline, update protocol, failure modes, security, milestones and hardware acceptance tests, and the firmware questions to answer first |
-| [`docs/releases/`](releases/) | Release notes, one file per version tag, which CI publishes with the release, and a draft of the next ones |
+| [`docs/releases/`](releases/) | Release notes, one file per version tag, which CI publishes with the release. Those of a version that is not out yet are called `draft-VERSION.md` |
 | [`docs/schemas/`](schemas/) | JSON Schemas (2020-12) for the library manifest and the book revision record; `check_schemas.py` validates the examples (needs `pip install "jsonschema>=4.18"`) |
