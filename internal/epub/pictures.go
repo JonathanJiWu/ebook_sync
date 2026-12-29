@@ -14,8 +14,8 @@ const (
 	MaxImageSide = 3200 // plan section 4.3
 
 	// The pixels of all pictures that have to be made smaller, or converted.
-	// That takes a minute and a half for as many: 500 scanned pages of a large
-	// book.
+	// That takes about two minutes for as many: 500 scanned pages of a large
+	// book. Twenty more layers of a picture take as long as the picture.
 	maxRedrawnPixels = 4_400_000_000
 )
 
@@ -23,7 +23,7 @@ const (
 // display and scales very large ones down. What is no picture is left out.
 func (b *Book) processImages() error {
 	var redraw, drawings []*Item
-	var pixels int64
+	var pixels, work int64
 	for _, it := range b.Pkg.Items() {
 		data := b.Files.Get(it.Path)
 		if data == nil || isContentType(it) {
@@ -69,10 +69,12 @@ func (b *Book) processImages() error {
 			continue
 		}
 		redraw = append(redraw, it)
-		pixels += int64(w) * int64(h)
+		size := int64(w) * int64(h)
+		pixels += size
+		work += size + size*int64(imaging.Layers(b.Files.Get(it.Path))-1)/20
 	}
-	if pixels > maxRedrawnPixels {
-		return model.Rejectf("IMG-007", model.RejectTooLarge, "The large images of this book have %d megapixels together; more than %d cannot be processed in a reasonable time.", pixels/1_000_000, maxRedrawnPixels/1_000_000)
+	if work > maxRedrawnPixels {
+		return model.Rejectf("IMG-007", model.RejectTooLarge, "The large images of this book have %d megapixels together, which cannot be processed in a reasonable time.", pixels/1_000_000)
 	}
 	for _, it := range redraw {
 		b.redraw(it)

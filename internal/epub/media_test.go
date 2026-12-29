@@ -179,6 +179,35 @@ func TestTooManyLargePictures(t *testing.T) {
 	}
 }
 
+// TestTooManyLayers: a photo can have layers, and to read a hundred of them
+// takes five times as long as to read one, however small the file is.
+func TestTooManyLayers(t *testing.T) {
+	photo := []byte(jpegOf(t, 60, 40))
+	copy(photo[bytes.Index(photo, []byte{0xFF, 0xC0})+5:], "\x13\x88\x1f\x40") // 5000 rows of 8000
+	at := bytes.Index(photo, []byte{0xFF, 0xDA})
+	layer, end := photo[at:len(photo)-2], photo[len(photo)-2:]
+	for _, c := range []struct {
+		pictures, layers int
+		refused          bool
+	}{{20, 100, true}, {12, 100, false}, {20, 10, false}} {
+		items, files := pageItem, map[string]string{"c.xhtml": onePage}
+		for i := range c.pictures {
+			name := "p" + itoa(i) + ".jpg"
+			items += `<item id="p` + itoa(i) + `" href="` + name + `" media-type="image/jpeg"/>`
+			files[name] = string(photo[:at]) + strings.Repeat(string(layer), c.layers) + string(end)
+		}
+		b, err := Open(bookOf(t, opfOf("", items, pageRef), files), DefaultLimits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rej *model.Reject
+		err = b.Normalize()
+		if refused := errors.As(err, &rej) && rej.Code == "IMG-007" && strings.Contains(rej.Message, "800 megapixels"); refused != c.refused || err != nil && !refused {
+			t.Errorf("%d pictures of 40 megapixels with %d layers: %v", c.pictures, c.layers, err)
+		}
+	}
+}
+
 // TestPicturesInAddresses: a picture can be a part of the page itself.
 func TestPicturesInAddresses(t *testing.T) {
 	pic, photo := pngOf(t, 30, 40), jpegOf(t, 60, 40)

@@ -142,6 +142,17 @@ func TestTidy(t *testing.T) {
 		}
 	}
 
+	// Another photo behind the first one is gone, and its layers do not count.
+	two := insert(jpegFile, len(jpegFile)-2, jpegFile[sos:len(jpegFile)-2])
+	for name, c := range map[string]struct {
+		in   []byte
+		want int
+	}{"PNG": {pngFile, 1}, "JPEG": {jpegFile, 1}, "JPEG with two layers": {two, 2}, "JPEG with another behind it": {append(bytes.Clone(two), two...), 2}} {
+		if out, _, err := Tidy(c.in); err != nil || Layers(out) != c.want {
+			t.Errorf("%s: %d layers, want %d (%v)", name, Layers(out), c.want, err)
+		}
+	}
+
 	// Which way is up stays, and nothing else that the camera wrote.
 	for _, order := range []string{"II", "MM"} {
 		camera, turned := "\x0f\x01\x02\x00\x04\x00\x00\x00ACME", "\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00"

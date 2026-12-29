@@ -51,6 +51,15 @@ func Tidy(b []byte) (out []byte, whole bool, err error) {
 	return bytes.Join(t.parts, nil), whole, nil
 }
 
+// Layers returns how many times a reader has to go through a picture that
+// Tidy has seen to: once, or for each layer of a JPEG.
+func Layers(b []byte) int {
+	if Sniff(b) != JPEG {
+		return 1
+	}
+	return bytes.Count(b, []byte{0xFF, 0xDA}) // inside a layer, a zero follows 0xFF
+}
+
 // tidier collects the parts of a picture that stay.
 type tidier struct {
 	src     []byte
