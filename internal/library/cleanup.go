@@ -227,25 +227,34 @@ func (o *over) forget(tx *sql.Tx) error {
 	return nil
 }
 
-// forgetRecords deletes records from before the given time, and Kobos that
-// have not been paired since.
+// forgetRecords deletes records from before the given time, and the pairings
+// that were over by then.
 func forgetRecords(tx *sql.Tx, before string) error {
-	const unpaired = `(SELECT device_id FROM devices WHERE (revoked = 1 AND COALESCE(last_contact_at, created_at) < ?1)
-		OR (bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?1))`
 	for _, q := range []string{
 		`DELETE FROM events WHERE at < ?1`,
 		// The last batch of a Kobo stays, and one it has not confirmed.
 		`DELETE FROM sync_batches WHERE created_at < ?1 AND (acked_at IS NOT NULL OR discarded = 1)
 			AND seq < (SELECT MAX(o.seq) FROM sync_batches o WHERE o.device_id = sync_batches.device_id)`,
-		`DELETE FROM sync_batches WHERE device_id IN ` + unpaired,
-		`DELETE FROM device_books WHERE device_id IN ` + unpaired,
-		`DELETE FROM reading_states WHERE device_id IN ` + unpaired,
-		`DELETE FROM kv WHERE substr(key, 1, 13) = 'pending_pair:' AND substr(key, 14) IN ` + unpaired,
-		`DELETE FROM kv WHERE substr(key, 1, 12) = 'manual_pair:' AND substr(key, 13) IN ` + unpaired,
-		`DELETE FROM devices WHERE device_id IN ` + unpaired,
 	} {
 		if _, err := tx.Exec(q, before); err != nil {
 			return err
+		}
+	}
+	over, err := endedPairings(tx, before)
+	if err != nil {
+		return err
+	}
+	for _, id := range over {
+		for _, q := range []string{
+			`DELETE FROM sync_batches WHERE device_id = ?1`,
+			`DELETE FROM device_books WHERE device_id = ?1`,
+			`DELETE FROM reading_states WHERE device_id = ?1`,
+			`DELETE FROM kv WHERE key IN ('pending_pair:' || ?1, 'manual_pair:' || ?1)`,
+			`DELETE FROM devices WHERE device_id = ?1`,
+		} {
+			if _, err := tx.Exec(q, id); err != nil {
+				return err
+			}
 		}
 	}
 	// Of books that are gone, a Kobo keeps only what it must still remove.
@@ -258,4 +267,30 @@ func forgetRecords(tx *sql.Tx, before string) error {
 		}
 	}
 	return nil
+}
+
+// endedPairings lists the pairings that ended before the given time, and the
+// addresses that could not be used any more by then and that maybe no Kobo ever
+// got: lines shown for typing in, and pairings that a browser did not finish.
+// What a Kobo was paired with before stays until it has synced with its new
+// pairing: it still shows the token that it got there.
+func endedPairings(tx *sql.Tx, before string) ([]string, error) {
+	rows, err := tx.Query(`SELECT device_id FROM devices d WHERE
+		(revoked = 1 AND COALESCE(last_contact_at, created_at) < ?1
+			AND NOT EXISTS (SELECT 1 FROM devices n WHERE n.revoked = 0 AND n.last_sync_at IS NULL AND n.serial = d.serial AND n.serial != ''))
+		OR (bound_at IS NULL AND COALESCE(bind_deadline, created_at) < ?1
+			AND (serial = '' OR EXISTS (SELECT 1 FROM kv WHERE key = 'pending_pair:' || device_id)))`, before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
 	"github.com/JonathanJiWu/ebook_sync/internal/model"
@@ -115,8 +116,9 @@ func newKoboInUse(t *testing.T) *koboInUse {
 	return k
 }
 
-// lieAround has the Kobo last call so many days ago, and the library cleaned
-// up every night: last night too, and between the steps of pairing it again.
+// lieAround has everything about the Kobo's pairings happen so many days ago,
+// and the library cleaned up every night: last night too, and between the steps
+// of pairing it again.
 func (k *koboInUse) lieAround(days int) {
 	k.Helper()
 	now := time.Now()
@@ -125,10 +127,36 @@ func (k *koboInUse) lieAround(days int) {
 		k.must(k.h.L.CleanUp())
 		now = now.AddDate(0, 0, 1)
 	}
-	at := model.FormatTime(now.AddDate(0, 0, -days))
-	_, err := k.h.S.DB.Exec(`UPDATE devices SET created_at = ?1, bound_at = ?1, last_contact_at = ?1, last_sync_at = ?1`, at)
+	at := now.AddDate(0, 0, -days)
+	_, err := k.h.S.DB.Exec(`UPDATE devices SET created_at = ?1, bind_deadline = ?2, bound_at = IIF(bound_at IS NULL, NULL, ?1),
+		last_contact_at = IIF(last_contact_at IS NULL, NULL, ?1), last_sync_at = IIF(last_sync_at IS NULL, NULL, ?1)`,
+		model.FormatTime(at), model.FormatTime(at.Add(gateway.BindWindow)))
 	k.must(err)
 	k.night()
+}
+
+// counts is how often each book was sent to the Kobo.
+func (k *koboInUse) counts() map[string]int {
+	n := map[string]int{}
+	for id, b := range k.dev.Books {
+		n[id] = b.Announced + b.Changed
+	}
+	return n
+}
+
+// wantNotAgain checks that nothing was sent to the Kobo since then, except for
+// these books, once each, and that nothing came back.
+func (k *koboInUse) wantNotAgain(before map[string]int, once ...string) {
+	k.Helper()
+	for id, n := range k.counts() {
+		if slices.Contains(once, id) {
+			n--
+		}
+		if n != before[id] {
+			k.Errorf("%s was sent %d times, want %d", k.dev.Books[id].Title, n, before[id])
+		}
+	}
+	k.wantUserChoices()
 }
 
 // setUpByHand makes the pairing that there is one that was typed in: nobody
@@ -240,14 +268,19 @@ func TestPairAgain(t *testing.T) {
 	for _, how := range []string{"in the browser", "in a browser that was closed too early", "by hand"} {
 		cases["first by hand, then "+how] = again{how, (*koboInUse).setUpByHand}
 	}
+	for _, how := range []string{"over USB", "in the browser"} {
+		cases[how+", when it had not synced since it was paired 40 days ago"] = again{"over USB", func(k *koboInUse) {
+			k.pairings()[how]()
+			k.lieAround(40)
+			k.night()
+			k.night()
+		}}
+	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			k := newKoboInUse(t)
 			c.prior(k)
-			before := map[string]int{}
-			for id, b := range k.dev.Books {
-				before[id] = b.Announced + b.Changed
-			}
+			before := k.counts()
 			old := k.dev.Base
 			k.pairings()[c.how]()
 			k.night()
@@ -305,6 +338,141 @@ func TestPairAgain(t *testing.T) {
 				t.Error("the address from before still works")
 			}
 		})
+	}
+}
+
+// TestPairAgainMeanwhile: a line was typed into the Kobo's settings, and nobody
+// knows yet which Kobo it is. What happens until then counts, and so does what
+// was before.
+func TestPairAgainMeanwhile(t *testing.T) {
+	type at struct {
+		*koboInUse
+		pairing string
+	}
+	for what, c := range map[string]struct {
+		do   func(at) // before the Kobo tells which it is
+		once func(*koboInUse) []string
+		want func(at)
+	}{
+		"a book is taken off it in the app": {
+			do:   func(k at) { k.must(k.h.L.RemoveFromDevice(k.onIt, k.pairing)) },
+			once: func(k *koboInUse) []string { return []string{k.onIt} },
+			want: func(k at) {
+				if !k.dev.Books[k.onIt].Removed {
+					k.Error("the book is still on the Kobo")
+				}
+			},
+		},
+		"a book that was taken off it is wanted again": {
+			do: func(k at) {
+				k.must(k.h.L.RemoveFromDevice(k.takenOff, k.pairing))
+				k.must(k.h.L.SendAgain(k.takenOff, k.pairing))
+			},
+			once: func(k *koboInUse) []string { return []string{k.takenOff} },
+			want: func(k at) {
+				if k.dev.Books[k.takenOff].Removed {
+					k.Error("the book is not on the Kobo")
+				}
+				k.dev.Books[k.takenOff].Removed = true // it is no choice any more
+			},
+		},
+		"a book is removed on it": {
+			do: func(k at) { k.must(k.dev.Delete(k.onIt)) },
+			want: func(k at) {
+				if led, err := library.LoadLedger(k.h.S.DB, k.pairing); err != nil || led[k.onIt] == nil || led[k.onIt].State != "removed_on_kobo" {
+					k.Errorf("the hub knows of the book: %+v, %v", led[k.onIt], err)
+				}
+			},
+		},
+		"it tells the place in a book": {
+			do: func(k at) { k.must(k.dev.PutState(k.reading, "Reading", "OEBPS/text/ch3.xhtml", 44)) },
+			want: func(k at) {
+				if rs, err := library.LoadReading(k.h.S.DB, k.pairing); err != nil || rs[k.reading] == nil || rs[k.reading].Progress != 0.44 {
+					k.Errorf("the hub knows this place: %+v, %v", rs[k.reading], err)
+				}
+			},
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			k := newKoboInUse(t)
+			k.sync()
+			for _, id := range []string{k.listed, k.outdated} {
+				k.must(k.dev.Download(id))
+			}
+			before := k.counts()
+			pairing, ep, err := k.h.ManualPair()
+			k.must(err)
+			id := k.dev.KoboID
+			k.dev.Base, k.dev.KoboID = ep, ""
+			k.must(k.dev.Init())
+			c.do(at{k, pairing})
+			k.dev.KoboID = id
+			for range 2 {
+				k.sync()
+			}
+			c.want(at{k, pairing})
+			var once []string
+			if c.once != nil {
+				once = c.once(k)
+			}
+			k.wantNotAgain(before, once...)
+		})
+	}
+}
+
+// TestPairAgainOlderLine: the person typed in the newer of two lines that were
+// shown, then the older one, and then yet another.
+func TestPairAgainOlderLine(t *testing.T) {
+	k := newKoboInUse(t)
+	k.sync()
+	for _, id := range []string{k.listed, k.outdated} {
+		k.must(k.dev.Download(id))
+	}
+	before := k.counts()
+	line := func() string {
+		_, ep, err := k.h.ManualPair()
+		k.must(err)
+		return ep
+	}
+	older, newer := line(), line()
+	for _, ep := range []string{newer, older, line()} {
+		k.dev.Base = ep
+		k.sync()
+		k.wantNotAgain(before)
+	}
+}
+
+// TestPairAgainWhichLast: of several earlier pairings, the last one in use knows
+// what is on the Kobo.
+func TestPairAgainWhichLast(t *testing.T) {
+	for what, change := range map[string]string{
+		// Version 1.1.0 left both alone, each with what it had sent.
+		"another one has its own records, and was made later": `
+			INSERT INTO devices(device_id, token_hash, hmac_key, name, serial, kobo_device_id, created_at, bound_at, last_sync_at)
+				SELECT 'another', 'another', x'00', name, serial, kobo_device_id, '2099-01-01T00:00:00Z', '2099-01-01T00:00:00Z', '2099-01-01T00:00:00Z' FROM devices;
+			INSERT INTO device_books(device_id, book_id, state) SELECT 'another', book_id, 'removed' FROM device_books;
+			UPDATE devices SET last_sync_at = '2099-01-02T00:00:00Z' WHERE device_id != 'another'`,
+		"the computer's clock was ahead when another one was used": `
+			INSERT INTO devices(device_id, token_hash, hmac_key, name, serial, kobo_device_id, created_at, bound_at, last_sync_at)
+				SELECT 'another', 'another', x'00', name, serial, kobo_device_id, created_at, bound_at, '2099-01-01T00:00:00Z' FROM devices`,
+	} {
+		for _, how := range []string{"over USB", "by hand"} {
+			t.Run(what+", "+how, func(t *testing.T) {
+				k := newKoboInUse(t)
+				k.sync()
+				for _, id := range []string{k.listed, k.outdated} {
+					k.must(k.dev.Download(id))
+				}
+				before := k.counts()
+				_, err := k.h.S.DB.Exec(change)
+				k.must(err)
+				k.pairings()[how]()
+				for range 2 {
+					k.sync()
+				}
+				k.wantNotAgain(before)
+			})
+		}
 	}
 }
 

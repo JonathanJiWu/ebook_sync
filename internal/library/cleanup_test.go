@@ -343,6 +343,71 @@ func TestCleanUpRecords(t *testing.T) {
 	}
 }
 
+// TestCleanUpPairings: of pairings, only those go that are over and that no Kobo
+// may come back to.
+func TestCleanUpPairings(t *testing.T) {
+	l, clock := newTestLib(t)
+	long, never := l.now().Format(time.RFC3339), ""
+	for _, d := range []struct {
+		name, serial, bound, sync string
+		revoked                   bool
+		key                       string
+	}{
+		{name: "in use, but away", serial: "1", bound: long, sync: long},
+		{name: "over", serial: "2", bound: long, sync: long, revoked: true},
+		{name: "paired again since", serial: "3", bound: long, sync: long, revoked: true},
+		{name: "used since", serial: "3", bound: long, sync: long},
+		{name: "paired again, but not used since", serial: "4", bound: long, sync: long, revoked: true},
+		{name: "not used yet", serial: "4", bound: never, sync: never},
+		{name: "called, but has not synced yet", serial: "5", bound: long, sync: never},
+		{name: "what that one had before", serial: "5", bound: long, sync: long, revoked: true},
+		{name: "over, by hand", bound: long, sync: long, revoked: true},
+		{name: "by hand, has not synced yet", bound: long, sync: never},
+		{name: "a line that no Kobo used", bound: never, sync: never, key: "manual_pair:"},
+		{name: "a line from an older version", bound: never, sync: never},
+		{name: "not finished in the browser", serial: "6", bound: never, sync: never, key: "pending_pair:"},
+	} {
+		addDevice(t, l, d.name)
+		if _, err := l.S.DB.Exec(`UPDATE devices SET serial = ?1, created_at = ?2, bind_deadline = ?2, bound_at = NULLIF(?3, ''), last_contact_at = NULLIF(?3, ''),
+			last_sync_at = NULLIF(?4, ''), revoked = ?5 WHERE device_id = ?6`, d.serial, long, d.bound, d.sync, d.revoked, d.name); err != nil {
+			t.Fatal(err)
+		}
+		if d.key != "" {
+			if err := store.KVSet(l.S.DB, d.key+d.name, "1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	list := func(q string) (out []string) {
+		t.Helper()
+		rows, err := l.S.DB.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	for range 40 {
+		cleanUp(t, l)
+		clock.advance(24 * time.Hour)
+	}
+	want := []string{"in use, but away", "used since", "paired again, but not used since", "not used yet",
+		"called, but has not synced yet", "what that one had before", "by hand, has not synced yet"}
+	if got := list(`SELECT device_id FROM devices ORDER BY rowid`); !slices.Equal(got, want) {
+		t.Errorf("pairings left: %q\nwant %q", got, want)
+	}
+	if got := list(`SELECT key FROM kv WHERE key LIKE '%pair:%'`); len(got) != 0 {
+		t.Errorf("left of the others: %q", got)
+	}
+}
+
 // blobsOf lists the files that the books in the library need.
 func blobsOf(t *testing.T, l *Library) map[string]bool {
 	t.Helper()
