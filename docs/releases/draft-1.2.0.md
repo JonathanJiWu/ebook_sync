@@ -1,4 +1,4 @@
-ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Kindle files by itself, looks after your library with daily copies, stays quick with thousands of books, and works with a keyboard and a screen reader. It also fixes faults with which one odd or damaged book could stop ebook_sync, so update from every earlier version.
+ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Kindle files by itself, looks after your library with daily copies, stays quick with thousands of books, and can be used with the keyboard alone. It also fixes faults with which one odd or damaged book could stop ebook_sync, so update from every earlier version.
 
 **Not yet tested with a real Kobo.** ebook_sync has been tested against a simulated Kobo that makes the requests of a Kobo Libra 2 on firmware 4.x. The test suite ran on GitHub's Linux, Windows and macOS runners, and the browser tests of the app, in Chromium, on Linux and Windows. The app was also gone through in Firefox and in WebKit, the engine of Safari. The Windows zip was started there by the release checks, and the container image was started as a server starts it. Try it with a Kobo whose library you can download again: [this list](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/docs/KOBO_TEST.md) says what to do, step by step, and what should happen. [Is it safe for my Kobo?](https://github.com/JonathanJiWu/ebook_sync/blob/v1.2.0/README.md#is-it-safe-for-my-kobo) says what ebook_sync changes on the Kobo, how to undo it, and how to recover a Kobo. Not affiliated with Rakuten Kobo.
 
@@ -41,7 +41,7 @@ ebook_sync 1.2.0 comes out of a review of the whole program. It reads today's Ki
 
 **The app**
 
-- **It works with a keyboard, a screen reader and large text.** The focus is visible and stays where you are, messages are read out, and nothing sticks out of the page on a small screen.
+- **It can be used with the keyboard alone, and with large text.** The focus is visible and stays where you are, and nothing sticks out of the page on a small screen. Fields, buttons and messages are marked up for screen readers, too, but nobody has tried the app with one yet.
 - **Nothing you type gets lost** when something else changes in the app at the same time, when saving fails after you closed the book's window, or when you are signed out in the meantime. You are asked before you leave the page with something unsaved.
 - **When ebook_sync does not answer, the app says so everywhere,** and never shows an action as done that failed. Before, a book's window hid that message, and so did a server's proxy.
 - **More than six open tabs work.** They blocked each other before.
