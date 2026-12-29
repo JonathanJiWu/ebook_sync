@@ -478,6 +478,20 @@ describe("ebook_sync app", () => {
     await waitText("#events li", "changes sent to the Kobo");
   });
 
+  it("shows the settings as they were just saved", async () => {
+    await hold("**/api/state"); // the hub is slow to tell what changed
+    await settings({ cap: 7 });
+    await waitText(".toast", "Settings saved");
+    await page.click("#open-settings");
+    assert.equal(await page.inputValue("#set-cap"), "7", "saving again would bring back the old number");
+    await page.click("#settings-cancel");
+    const free = setInterval(() => { while (held.length) held.shift()(); }, 50);
+    await endRoutes();
+    clearInterval(free);
+    await settings({ cap: 5 });
+    await page.locator("#settings").waitFor({ state: "hidden" });
+  });
+
   it("refuses a settings value it cannot use", async () => {
     const wrong = (sel) => page.$eval(sel, (n) => [n === document.activeElement, n.getAttribute("aria-invalid"), document.getElementById(n.getAttribute("aria-describedby") || "none")?.id]);
     await settings({ folder: path.basename(deep) });

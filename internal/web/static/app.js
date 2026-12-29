@@ -2034,7 +2034,7 @@ async function saveSettings(e) {
     return;
   }
   try {
-    await api("POST", "/api/settings", { kobo_folder: $("#set-folder").value, new_book_cap: cap });
+    state.settings = await api("POST", "/api/settings", { kobo_folder: $("#set-folder").value, new_book_cap: cap });
     $("#settings").close();
     toast("Settings saved", "ok");
     scheduleRefresh();
