@@ -148,6 +148,18 @@ function koboFiles() {
   });
 }
 
+// once answers the next request for an address in place of the hub. Playwright
+// has {times: 1} for that; but when it was used, Playwright stops looking at
+// the page's requests, and an answer that is set up in that moment is lost.
+async function once(url, answer) {
+  let used = false;
+  await page.route(url, (r) => {
+    if (used) return r.continue();
+    used = true;
+    return r.fulfill(answer);
+  });
+}
+
 // share does what Android does when a book is shared with the installed
 // app: it posts the file to the share target's address, /share, as a form.
 async function share(p, file) {
@@ -233,6 +245,7 @@ after(async () => {
 beforeEach(async () => {
   if (!hubRuns()) await startHub();
   away = false;
+  await page.unrouteAll({ behavior: "wait" });
   await page.evaluate(() => { for (const d of document.querySelectorAll("dialog[open]")) d.close(); });
 });
 
@@ -436,7 +449,7 @@ describe("ebook_sync online", () => {
 
   it("names what a proxy in front of the server refuses", async () => {
     const refused = page.locator("#upload-list .up.bad .up-msg");
-    const answer = (status) => page.route("**/api/books", (r) => r.fulfill({ status, contentType: "text/html", body: "<html>no</html>" }), { times: 1 });
+    const answer = (status) => once("**/api/books", { status, contentType: "text/html", body: "<html>no</html>" });
     const add = () => page.setInputFiles("#file-input", path.join(dirs.books, "The Lighthouse Keeper.epub"));
     allowedFailures.push("413 POST /api/books", "403 POST /api/books");
     await answer(413);
@@ -455,7 +468,7 @@ describe("ebook_sync online", () => {
 
   it("tells when the server took no note of an unpairing", async () => {
     allowedFailures.push("507 POST /api/kobo/unpair/done");
-    await page.route("**/api/kobo/unpair/done", (r) => r.fulfill({ status: 507, json: { error: "The disk is full." } }), { times: 1 });
+    await once("**/api/kobo/unpair/done", { status: 507, json: { error: "The disk is full." } });
     await page.click("text=Re-pair or unpair over USB");
     await chooseKobo("Paired with this server");
     await page.locator(".vol").locator("text=Unpair").click();

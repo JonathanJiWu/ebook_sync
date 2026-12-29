@@ -140,6 +140,18 @@ const card = (title) => page.locator("#books .card", { hasText: title });
 // it does not, and then fails the file, not a test, when they arrive.
 const endRoutes = () => page.unrouteAll({ behavior: "wait" });
 
+// once answers the next request for an address in place of the hub. Playwright
+// has {times: 1} for that; but when it was used, Playwright stops looking at
+// the page's requests, and an answer that is set up in that moment is lost.
+async function once(url, answer) {
+  let used = false;
+  await page.route(url, (r) => {
+    if (used) return r.continue();
+    used = true;
+    return r.fulfill(answer);
+  });
+}
+
 // hold keeps requests waiting between the page and the hub. letGo lets the
 // next one go on, or gives it an answer instead of the hub's.
 const held = [];
@@ -768,7 +780,7 @@ describe("ebook_sync app", () => {
 
   it("goes on showing the library when an answer is cut off", async () => {
     const books = await page.locator("#books .card").count();
-    await page.route("**/api/state", (r) => r.fulfill({ contentType: "application/json", body: '{"books": [' }), { times: 1 });
+    await once("**/api/state", { contentType: "application/json", body: '{"books": [' });
     await page.evaluate(() => scheduleRefresh());
     await page.locator("#offline").waitFor();
     assert.equal(await page.locator("#books .card").count(), books);
@@ -937,7 +949,7 @@ describe("ebook_sync app", () => {
     await accessible(page, "a question");
     // A decision that did not work out is not shown as done.
     const why = "It could not be added: disk full.";
-    await page.route("**/api/intake/*", (r) => r.fulfill({ json: { outcome: "failed", message: why } }), { times: 1 });
+    await once("**/api/intake/*", { json: { outcome: "failed", message: why } });
     await page.click("text=Add as a separate book");
     const failure = page.locator(".toast.error", { hasText: why });
     await failure.waitFor();
