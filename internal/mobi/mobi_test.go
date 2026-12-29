@@ -453,6 +453,8 @@ func TestContents(t *testing.T) {
 			"(1=ch003:TWO)(5=ch002:Halfway)"},
 		{"marks in a name", plain, entries{{Label: "Q&amp;A <i>&#233;</i>", Offset: at("<p><b>TWO")}, {Label: "2", Offset: at("Third.")}},
 			"(Q&amp;A &lt;i&gt;é&lt;/i&gt;=ch003:TWO)(2=ch003:Third.)"},
+		{"what only begins like such a mark", plain, entries{{Label: "Rock&reggae", Offset: at("<p><b>TWO")}, {Label: "&copyright; &amp", Offset: at("Third.")}},
+			"(Rock&amp;reggae=ch003:TWO)(&amp;copyright; &amp;amp=ch003:Third.)"},
 		{"no list, but headings", headed, nil, "(Un=ch001:Un)(Deux=ch002:Deux)"},
 		{"one name for all, but headings", headed, entries{{Label: "Start", Offset: strings.Index(headed, "<h1>")}}, "(Un=ch001:Un)(Deux=ch002:Deux)"},
 		{"neither a list nor headings", bare, nil, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},

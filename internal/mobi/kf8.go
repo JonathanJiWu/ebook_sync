@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
-	"html"
 	"io"
 	"math/bits"
 	"regexp"
@@ -223,7 +222,7 @@ func (p *pdb) contents(rec int, pieces []int, utf8 bool) ([]tocEntry, error) {
 		if l := v[3]; len(l) > 0 {
 			text := t.text(l[0])
 			text = text[:min(len(text), 2000)] // no list shows a longer one
-			e.label = strings.Join(strings.Fields(html.UnescapeString(decodeString(text, utf8))), " ")
+			e.label = strings.Join(strings.Fields(epub.Unescape(decodeString(text, utf8))), " ")
 		}
 		if l := v[6]; len(l) > 1 {
 			if l[0] < len(pieces) {
