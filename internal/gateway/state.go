@@ -36,7 +36,7 @@ func (g *Gateway) hubLibrary(w http.ResponseWriter, r *http.Request, dev *Device
 // removedOnKobo records "Remove from My Books" on the device (CR6). The
 // book is never resent automatically; "Send again" clears it.
 func (g *Gateway) removedOnKobo(w http.ResponseWriter, dev *Device, bookID string) {
-	if err := library.RemovedOnKobo(g.S.DB, dev.ID, bookID, g.nowString()); err != nil {
+	if err := g.S.Tx(context.Background(), func(tx *sql.Tx) error { return library.RemovedOnKobo(tx, dev.ID, bookID, g.nowString()) }); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"Error": "internal error"})
 		return
 	}
@@ -120,7 +120,7 @@ func (g *Gateway) putState(w http.ResponseWriter, r *http.Request, dev *Device, 
 				st.LocationSource, st.LocationValue = loc.Source, loc.Value
 			}
 		}
-		if _, err := library.ImplicitAck(tx, dev.ID, bookID, now); err != nil {
+		if err := library.ImplicitAck(tx, dev.ID, bookID, 0, now); err != nil {
 			return err
 		}
 		changed, err = g.L.RecordReadingState(tx, dev.ID, bookID, st, string(raw))

@@ -286,6 +286,27 @@ func (d *Device) Download(id string) error {
 	return d.finish(b, resp, body)
 }
 
+// Refresh takes the address of a book's file from the book's details. A Libra
+// Colour was seen to ask for them before each download.
+func (d *Device) Refresh(id string) error {
+	_, body, err := d.Do(http.MethodGet, "/v1/library/"+id+"/metadata", nil, nil)
+	if err != nil {
+		return err
+	}
+	var details []struct {
+		DownloadUrls []struct {
+			Size int64  `json:"Size"`
+			URL  string `json:"Url"`
+		} `json:"DownloadUrls"`
+	}
+	if err := json.Unmarshal(body, &details); err != nil || len(details) == 0 || len(details[0].DownloadUrls) == 0 {
+		return fmt.Errorf("details: no address in %s", body)
+	}
+	b := d.Books[id]
+	b.URL, b.Size = details[0].DownloadUrls[0].URL, details[0].DownloadUrls[0].Size
+	return nil
+}
+
 func (d *Device) finish(b *Book, resp *http.Response, body []byte) error {
 	if int64(len(body)) != b.Size {
 		return fmt.Errorf("download: %d bytes, entitlement says %d", len(body), b.Size)

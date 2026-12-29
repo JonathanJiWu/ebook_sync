@@ -99,7 +99,7 @@ func (g *Gateway) recordDownload(dev *Device, bookID string, crev int, size int6
 	now := g.nowString()
 	complete := false
 	err := g.S.Tx(context.Background(), func(tx *sql.Tx) error {
-		if _, err := library.ImplicitAck(tx, dev.ID, bookID, now); err != nil {
+		if err := library.ImplicitAck(tx, dev.ID, bookID, crev, now); err != nil {
 			return err
 		}
 		var rangesJSON string
@@ -132,7 +132,10 @@ func (g *Gateway) recordDownload(dev *Device, bookID string, crev int, size int6
 			interrupted_count = CASE WHEN ? THEN 0 WHEN download_content_rev IS ? THEN interrupted_count ELSE 0 END + ?
 			WHERE device_id = ? AND book_id = ?`,
 			crev, string(rj), state, complete, crev, complete, now, complete, crev, boolInt(interrupted && !complete), dev.ID, bookID)
-		return err
+		if err != nil || !complete {
+			return err
+		}
+		return library.CountDownload(tx, dev.ID, bookID)
 	})
 	if err != nil {
 		g.log.Error("download: record progress", "err", err)

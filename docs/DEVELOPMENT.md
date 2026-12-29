@@ -424,7 +424,7 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
 | AT-09 Update unopened (U2) | `gateway.TestUpdateUnopenedBook` | Simulated |
 | AT-10/11 Update mid-read | `gateway.TestHoldWhileReading`, `library.TestDeliveryPolicies` | Simulated hold logic; annotations and position need hardware |
 | AT-12 Interrupted download | `gateway.TestInterruptedDownload` | Simulated |
-| AT-13 Lost responses | `gateway.TestLostResponses` | Simulated |
+| AT-13 Lost responses | `gateway.TestLostResponses`, `gateway.TestLostUpdate`, `gateway.TestLostConfirmation` | Simulated |
 | AT-14 Delete from computer | `gateway.TestDeleteAndRestore` | Simulated; whether the file leaves the Kobo's storage is [H13] |
 | AT-15 Remove on the Kobo | `gateway.TestRemoveOnKobo`, `gateway.TestDeleteAnswers200` | Simulated |
 | AT-16 Hub offline | `gateway.TestHubOffline`, `gateway.TestStoreOutageAndAuthExpiry`, `gateway.TestFirstSyncNeedsTheStore` | Simulated |
@@ -443,6 +443,13 @@ What only a real Kobo can show is listed, step by step, in [KOBO_TEST.md](KOBO_T
   and the Windows program is not code-signed. Pairing does not eject the Kobo for you.
 - Each sync response carries either one hub batch or one page from the store, never both. The
   plan (section 5.6, step 3) merges them into one response.
+- When the Kobo downloads a book, or tells the place in it, that is taken as proof that a new book
+  has arrived, though the Kobo did not confirm it. The plan (section 5.6) takes it as proof of an
+  update, too. But the person may go on with the version from before, and the update would never
+  come. So an update counts once the Kobo has confirmed it, or has all of the new file.
+- A Sync can break off after a page has reached the Kobo and before the Kobo has confirmed it. A new
+  book on that page, if it is deleted or taken off in the app before the next Sync, stays on the
+  Kobo until it is removed there.
 - Device HMAC keys are kept in the SQLite database, not the OS keychain (plan section 7.3), and
   the pairing token cannot be shown again: pair again to get a new one.
 - KF8 files are read by ebook_sync itself (`internal/mobi`), not by libmobi in a process of its

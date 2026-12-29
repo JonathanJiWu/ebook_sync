@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -83,7 +82,8 @@ func (k *koboInUse) download(id string) {
 	k.must(k.dev.Download(id))
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
 		var known bool
-		k.must(k.h.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM device_books WHERE book_id = ? AND downloaded_content_rev = delivered_content_rev)`, id).Scan(&known))
+		k.must(k.h.S.DB.QueryRow(`SELECT EXISTS (SELECT 1 FROM device_books WHERE book_id = ?1 AND instr(?2, '/dl/' || ?1 || '/' || downloaded_content_rev || '/'))`,
+			id, k.dev.Books[id].FileURL).Scan(&known))
 		if known {
 			return
 		}
@@ -543,12 +543,8 @@ func TestPairAgainWithoutTheFile(t *testing.T) {
 	if k.dev.Download(k.onIt) == nil {
 		t.Error("the address from the last pairing still works")
 	}
-	_, body, err := k.dev.Do(http.MethodGet, "/v1/library/"+k.onIt+"/metadata", nil, nil)
-	k.must(err)
-	var details []struct{ DownloadUrls []struct{ Url string } }
-	k.must(json.Unmarshal(body, &details))
 	old := b.URL
-	b.URL = details[0].DownloadUrls[0].Url
+	k.must(k.dev.Refresh(k.onIt))
 	k.download(k.onIt)
 
 	b.URL, b.File = old, nil
@@ -558,6 +554,85 @@ func TestPairAgainWithoutTheFile(t *testing.T) {
 	k.sync()
 	k.download(k.onIt)
 	k.wantLedger()
+}
+
+// TestPairAgainBrokenDownload: the answer to the first Sync with the new address
+// gets lost. The Kobo finds the address of a file in the book's details, but the
+// download breaks off. In its list, that address is still the dead one. So the
+// book is announced again, though it is being read.
+func TestPairAgainBrokenDownload(t *testing.T) {
+	k := newKoboInUse(t)
+	k.overUSB("192.168.1.21")
+	k.dev.DropAfter = 1
+	if _, err := k.dev.Sync(); !errors.Is(err, kobosim.ErrLost) {
+		t.Fatal(err)
+	}
+	b := k.dev.Books[k.overtaken]
+	old := b.URL
+	k.must(k.dev.Refresh(k.overtaken))
+	_, _, err := k.dev.Do(http.MethodGet, b.URL, nil, map[string]string{"Range": "bytes=0-99"})
+	k.must(err)
+	b.URL = old
+	k.sync()
+	k.download(k.overtaken)
+	k.wantLedger()
+}
+
+// TestPairAgainWhileReading: a book that is being read keeps its file when the
+// Kobo is paired again and an update changes that chapter, however the file came
+// to the Kobo.
+func TestPairAgainWhileReading(t *testing.T) {
+	read := func(k *koboInUse, id string) string {
+		k.must(k.dev.PutState(id, "Reading", "OEBPS/text/ch3.xhtml", 43))
+		return id
+	}
+	for what, start := range map[string]func(*koboInUse) string{
+		"the update got lost on the way before": func(k *koboInUse) string {
+			k.downloadAll()
+			k.sync()
+			k.add("On it", map[int]int{3: 2})
+			k.dev.DropAfter = 1
+			if _, err := k.dev.Sync(); !errors.Is(err, kobosim.ErrLost) {
+				k.Fatal(err)
+			}
+			read(k, k.onIt)
+			k.sync()
+			k.overUSB("192.168.1.21")
+			return k.onIt
+		},
+		"the Kobo found a newer version than it was sent in the book's details": func(k *koboInUse) string {
+			id := k.add("Fresh", nil)
+			k.sync()
+			k.add("Fresh", map[int]int{3: 2})
+			k.must(k.dev.Refresh(id))
+			k.download(id)
+			read(k, id)
+			k.overUSB("192.168.1.21")
+			return id
+		},
+		"the Kobo found the new address in the book's details": func(k *koboInUse) string {
+			k.overUSB("192.168.1.21")
+			k.must(k.dev.Refresh(k.listed))
+			k.download(k.listed)
+			read(k, k.listed)
+			k.add("Listed", map[int]int{3: 2})
+			return k.listed
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			k := newKoboInUse(t)
+			k.sync()
+			id := start(k)
+			file := k.dev.Books[id].FileURL
+			for range 2 {
+				k.sync()
+			}
+			if b := k.dev.Books[id]; b.File == nil || b.FileURL != file {
+				t.Error("the file is gone")
+			}
+			k.wantLedger()
+		})
+	}
 }
 
 // TestPairAgainAnyOrder: a person tries this and that, puts the Kobo in a drawer

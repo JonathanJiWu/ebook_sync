@@ -565,6 +565,119 @@ func TestLostResponses(t *testing.T) {
 	e.checkConsistent()
 }
 
+// TestLostUpdate: the answer with an update gets lost. That the Kobo goes on
+// with the version it has is no proof of the new one, which still has to come.
+func TestLostUpdate(t *testing.T) {
+	for what, goOn := range map[string]func(*env, string) error{
+		"it tells the place in it": func(e *env, id string) error { return e.dev.PutState(id, "Finished", "OEBPS/text/ch5.xhtml", 100) },
+		"it downloads it again":    func(e *env, id string) error { return e.dev.Download(id) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			e := setup(t, nil)
+			text, title := e.add("Serial", 7, nil), e.add("Working Title", 8, nil)
+			e.sync()
+			for _, id := range []string{text, title} {
+				if err := e.dev.Download(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.sync()
+			e.add("Serial", 7, map[int]int{1: 0})
+			final := "Final Title"
+			if _, err := e.lib.EditMetadata(title, library.MetadataPatch{Title: &final}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.lib.Decide(title, library.DecisionPushMetadata); err != nil {
+				t.Fatal(err)
+			}
+			e.dev.DropAfter = 1
+			if _, err := e.dev.Sync(); !errors.Is(err, kobosim.ErrLost) {
+				t.Fatal(err)
+			}
+			for _, id := range []string{text, title} {
+				if err := goOn(e, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.quiesce()
+			e.sync()
+			if b := e.dev.Books[text]; b.Changed != 1 {
+				t.Errorf("the new version came %d times, want once", b.Changed)
+			}
+			if b := e.dev.Books[title]; b.Title != final {
+				t.Errorf("the book is still called %q", b.Title)
+			}
+		})
+	}
+}
+
+// TestLostConfirmation: a new book arrives, but the Kobo does not keep the token
+// that would confirm it. The answer with the next version gets lost. That the Kobo
+// downloads the first version, and tells the place in it, is no proof of the next.
+func TestLostConfirmation(t *testing.T) {
+	e := setup(t, nil)
+	e.add("Other Book", 8, nil)
+	e.sync()
+	id, token := e.add("Serial", 7, nil), e.dev.Token
+	if _, err := e.dev.SyncPage(); err != nil {
+		t.Fatal(err)
+	}
+	e.dev.Token = token
+	e.add("Serial", 7, map[int]int{1: 0})
+	e.dev.DropAfter = 1
+	if _, err := e.dev.Sync(); !errors.Is(err, kobosim.ErrLost) {
+		t.Fatal(err)
+	}
+	if err := errors.Join(e.dev.Download(id), e.dev.PutState(id, "Finished", "OEBPS/text/ch5.xhtml", 100)); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.ledger()[id]; l == nil || l.DeliveredContentRev != 1 || l.DownloadedContentRev != 1 {
+		t.Errorf("ledger %+v, want version 1", l)
+	}
+	e.quiesce()
+	e.sync()
+	if b := e.dev.Books[id]; b.Changed != 1 || b.File != nil {
+		t.Errorf("version 2 came %d times, want once", b.Changed)
+	}
+	e.checkConsistent()
+}
+
+// TestNewestFromTheDetails: a Kobo that takes the address of a file from the
+// book's details gets the newest version, though it was told of an older one. It
+// is not sent that version again, which would cost it the file.
+func TestNewestFromTheDetails(t *testing.T) {
+	e := setup(t, nil)
+	id := e.add("Serial", 7, nil)
+	if _, err := e.dev.SyncPage(); err != nil {
+		t.Fatal(err)
+	}
+	e.add("Serial", 7, map[int]int{1: 0})
+	if err := e.dev.Refresh(id); err != nil {
+		t.Fatal(err)
+	}
+	// Until the whole file is there, the Kobo may fall back to the older one.
+	if _, _, err := e.dev.Do(http.MethodGet, e.dev.Books[id].URL, nil, map[string]string{"Range": "bytes=0-99"}); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.ledger()[id]; l.DeliveredContentRev != 1 || l.DownloadState != "partial" {
+		t.Errorf("after the first 100 bytes: %+v", l)
+	}
+	if err := e.dev.Download(id); err != nil {
+		t.Fatal(err)
+	}
+	e.quiesce()
+	for range 2 {
+		e.sync()
+	}
+	if b := e.dev.Books[id]; b.File == nil || b.Changed != 0 {
+		t.Errorf("version 2 was sent %d times more, and the file is on the Kobo: %v", b.Changed, b.File != nil)
+	}
+	if l := e.ledger()[id]; l.DeliveredRev != 2 || l.DeliveredContentRev != 2 {
+		t.Errorf("ledger %+v", l)
+	}
+	e.checkConsistent()
+}
+
 // TestSlowDisk: a change that has to outlast a power cut waits for the disk,
 // and on a slow one it keeps every other program waiting, too. A Sync with
 // nothing new makes no such change. Turning a page makes one: of the place in
@@ -640,6 +753,40 @@ func TestDeleteAndRestore(t *testing.T) {
 		t.Errorf("restored book: ledger %+v", l)
 	}
 	e.checkConsistent()
+}
+
+// TestSendAgainAfterABrokenSync: a book arrives, but the Kobo cannot say so any
+// more, or does not know that it has to. Then the user removes the book there,
+// and wants it again.
+func TestSendAgainAfterABrokenSync(t *testing.T) {
+	for _, forgotten := range []bool{false, true} {
+		e := setup(t, nil)
+		e.add("Older Book", 8, nil)
+		e.sync()
+		token, id, other := e.dev.Token, e.add("Harbor", 1, nil), e.add("Lighthouse", 2, nil)
+		if _, err := e.dev.SyncPage(); err != nil || len(e.hubVisible()) != 3 {
+			t.Fatal("the books did not arrive", err)
+		}
+		if forgotten {
+			e.dev.Token, e.dev.DropAfter = token, 1
+			if _, err := e.dev.Sync(); !errors.Is(err, kobosim.ErrLost) {
+				t.Fatal(err)
+			}
+		}
+		e.clock.advance(time.Minute)
+		// The place in the book is from before it was removed.
+		if err := errors.Join(e.dev.Delete(id), e.lib.SendAgain(id, e.devID), e.dev.PutState(id, "Finished", "OEBPS/text/ch5.xhtml", 100)); err != nil {
+			t.Fatal(err)
+		}
+		e.sync()
+		if b := e.dev.Books[id]; b.Removed || b.Announced != 2 {
+			t.Errorf("forgotten %v: the book is on the Kobo: %v; it came %d times, want twice", forgotten, !b.Removed, b.Announced)
+		}
+		if n := e.dev.Books[other].Announced; n != 1 && !forgotten {
+			t.Errorf("the other book came %d times, want once", n)
+		}
+		e.checkConsistent()
+	}
 }
 
 // TestDeletedLongAgo: a Kobo that was away while a deleted book's files and

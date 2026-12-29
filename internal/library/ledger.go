@@ -46,6 +46,19 @@ func ApplyEnvelope(q store.Queryer, deviceID string, e LedgerEnvelope, at string
 			first_announced_at = COALESCE(device_books.first_announced_at, excluded.first_announced_at)
 		WHERE device_books.state != 'removed_on_kobo'`,
 		deviceID, e.BookID, e.Rev, e.ContentRev, e.MetadataRev, at, at)
+	if err != nil {
+		return err
+	}
+	return CountDownload(q, deviceID, e.BookID)
+}
+
+// CountDownload is for a Kobo that has downloaded a newer version of a book than
+// the last one it was sent: it takes the address from the book's details. That
+// version need not be sent any more.
+func CountDownload(q store.Queryer, deviceID, bookID string) error {
+	_, err := q.Exec(`UPDATE device_books SET delivered_content_rev = downloaded_content_rev,
+			delivered_rev = (SELECT MIN(rev) FROM revisions r WHERE r.book_id = device_books.book_id AND r.content_rev = downloaded_content_rev)
+		WHERE device_id = ? AND book_id = ? AND downloaded_content_rev > delivered_content_rev`, deviceID, bookID)
 	return err
 }
 
@@ -87,42 +100,44 @@ const noDownload = `download_state = 'none', download_content_rev = NULL, downlo
 const announceAgain = `UPDATE device_books SET delivered_content_rev = 0, ` + noDownload + `
 	WHERE device_id = ?1 AND state = 'acked' AND downloaded_content_rev IS NOT delivered_content_rev`
 
-// ImplicitAck applies the newest unacknowledged envelope for a book: a
-// download or a state PUT proves the device has the entitlement (plan 5.6).
-func ImplicitAck(q store.Queryer, deviceID, bookID, at string) (bool, error) {
-	rows, err := q.Query(`SELECT envelopes_json FROM sync_batches WHERE device_id = ? AND acked_at IS NULL AND discarded = 0 ORDER BY seq DESC`, deviceID)
+// ImplicitAck records that a new book has arrived: the Kobo asks for its file, or
+// tells the place in it, before it has confirmed the page with the book (plan
+// 5.6). contentRev is the version of that file, or 0. It can be older than the one
+// on the page, if the book came with an earlier page that was not confirmed,
+// either. No request proves that an update has arrived: the person may go on with
+// the version from before. It counts once it is downloaded.
+func ImplicitAck(q store.Queryer, deviceID, bookID string, contentRev int, at string) error {
+	var raw string
+	err := q.QueryRow(`SELECT value FROM sync_batches, json_each(envelopes_json)
+		WHERE device_id = ?1 AND acked_at IS NULL AND discarded = 0 AND value ->> 'book_id' = ?2 AND value ->> 'kind' = 'new'
+			AND NOT EXISTS (SELECT 1 FROM device_books WHERE device_id = ?1 AND book_id = ?2 AND state = 'acked')
+		ORDER BY seq DESC LIMIT 1`, deviceID, bookID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	var e LedgerEnvelope
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &e)
+	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	var found *LedgerEnvelope
-	for rows.Next() && found == nil {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			rows.Close()
-			return false, err
-		}
-		var envs []LedgerEnvelope
-		if json.Unmarshal([]byte(raw), &envs) != nil {
-			continue
-		}
-		for i := range envs {
-			if envs[i].BookID == bookID && envs[i].Kind != EnvRemove {
-				found = &envs[i]
-				break
-			}
-		}
+	if contentRev > 0 {
+		e.ContentRev = min(e.ContentRev, contentRev)
 	}
-	rows.Close()
-	if found == nil {
-		return false, nil
-	}
-	return true, ApplyEnvelope(q, deviceID, *found, at)
+	return ApplyEnvelope(q, deviceID, e, at)
 }
 
-// RemovedOnKobo records that the user removed a book on the device (CR6).
+// RemovedOnKobo records that the user removed a book on the device (CR6). The
+// device may still acknowledge the batch that the book came with. That says
+// nothing about the book any more, not even if the user wants it again by then.
 func RemovedOnKobo(q store.Queryer, deviceID, bookID, at string) error {
-	_, err := q.Exec(`INSERT INTO device_books(device_id, book_id, state, removed_at) VALUES (?, ?, 'removed_on_kobo', ?)
-		ON CONFLICT(device_id, book_id) DO UPDATE SET state = 'removed_on_kobo', removed_at = excluded.removed_at`, deviceID, bookID, at)
+	if _, err := q.Exec(`INSERT INTO device_books(device_id, book_id, state, removed_at) VALUES (?, ?, 'removed_on_kobo', ?)
+		ON CONFLICT(device_id, book_id) DO UPDATE SET state = 'removed_on_kobo', removed_at = excluded.removed_at`, deviceID, bookID, at); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE sync_batches SET envelopes_json = (SELECT json_group_array(json(value)) FROM json_each(envelopes_json) WHERE value ->> 'book_id' != ?2)
+		WHERE device_id = ?1 AND acked_at IS NULL AND discarded = 0`, deviceID, bookID)
 	return err
 }
 
