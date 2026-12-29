@@ -518,7 +518,7 @@ func TestSeveralPages(t *testing.T) {
 
 // A chapter's title is plain text in the list of contents.
 func TestChapterTitles(t *testing.T) {
-	files, _, _, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "Small &amp; Large", Author: "Mara &amp; Tom",
+	files, _, _, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "Small &amp; Large&copy", Author: "Mara &amp; Tom",
 		HTML: "<h2>Tom &amp; Jerry&#8217;s<br/>first&nbsp;<i>day</i></h2><p>Night.</p>"}))
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +529,7 @@ func TestChapterTitles(t *testing.T) {
 	if nav := string(files.Get("OEBPS/nav.xhtml")); !strings.Contains(nav, ">Tom &amp; Jerry’s first day</a>") {
 		t.Errorf("the contents are %s", nav)
 	}
-	if opf := string(files.Get("OEBPS/content.opf")); !strings.Contains(opf, "<dc:title>Small &amp; Large</dc:title>") || !strings.Contains(opf, ">Mara &amp; Tom</dc:creator>") {
+	if opf := string(files.Get("OEBPS/content.opf")); !strings.Contains(opf, "<dc:title>Small &amp; Large&amp;copy</dc:title>") || !strings.Contains(opf, ">Mara &amp; Tom</dc:creator>") {
 		t.Errorf("the package document is %s", opf)
 	}
 }

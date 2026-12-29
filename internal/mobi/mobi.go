@@ -187,7 +187,7 @@ func (p *pdb) header() (*Book, error) {
 	b.UTF8 = be32(rec0, 28) == 65001
 	exthFlags := be32(rec0, 128)
 	if off, l := number(rec0, 84), number(rec0, 88); off > 0 && off+l <= len(rec0) && l < 4096 {
-		b.Title = html.UnescapeString(decodeString(rec0[off:off+l], b.UTF8))
+		b.Title = epub.Unescape(decodeString(rec0[off:off+l], b.UTF8))
 	}
 	b.Language = localeLanguage(be32(rec0, 92))
 	if exthFlags&0x40 != 0 && 16+hlen+12 <= len(rec0) && string(rec0[16+hlen:16+hlen+4]) == "EXTH" {
@@ -206,7 +206,7 @@ func (p *pdb) header() (*Book, error) {
 			}
 			s := strings.TrimSpace(decodeString(v[:min(len(v), limit)], b.UTF8))
 			if t != 103 {
-				s = html.UnescapeString(s) // many programs write "Tom &amp; Jerry"
+				s = epub.Unescape(s) // many programs write "Tom &amp; Jerry"
 			}
 			switch t {
 			case 100:

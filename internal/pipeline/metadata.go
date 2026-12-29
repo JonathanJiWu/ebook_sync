@@ -41,6 +41,9 @@ func Line(s string) string {
 	return norm.NFC.String(s)
 }
 
+// said is Line for what a file says about itself.
+func said(s string) string { return Line(epub.Unescape(s)) }
+
 // readable leaves out what is no text: control characters other than spaces,
 // and the two characters that XML does not allow.
 func readable(s string) string {
@@ -122,8 +125,8 @@ func People(c epub.RawCreator) []model.Person {
 	if !ok {
 		role = "contributor"
 	}
-	fileAs := Line(c.FileAs)
-	names, sorted := splitNames(Line(c.Name)), []string{fileAs}
+	fileAs := said(c.FileAs)
+	names, sorted := splitNames(said(c.Name)), []string{fileAs}
 	if len(names) > 1 {
 		if sorted = splitNames(fileAs); len(sorted) != len(names) {
 			sorted = make([]string, len(names))
@@ -268,7 +271,7 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 	var f []model.Finding
 	m := model.Metadata{Tags: []string{}, Authors: []model.Person{}}
 	fileTitle, fileAuthor := TitleFromFilename(filename)
-	m.Title = epub.Shorten(Line(raw.Title), MaxTitle)
+	m.Title = epub.Shorten(said(raw.Title), MaxTitle)
 	if m.Title == "" {
 		m.Title = epub.Shorten(Line(fileTitle), MaxTitle)
 		if m.Title == "" {
@@ -311,7 +314,7 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 		m.Language = "en"
 		f = append(f, model.NewFinding("META-003", model.SevInfo, "", "The book does not state its language; assuming English."))
 	}
-	if p := epub.Shorten(Line(raw.Publisher), MaxName); p != "" {
+	if p := epub.Shorten(said(raw.Publisher), MaxName); p != "" {
 		m.Publisher = &p
 	}
 	m.Published = NormalizeDate(raw.Date)
@@ -320,14 +323,14 @@ func NormalizeMetadata(raw epub.RawMeta, filename string) (model.Metadata, []mod
 	}
 	tagSeen := map[string]bool{}
 	for _, t := range raw.Subjects {
-		t = epub.Shorten(Line(t), MaxTag)
+		t = epub.Shorten(said(t), MaxTag)
 		if t == "" || tagSeen[strings.ToLower(t)] || len(m.Tags) >= MaxTags {
 			continue
 		}
 		tagSeen[strings.ToLower(t)] = true
 		m.Tags = append(m.Tags, t)
 	}
-	if name := epub.Shorten(Line(raw.SeriesName), MaxName); name != "" {
+	if name := epub.Shorten(said(raw.SeriesName), MaxName); name != "" {
 		s := &model.Series{Name: name}
 		if v, err := strconv.ParseFloat(strings.TrimSpace(raw.SeriesIndex), 64); err == nil && v >= 0 && v <= MaxSeriesIndex {
 			s.Index = &v

@@ -80,6 +80,20 @@ func mostlyUTF8(b []byte) (text []byte, good, odd int) {
 	return text, good, odd
 }
 
+var charNameRE = regexp.MustCompile(`&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]*);`)
+
+// Unescape puts characters in place of their names and numbers, such as
+// "&eacute;", which some programs write where plain text belongs. HTML would
+// also find one in "Rock&reggae".
+func Unescape(s string) string {
+	return charNameRE.ReplaceAllStringFunc(s, func(ref string) string {
+		if c := html.UnescapeString(ref); !strings.HasSuffix(c, ";") {
+			return c
+		}
+		return ref // HTML knows no such name, at most the beginning of it
+	})
+}
+
 // A page can declare entities of its own, in brackets in its document type.
 var (
 	subsetRE    = regexp.MustCompile(`(?is)^(?:\s|<\?.*?\?>|<!--.*?-->)*<!doctype\s(?:"[^"<]*"|'[^'<]*'|[^\[<>])*?(\[(?:<!--.*?-->|"[^"<]*"|'[^'<]*'|[^\]])*?\]\s*)>`)
@@ -104,8 +118,7 @@ func ownEntities(page []byte) []byte {
 	values := map[string][]byte{}
 	for _, e := range entityRE.FindAllSubmatch(list, -1) {
 		ref := "&" + string(e[1]) + ";"
-		// HTML would leave the end of a name that it does not know.
-		if _, ok := values[ref]; !ok && strings.HasSuffix(html.UnescapeString(ref), ";") { // the first one counts
+		if _, ok := values[ref]; !ok && Unescape(ref) == ref { // the first one counts
 			// A quote must not end the attribute that it lands in.
 			value := bytes.ReplaceAll(append(e[2], e[3]...), []byte(`"`), []byte("&#34;"))
 			values[ref] = bytes.ReplaceAll(value, []byte("'"), []byte("&#39;"))

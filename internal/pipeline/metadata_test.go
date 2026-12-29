@@ -45,6 +45,21 @@ func TestDetailsAreTidied(t *testing.T) {
 	}
 }
 
+// Some programs write "&eacute;" where plain text belongs.
+func TestEscapedDetails(t *testing.T) {
+	m, _ := NormalizeMetadata(epub.RawMeta{Title: "Jane&apos;s &lt;Small&gt; Hours &amp; Rock&reggae &nothing; &#1; ", Publisher: "Caf&eacute;", SeriesName: "Tom &amp; Jerry",
+		Subjects: []string{"Sea &amp; Sand", "sea & sand"}, Creators: []epub.RawCreator{{Name: "Ren&eacute;e", FileAs: "Ren&eacute;e"}}}, "x.epub")
+	if want := "Jane's <Small> Hours & Rock&reggae &nothing;"; m.Title != want {
+		t.Errorf("title %q, want %q", m.Title, want)
+	}
+	if m.Publisher == nil || *m.Publisher != "Café" || m.Series == nil || m.Series.Name != "Tom & Jerry" || strings.Join(m.Tags, "|") != "Sea & Sand" {
+		t.Errorf("publisher %v, series %v, tags %q", m.Publisher, m.Series, m.Tags)
+	}
+	if len(m.Authors) != 1 || m.Authors[0].Name != "Renée" || m.Authors[0].FileAs != "Renée" {
+		t.Errorf("authors %+v", m.Authors)
+	}
+}
+
 // Text with nothing to see in it is as good as none.
 func TestInvisibleDetails(t *testing.T) {
 	const nothing = " \u200b\u00ad\x00\ufeff\u2060"
@@ -77,6 +92,8 @@ func TestJointAuthors(t *testing.T) {
 		"Martin Luther King, Jr.":                                       "Martin Luther King, Jr.",
 		"Small Press, Inc.":                                             "Small Press, Inc.",
 		"AT&T Laboratories":                                             "AT&T Laboratories",
+		"Jos&eacute; Saramago":                                          "José Saramago",
+		"Karel &#268;apek &amp; Josef &#x10c;apek":                      "Karel Čapek|Josef Čapek",
 		"Anderson Sandoval":                                             "Anderson Sandoval",
 		"Gaiman, Neil":                                                  "Neil Gaiman",
 		strings.Repeat("Ada Writer & Bo Reader; Someone Else; ", 1<<20): "Ada Writer|Bo Reader|Someone Else",
