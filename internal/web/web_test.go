@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -404,9 +405,10 @@ func TestUploadAndActions(t *testing.T) {
 }
 
 // TestStateOfLargeLibrary: the app looks at everything again after each change.
-// It read the records of all books each time, twice or more, so that a large
-// library kept the computer busy. What it keeps instead must be up to date,
-// also when another program changed the book.
+// It read the records of all books each time, twice or more, and the list of
+// the books once more for each Kobo, so that a large library kept the computer
+// busy. What it keeps instead must be up to date, also when another program
+// changed the book.
 func TestStateOfLargeLibrary(t *testing.T) {
 	s := newServer(t)
 	res, err := s.H.L.Ingest(library.IngestRequest{Filename: "harbor.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "The Quiet Harbor", Author: "Ada Writer",
@@ -418,14 +420,18 @@ func TestStateOfLargeLibrary(t *testing.T) {
 	if err := testbooks.Copies(s.H.S.DB, res.BookID, books-1); err != nil {
 		t.Fatal(err)
 	}
-	dev, _, err := gateway.NewDevice(s.H.S.DB, time.Now(), "Libra 2")
-	if err != nil {
-		t.Fatal(err)
+	pair := func(name string) {
+		t.Helper()
+		dev, _, err := gateway.NewDevice(s.H.S.DB, time.Now(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.H.S.DB.Exec(`INSERT INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, download_state, downloaded_content_rev)
+			SELECT ?, book_id, 'acked', 1, 1, 1, 'complete', 1 FROM books`, dev); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := s.H.S.DB.Exec(`INSERT INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, download_state, downloaded_content_rev)
-		SELECT ?, book_id, 'acked', 1, 1, 1, 'complete', 1 FROM books`, dev); err != nil {
-		t.Fatal(err)
-	}
+	pair("Libra 2")
 	book := func() bookView {
 		t.Helper()
 		var st stateView
@@ -444,13 +450,21 @@ func TestStateOfLargeLibrary(t *testing.T) {
 	if before.Title != "The Quiet Harbor" || before.Authors != "Ada Writer" || before.Cover == "" || len(before.Devices) != 1 || before.Devices[0].State != "downloaded" {
 		t.Errorf("%+v", before)
 	}
-	n := testing.AllocsPerRun(2, func() {
-		if w := call(s, "GET", "/api/state", nil, signedIn); w.Code != http.StatusOK {
-			t.Fatal(w.Code)
-		}
-	})
+	look := func() float64 {
+		return testing.AllocsPerRun(2, func() {
+			if w := call(s, "GET", "/api/state", nil, signedIn); w.Code != http.StatusOK {
+				t.Fatal(w.Code)
+			}
+		})
+	}
+	n := look()
 	if n > 150*books {
 		t.Errorf("looking again takes %.0f allocations for each book", n/books)
+	}
+	pair("Clara")
+	pair("Sage")
+	if more := (look() - n) / 2; more > 20*books {
+		t.Errorf("looking again takes %.0f allocations more for each book with each further Kobo", more/books)
 	}
 
 	st, err := store.Open(s.H.Dir)
@@ -995,6 +1009,42 @@ func (b *brokenOff) Write(p []byte) (int, error) {
 		return k, errors.New("connection reset")
 	}
 	return k, nil
+}
+
+// TestWhereABookIs: the library and the page of a book say on which Kobo it is,
+// and how far it was read there.
+func TestWhereABookIs(t *testing.T) {
+	s := newServer(t)
+	res, err := s.H.L.Ingest(library.IngestRequest{Filename: "harbor.epub", Data: testbooks.EPUB(testbooks.Spec{Title: "Harbor", Author: "Ada Writer",
+		Language: "en", UniqueID: "urn:harbor", Chapters: testbooks.Prose(1, 2, nil), Cover: true})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _, err := gateway.NewDevice(s.H.S.DB, time.Now(), "Libra 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.H.S.DB.Exec(`INSERT INTO device_books(device_id, book_id, state, delivered_rev, delivered_content_rev, delivered_metadata_rev, download_state, downloaded_content_rev)
+		VALUES (?, ?, 'acked', 1, 1, 1, 'complete', 1)`, dev, res.BookID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.H.L.RecordReadingState(s.H.S.DB, dev, res.BookID, library.ReadingState{Status: "Reading", Progress: 0.43}, "{}"); err != nil {
+		t.Fatal(err)
+	}
+	want := []bookDeviceView{{DeviceID: dev, Device: "Libra 2", State: "downloaded", Label: "On Kobo", Reading: "Reading · 43%", CanRemove: true}}
+	var list struct{ Books []bookView }
+	var page struct{ Book bookView }
+	for path, to := range map[string]any{"/api/state": &list, "/api/books/" + res.BookID: &page} {
+		if err := json.Unmarshal(call(s, "GET", path, nil, signedIn).Body.Bytes(), to); err != nil {
+			t.Fatal(path, err)
+		}
+	}
+	if len(list.Books) != 1 || !slices.Equal(list.Books[0].Devices, want) {
+		t.Errorf("in the library: %+v", list.Books)
+	}
+	if !slices.Equal(page.Book.Devices, want) {
+		t.Errorf("on its page: %+v", page.Book.Devices)
+	}
 }
 
 // TestFullKobo: three downloads in a row that broke off can mean that the

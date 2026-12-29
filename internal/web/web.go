@@ -436,17 +436,15 @@ const maybeFull = 3
 
 // deviceStatus fills each book's per-device delivery status (plan section
 // 2.5), with the new-book cap's batching.
-func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) error {
+func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView, books *library.Catalog) error {
 	newBookCap := s.H.G.NewBookCap()
 	for _, d := range devs {
-		st, err := s.H.L.DeviceState(nil, d.ID)
+		st, err := s.H.L.DeviceStateOf(nil, books, d.ID)
 		if err != nil {
 			return err
 		}
-		ledger, _ := library.LoadLedger(s.H.S.DB, d.ID)
-		reading, _ := library.LoadReading(s.H.S.DB, d.ID)
 		brokenOff := 0
-		for _, led := range ledger {
+		for _, led := range st.Ledger {
 			if led.State == "acked" && led.DownloadState == "interrupted" {
 				brokenOff += led.Interrupted
 			}
@@ -470,7 +468,7 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 				continue
 			}
 			bd := bookDeviceView{DeviceID: d.ID, Device: d.Name, HoldReason: e.HoldReason, PlaceSafe: e.PlaceSafe, MetaWaits: e.MetadataWaits, CanRemove: true}
-			if rs := reading[e.Book.BookID]; rs != nil && rs.Status != "" {
+			if rs := e.Reading; rs != nil && rs.Status != "" {
 				bd.Reading = rs.Status
 				if rs.Progress > 0 {
 					bd.Reading += fmt.Sprintf(" · %.0f%%", rs.Progress*100)
@@ -516,7 +514,7 @@ func (s *Server) deviceStatus(views map[string]*bookView, devs []deviceView) err
 			}
 			v.Devices = append(v.Devices, bd)
 		}
-		for id, led := range ledger {
+		for id, led := range st.Ledger {
 			v := views[id]
 			if v == nil || v.Status != "active" {
 				continue
@@ -596,7 +594,7 @@ func (s *Server) activity(limit int) []library.EventRow {
 }
 
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
-	books, err := s.H.L.Rows(nil)
+	books, err := s.H.L.Catalog(nil)
 	if err != nil {
 		fail(w, err)
 		return
@@ -623,12 +621,12 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	if out.Addresses == nil {
 		out.Addresses = []string{}
 	}
-	views := s.bookViews(books)
-	if err := s.deviceStatus(views, devs); err != nil {
+	views := s.bookViews(books.Books)
+	if err := s.deviceStatus(views, devs, books); err != nil {
 		fail(w, err)
 		return
 	}
-	for _, b := range books {
+	for _, b := range books.Books {
 		v := views[b.BookID]
 		if v == nil {
 			continue
@@ -733,7 +731,9 @@ func (s *Server) book(w http.ResponseWriter, r *http.Request) {
 	devs, _ := s.devices()
 	v := recordView(b.Rec).withRow(s.H.L, &b.Row)
 	views := map[string]*bookView{id: &v}
-	_ = s.deviceStatus(views, devs)
+	if books, err := s.H.L.Catalog(nil); err == nil {
+		_ = s.deviceStatus(views, devs, books)
+	}
 	rv := []revisionView{} // newest first, as Revisions returns them
 	for _, x := range revs {
 		rv = append(rv, revisionView{Rev: x.Rev, ContentRev: x.ContentRev, MetadataRev: x.MetadataRev, CreatedAt: x.CreatedAt, CreatedBy: x.CreatedBy,

@@ -72,6 +72,14 @@ type Removal struct {
 type DeviceState struct {
 	Entries  []*Entry
 	Removals []*Removal
+	Ledger   map[string]*Ledger // by book, also of those it should not have
+}
+
+// Catalog is what the desired states of all devices have in common: every
+// book, with the number of its last change.
+type Catalog struct {
+	Books []*Row
+	seqs  map[string]int64
 }
 
 // LoadLedger reads a device's ledger.
@@ -118,9 +126,41 @@ func LoadReading(q store.Queryer, deviceID string) (map[string]*ReadingState, er
 	return out, rows.Err()
 }
 
+// Catalog reads every book.
+func (l *Library) Catalog(q store.Queryer) (*Catalog, error) {
+	if q == nil {
+		q = l.S.DB
+	}
+	books, err := l.Rows(q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.Query(`SELECT book_id, MAX(change_seq) FROM changes GROUP BY book_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	c := &Catalog{Books: books, seqs: map[string]int64{}}
+	for rows.Next() {
+		var id string
+		var seq int64
+		if err := rows.Scan(&id, &seq); err != nil {
+			return nil, err
+		}
+		c.seqs[id] = seq
+	}
+	return c, rows.Err()
+}
+
 // DeviceState computes what a device should have, with the delivery policy
 // of every pending change (plan sections 5.4 and 5.6).
 func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, error) {
+	return l.DeviceStateOf(q, nil, deviceID)
+}
+
+// DeviceStateOf is DeviceState for those who look at several devices: they
+// read the books once, and hand them over.
+func (l *Library) DeviceStateOf(q store.Queryer, c *Catalog, deviceID string) (*DeviceState, error) {
 	if q == nil {
 		q = l.S.DB
 	}
@@ -132,27 +172,15 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 	if err != nil {
 		return nil, err
 	}
-	books, err := l.Rows(q)
-	if err != nil {
-		return nil, err
-	}
-	seqs := map[string]int64{}
-	rows, err := q.Query(`SELECT book_id, MAX(change_seq) FROM changes GROUP BY book_id`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var id string
-		var s int64
-		if err := rows.Scan(&id, &s); err == nil {
-			seqs[id] = s
+	if c == nil {
+		if c, err = l.Catalog(q); err != nil {
+			return nil, err
 		}
 	}
-	rows.Close()
-	st := &DeviceState{}
+	st := &DeviceState{Ledger: ledger}
 	wanted := map[string]bool{}
 	byID := map[string]*Row{}
-	for _, b := range books {
+	for _, b := range c.Books {
 		byID[b.BookID] = b
 		if b.Status != "active" {
 			continue
@@ -162,7 +190,7 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 			continue // CR6: the device's removal wins; "Send again" clears it
 		}
 		wanted[b.BookID] = true
-		e := &Entry{Book: b, ChangeSeq: seqs[b.BookID], Ledger: led, Reading: reading[b.BookID], Policy: PolicyDeliver}
+		e := &Entry{Book: b, ChangeSeq: c.seqs[b.BookID], Ledger: led, Reading: reading[b.BookID], Policy: PolicyDeliver}
 		l.decide(q, e)
 		st.Entries = append(st.Entries, e)
 	}
@@ -170,7 +198,7 @@ func (l *Library) DeviceState(q store.Queryer, deviceID string) (*DeviceState, e
 		if led.State != "acked" || wanted[id] {
 			continue
 		}
-		st.Removals = append(st.Removals, &Removal{BookID: id, Ledger: led, Book: byID[id], ChangeSeq: seqs[id]})
+		st.Removals = append(st.Removals, &Removal{BookID: id, Ledger: led, Book: byID[id], ChangeSeq: c.seqs[id]})
 	}
 	return st, nil
 }
