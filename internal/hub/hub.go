@@ -23,6 +23,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/epub"
 	"github.com/JonathanJiWu/ebook_sync/internal/gateway"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
@@ -534,7 +535,7 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 	out.DeviceBackupFile, _ = filepath.Rel(v.Root, res.DeviceBackup)
 	bl, _ := json.Marshal(out.Baseline)
 	_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, model = ?, firmware = ?, endpoint_url = ?, baseline_json = ?, name = ? WHERE device_id = ?`,
-		v.Serial, v.Model, v.Firmware, out.Endpoint, string(bl), "Kobo "+v.Model+" ("+tail(v.Serial, 4)+")", devID)
+		v.Serial, v.Model, v.Firmware, out.Endpoint, string(bl), koboName(v), devID)
 	if err != nil {
 		return nil, err
 	}
@@ -554,12 +555,12 @@ func (h *Hub) Pair(v *pairing.Volume, ip string, force bool) (*PairOutcome, erro
 // endPairings ends the pairings of a Kobo: their tokens stop working. The new
 // pairing, if there is one, goes on where they ended.
 func (h *Hub) endPairings(serial, newDevice string) error {
+	now := model.FormatTime(h.L.Now())
 	err := h.S.Tx(context.Background(), func(tx *sql.Tx) error {
 		if newDevice != "" {
-			return library.TakeOver(tx, newDevice)
+			return library.TakeOver(tx, newDevice, now)
 		}
-		_, err := tx.Exec(`UPDATE devices SET revoked = 1 WHERE serial = ?`, serial)
-		return err
+		return library.EndPairings(tx, `serial = ?1`, serial, now)
 	})
 	if err != nil {
 		return fmt.Errorf("the Kobo's settings are changed, but its old pairing could not be ended here; try again: %w", err)
@@ -567,11 +568,9 @@ func (h *Hub) endPairings(serial, newDevice string) error {
 	return nil
 }
 
-func tail(s string, n int) string {
-	if len(s) > n {
-		return s[len(s)-n:]
-	}
-	return s
+// koboName is what the app calls a Kobo.
+func koboName(v *pairing.Volume) string {
+	return "Kobo " + v.Model + " (" + v.Serial[max(0, len(v.Serial)-4):] + ")"
 }
 
 // Unpair restores the Kobo's original endpoint and forgets the device(s)

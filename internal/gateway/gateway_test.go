@@ -1115,7 +1115,7 @@ func TestRequestHygiene(t *testing.T) {
 	e.noHubIDsAtStore(id)
 
 	// Revoked device.
-	if err := gateway.RevokeDevice(e.lib.S.DB, e.devID); err != nil {
+	if err := gateway.RevokeDevice(e.lib.S.DB, time.Now(), e.devID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.dev.Sync(); err == nil {

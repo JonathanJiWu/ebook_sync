@@ -1001,7 +1001,7 @@ func (s *Server) dismissRefused(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) forgetDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := gateway.RevokeDevice(s.H.S.DB, id); err != nil {
+	if err := gateway.RevokeDevice(s.H.S.DB, s.H.L.Now(), id); err != nil {
 		fail(w, err)
 		return
 	}

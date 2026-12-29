@@ -270,7 +270,7 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 			// A pairing made in the browser that the browser could not confirm
 			// is confirmed now; an earlier pairing of the same Kobo is replaced.
 			if err == nil {
-				err = library.TakeOver(tx, d.ID)
+				err = library.TakeOver(tx, d.ID, nowS)
 			}
 			if err == nil {
 				_, err = tx.Exec(`DELETE FROM kv WHERE key = ?`, "pending_pair:"+d.ID)
@@ -288,7 +288,16 @@ func (g *Gateway) authenticate(r *http.Request, token string) (*Device, int) {
 		g.trouble(d.ID, "foreign_device", "a different device presented this Kobo's token")
 		return nil, http.StatusForbidden
 	case d.KoboDeviceID == "" && hdrID != "":
-		_, _ = g.S.DB.Exec(`UPDATE devices SET kobo_device_id = ? WHERE device_id = ?`, hdrID, d.ID)
+		err := g.S.Tx(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE devices SET kobo_device_id = ? WHERE device_id = ?`, hdrID, d.ID)
+			if err == nil {
+				err = library.TakeOver(tx, d.ID, nowS)
+			}
+			return err
+		})
+		if err != nil {
+			g.log.Error("which Kobo this is could not be saved", "device", d.ID, "err", err)
+		}
 		d.KoboDeviceID = hdrID
 	}
 	ua := r.UserAgent()
@@ -503,9 +512,8 @@ func NewDevice(q store.Queryer, now time.Time, name string) (deviceID, token str
 }
 
 // RevokeDevice forgets a device: its token stops working immediately.
-func RevokeDevice(q store.Queryer, deviceID string) error {
-	_, err := q.Exec(`UPDATE devices SET revoked = 1 WHERE device_id = ?`, deviceID)
-	return err
+func RevokeDevice(q store.Queryer, now time.Time, deviceID string) error {
+	return library.EndPairings(q, `device_id = ?1`, deviceID, model.FormatTime(now))
 }
 
 // DeviceIDs lists paired, non-revoked devices.

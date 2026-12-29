@@ -30,6 +30,7 @@ import (
 	"github.com/JonathanJiWu/ebook_sync/internal/hub"
 	"github.com/JonathanJiWu/ebook_sync/internal/kobosim"
 	"github.com/JonathanJiWu/ebook_sync/internal/library"
+	"github.com/JonathanJiWu/ebook_sync/internal/model"
 	"github.com/JonathanJiWu/ebook_sync/internal/pairing"
 	"github.com/JonathanJiWu/ebook_sync/internal/pipeline"
 	"github.com/JonathanJiWu/ebook_sync/internal/store"
@@ -1067,7 +1068,7 @@ func TestFullKobo(t *testing.T) {
 	if _, err := s.H.S.DB.Exec(`UPDATE devices SET serial = 'N418000000042' WHERE device_id = ?`, next); err != nil {
 		t.Fatal(err)
 	}
-	if err := library.TakeOver(s.H.S.DB, next); err != nil {
+	if err := library.TakeOver(s.H.S.DB, next, model.FormatTime(time.Now())); err != nil {
 		t.Fatal(err)
 	}
 	labels("Arrives at the next Sync", done)

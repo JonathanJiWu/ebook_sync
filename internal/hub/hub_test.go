@@ -430,7 +430,7 @@ func TestVolumeStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gateway.RevokeDevice(h.S.DB, out.DeviceID); err != nil {
+	if err := gateway.RevokeDevice(h.S.DB, time.Now(), out.DeviceID); err != nil {
 		t.Fatal(err)
 	}
 	if s := status(); s != "other" {

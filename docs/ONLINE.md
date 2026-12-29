@@ -307,7 +307,8 @@ yet tested on a device.
 - **Requests from strangers** must arrive within 30 seconds, so that slow ones do not pile up. The
   server does not limit how many connections there are: that is left to the host's proxy.
 - **The Kobo's sync link** (its `api_endpoint`) carries a 256-bit token that works as a key to
-  your library. Pair again to replace it; the old one stops working.
+  your library. Pair again to replace it; the old one stops working (if you type the new one in by
+  hand, once the Kobo has synced with it).
 - **Shared books** are kept in the phone's browser by the app's service worker, and added by the
   app's own signed-in requests, with the same checks as **Add books**. The server's `/share`
   address, where Android sends them, adds nothing itself.

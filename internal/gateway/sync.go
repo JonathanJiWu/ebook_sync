@@ -88,8 +88,7 @@ func decodeToken(key []byte, deviceID, raw string) (tokenKind, syncToken) {
 // is (see library.TakeOver). The batch that it acknowledges is not one of this
 // pairing: what was in it is sent again, with addresses that work.
 func (g *Gateway) earlierToken(dev *Device, raw string) (tokenKind, syncToken) {
-	rows, err := g.S.DB.Query(`SELECT device_id, hmac_key FROM devices WHERE serial != ''
-		AND serial = (SELECT serial FROM devices WHERE device_id = ?1) AND device_id != ?1`, dev.ID)
+	rows, err := g.S.DB.Query(`SELECT device_id, hmac_key FROM devices WHERE `+library.SameKobo, dev.ID)
 	if err != nil {
 		return tokInvalid, syncToken{}
 	}

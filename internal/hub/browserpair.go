@@ -28,12 +28,17 @@ type BrowserKobo struct {
 	DBSize  int64  `json:"db_size"`
 }
 
-func (k BrowserKobo) volume() (*pairing.Volume, error) {
+// read returns which Kobo this is. If its settings were changed by hand, the
+// hub learns its serial number only now.
+func (h *Hub) read(k BrowserKobo) (*pairing.Volume, error) {
 	v, err := pairing.ParseVersion([]byte(k.Version))
 	if err != nil {
 		return nil, err
 	}
-	return v, nil
+	if _, id := h.ConfStatus(k.Conf); id != "" {
+		_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, name = ? WHERE device_id = ? AND serial = ''`, v.Serial, koboName(v), id)
+	}
+	return v, err
 }
 
 // errOffline means a browser pairing call reached a hub that is not online.
@@ -73,7 +78,7 @@ func (h *Hub) PlanBrowserPair(k BrowserKobo, force bool) (*BrowserPairPlan, erro
 	if h.Online == nil {
 		return nil, errOffline
 	}
-	v, err := k.volume()
+	v, err := h.read(k)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +113,7 @@ func (h *Hub) PlanBrowserPair(k BrowserKobo, force bool) (*BrowserPairPlan, erro
 	out.DeviceID, out.Conf, out.BackupName = devID, updated, pairing.PairBackupName(now)
 	out.Endpoint, out.Previous = RedactEndpoint(endpoint), RedactEndpoint(previous)
 	_, err = h.S.DB.Exec(`UPDATE devices SET serial = ?, model = ?, firmware = ?, endpoint_url = ?, name = ? WHERE device_id = ?`,
-		v.Serial, v.Model, v.Firmware, out.Endpoint, "Kobo "+v.Model+" ("+tail(v.Serial, 4)+")", devID)
+		v.Serial, v.Model, v.Firmware, out.Endpoint, koboName(v), devID)
 	if err == nil {
 		err = store.KVSet(h.S.DB, pendingKey(devID), now.Format(time.RFC3339))
 	}
@@ -243,7 +248,7 @@ func (h *Hub) PlanBrowserUnpair(k BrowserKobo, backups []BackupFile) (*BrowserUn
 	if h.Online == nil {
 		return nil, errOffline
 	}
-	v, err := k.volume()
+	v, err := h.read(k)
 	if err != nil {
 		return nil, err
 	}

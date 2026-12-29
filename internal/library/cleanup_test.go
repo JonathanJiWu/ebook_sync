@@ -277,8 +277,16 @@ func TestCleanUpRecords(t *testing.T) {
 		}
 	}
 	run(`UPDATE events SET at = ?`, old)
-	run(`UPDATE devices SET created_at = ?, bound_at = ?, last_contact_at = ?`, old, old, old)
-	run(`UPDATE devices SET revoked = 1 WHERE device_id = 'unpaired'`)
+	// No Kobo has called for a long time, and one was unpaired just now.
+	quiet := l.now().AddDate(0, 0, -100).Format(time.RFC3339)
+	run(`UPDATE devices SET created_at = ?, bound_at = ?, last_contact_at = ?`, quiet, quiet, quiet)
+	unpair := func() {
+		t.Helper()
+		if err := EndPairings(l.S.DB, `device_id = ?1`, "unpaired", l.now().Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unpair()
 	run(`UPDATE devices SET bound_at = NULL, last_contact_at = NULL, bind_deadline = ? WHERE device_id = 'never used'`, old)
 	run(`INSERT INTO kv(key, value) VALUES ('pending_pair:never used', '1')`)
 	for i, c := range []struct {
@@ -298,13 +306,16 @@ func TestCleanUpRecords(t *testing.T) {
 	state := func() string {
 		return fmt.Sprintf("events %d, intake %d, devices %d, ledger %d, batches %d, kv %d", count("events"), count("intake"), count("devices"), count("device_books"), count("sync_batches"), count("kv WHERE key LIKE '%pair:%'"))
 	}
-	clock.advance(30*24*time.Hour - time.Minute)
 	full := state()
-	cleanUp(t, l)
-	if got := state(); got != full {
-		t.Errorf("deleted too early: %s, want %s", got, full)
+	for _, d := range []time.Duration{29 * 24 * time.Hour, 24*time.Hour - time.Minute} {
+		clock.advance(d)
+		cleanUp(t, l)
+		if got := state(); got != full {
+			t.Errorf("deleted too early: %s, want %s", got, full)
+		}
 	}
 	clock.advance(2 * time.Minute)
+	unpair() // it was over already
 	run(`INSERT INTO events(at, kind, detail) VALUES (?, 'test', 'a new event')`, l.now().Format(time.RFC3339))
 	cleanUp(t, l)
 	clock.advance(24 * time.Hour)

@@ -120,22 +120,40 @@ func ResetLedger(q store.Queryer, deviceID string) error {
 	return err
 }
 
-// TakeOver ends the earlier pairings of a device's Kobo, the one with its
-// serial number, and has the device go on where the last of them ended: what
-// is on the Kobo, what the user removed there and what is being read do not
-// change with its address. Once the device has synced, or has taken over, it
-// only ends the others.
-func TakeOver(q store.Queryer, deviceID string) error {
-	const others = `serial != '' AND serial = (SELECT serial FROM devices WHERE device_id = ?1) AND device_id != ?1`
+// SameKobo picks, for device ?1, the other pairings of its Kobo: those with
+// its serial number. Nobody knows that of a Kobo whose settings were changed by
+// hand. There, the ID counts that a Kobo gives itself in its requests.
+const SameKobo = `EXISTS (SELECT 1 FROM devices d WHERE d.device_id = ?1 AND d.device_id != devices.device_id
+	AND CASE WHEN d.serial != '' AND devices.serial != '' THEN d.serial = devices.serial
+		ELSE d.kobo_device_id = devices.kobo_device_id END)`
+
+// EndPairings ends the pairings that a condition on ?1 picks: their tokens stop
+// working. A Kobo that is paired again goes on where the last one ended (see
+// TakeOver), unless CleanUp has deleted it. The time until then counts from now
+// and not from when the Kobo last called: it may have been away for months.
+func EndPairings(q store.Queryer, which, arg, at string) error {
+	_, err := q.Exec(`UPDATE devices SET revoked = 1, last_contact_at = ?2 WHERE revoked = 0 AND `+which, arg, at)
+	return err
+}
+
+// TakeOver ends the earlier pairings of a device's Kobo, and has the device go
+// on where the last of them ended: what is on the Kobo, what the user removed
+// there and what is being read do not change with its address. Once the device
+// has synced, or has taken over, it only ends the others.
+func TakeOver(q store.Queryer, deviceID, at string) error {
 	const used = `(last_sync_at IS NOT NULL OR EXISTS (SELECT 1 FROM device_books b WHERE b.device_id = devices.device_id))`
 	var last string
-	err := q.QueryRow(`SELECT device_id FROM devices WHERE `+others+` AND `+used+`
+	err := q.QueryRow(`SELECT device_id FROM devices WHERE `+SameKobo+` AND `+used+`
 		AND NOT EXISTS (SELECT 1 FROM devices WHERE device_id = ?1 AND `+used+`)
 		ORDER BY created_at DESC, rowid DESC LIMIT 1`, deviceID).Scan(&last)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if last != "" {
+		if _, err := q.Exec(`UPDATE devices SET (serial, name) = (SELECT serial, name FROM devices WHERE device_id = ?2)
+			WHERE device_id = ?1 AND serial = ''`, deviceID, last); err != nil {
+			return err
+		}
 		for _, table := range []string{"device_books", "reading_states"} {
 			if _, err := q.Exec(`UPDATE `+table+` SET device_id = ? WHERE device_id = ?`, deviceID, last); err != nil {
 				return err
@@ -149,8 +167,7 @@ func TakeOver(q store.Queryer, deviceID string) error {
 			return err
 		}
 	}
-	_, err = q.Exec(`UPDATE devices SET revoked = 1 WHERE revoked = 0 AND `+others, deviceID)
-	return err
+	return EndPairings(q, SameKobo, deviceID, at)
 }
 
 // LedgerEmpty reports whether a device holds nothing from the hub.
