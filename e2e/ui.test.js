@@ -511,6 +511,7 @@ describe("ebook_sync app", () => {
     await page.click("#settings button[type=submit]");
     await waitText("#set-error", "a whole number from 1 to");
     assert.deepEqual(await wrong("#set-cap"), [true, "true", "set-error"]);
+    assert.ok(await leavingAsks(), "the number is not saved, either");
     assert.equal(await page.getAttribute("#set-folder", "aria-invalid"), null);
     await page.click("#settings-cancel");
     await page.locator("#settings").waitFor({ state: "hidden" });
@@ -1274,6 +1275,17 @@ describe("ebook_sync app", () => {
     await waitText("#events li", "Kobo folder set to");
   });
 
+  it("can be left while it opens a folder", async () => {
+    let asked;
+    await page.route("**/api/open", async (r) => {
+      asked = await leavingAsks();
+      await r.fulfill({ json: {} });
+    });
+    await page.evaluate(() => openFolder("data"));
+    await page.unroute("**/api/open");
+    assert.equal(asked, false, "the browser asks before the page is left");
+  });
+
   it("leads to the guide", async () => {
     const help = page.locator("#footer").getByRole("link", { name: "Help" });
     assert.equal(await help.getAttribute("href"), "https://github.com/JonathanJiWu/ebook_sync#readme");
@@ -1376,6 +1388,7 @@ describe("ebook_sync app", () => {
     await startHub();
     await offline.waitFor({ state: "hidden", timeout: 15000 });
     expectNetErrors = false;
+    assert.equal(await leavingAsks(), false, "what failed is not under way any more");
   });
 
   it("opens the running app when started a second time", () => {

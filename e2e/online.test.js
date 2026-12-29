@@ -438,6 +438,21 @@ describe("ebook_sync online", () => {
       /^The disk with your library is almost full/, "the disk of a server can be full too");
   });
 
+  it("can be left while it only looks something up", async () => {
+    const asked = [];
+    const looks = /\/api\/(online\/check|kobo\/inspect)$/;
+    await page.route(looks, async (r) => {
+      asked.push(await page.evaluate(() => atStake()));
+      await r.continue();
+    });
+    await page.evaluate(() => checkAddress());
+    await page.locator(".toast", { hasText: "The check passed" }).waitFor();
+    await page.click("text=Re-pair or unpair over USB");
+    await chooseKobo("Paired with this server");
+    await page.unroute(looks);
+    assert.deepEqual(asked, [false, false], "the browser asks before the page is left");
+  });
+
   it("says when the server is away, and comes back by itself", async () => {
     away = true;
     const offline = page.locator("#offline");
@@ -552,10 +567,15 @@ describe("ebook_sync online", () => {
   });
 
   it("tells when the server took no note of an unpairing", async () => {
-    allowedFailures.push("507 POST /api/kobo/unpair/done");
+    allowedFailures.push("507 POST /api/kobo/unpair", "507 POST /api/kobo/unpair/done");
+    await once("**/api/kobo/unpair", { status: 507, json: { error: "The disk is full." } });
     await once("**/api/kobo/unpair/done", { status: 507, json: { error: "The disk is full." } });
     await page.click("text=Re-pair or unpair over USB");
     await chooseKobo("Paired with this server");
+    await page.locator(".vol").locator("text=Unpair").click();
+    await page.click("#confirm-ok");
+    await page.locator(".vol", { hasText: "The disk is full." }).waitFor();
+    assert.equal(await page.evaluate(() => atStake()), false, "what failed is not under way any more");
     await page.locator(".vol").locator("text=Unpair").click();
     await page.click("#confirm-ok");
     await page.locator(".success", { hasText: "Unpaired" }).waitFor();

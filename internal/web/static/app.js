@@ -141,13 +141,15 @@ function goTo(part, block = "start") {
 let offline = false;
 let changing = 0; // how many changes are on their way to the hub, or to a Kobo
 const SIGNED_OUT = "You are signed out. Sign in in another tab to go on here.";
+// These requests change nothing, though they are no GET.
+const LOOKS = ["/api/online/check", "/api/kobo/inspect", "/api/open"];
 
 // api asks the hub for something, or to do something. Every answer of the hub
 // is JSON, and says in "error" what went wrong. Another one comes from what is
 // between: the proxy in front of a server has words of its own, most of all
 // while the server is away.
 async function api(method, path, body, headers) {
-  const reading = method === "GET";
+  const reading = method === "GET" || LOOKS.includes(path);
   const opt = { method, headers: { "X-EBS": "1", ...(headers || {}) } };
   // A computer that went to sleep never answers.
   if (reading && AbortSignal.timeout) opt.signal = AbortSignal.timeout(60000);
