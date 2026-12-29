@@ -26,6 +26,23 @@ func segment(marker byte, data string) []byte {
 	return append([]byte{0xFF, marker, byte((len(data) + 2) >> 8), byte(len(data) + 2)}, data...)
 }
 
+// layeredJPEG is a gray square, as a JPEG whose layers each make it finer.
+func layeredJPEG(layers ...string) []byte {
+	b := append([]byte{0xFF, 0xD8}, segment(0xDB, "\x00"+strings.Repeat("\x01", 64))...)
+	b = append(b, segment(0xC2, "\x08\x00\x08\x00\x08\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00")...)
+	for _, table := range []string{"\x00", "\x10"} { // each has one code, which means zero
+		b = append(b, segment(0xC4, table+"\x01"+strings.Repeat("\x00", 16))...)
+	}
+	for _, header := range layers {
+		b = append(append(b, segment(0xDA, header)...), 0x1F)
+	}
+	return append(b, 0xFF, 0xD9)
+}
+
+// Two layers that a reader can use: the brightness and the colors of each
+// square, then what is in it.
+const wholeLayer, fineLayer = "\x03\x01\x00\x02\x00\x03\x00\x00\x00\x01", "\x01\x01\x00\x01\x3f\x02"
+
 // insert puts something into a file at a place.
 func insert(b []byte, at int, what ...[]byte) []byte {
 	return bytes.Join([][]byte{b[:at], bytes.Join(what, nil), b[at:]}, nil)
@@ -110,7 +127,8 @@ func TestTidy(t *testing.T) {
 		return insert(append(bytes.Clone(pngFile[:at]), chunk("IEND", nil)...), at, parts...)
 	}
 
-	for name, b := range map[string][]byte{"PNG": pngFile, "PNG in tiny parts": inParts(1, 1, 1, 5), "PNG with a palette": palettePNG, "JPEG": jpegFile, "GIF": gifFile, "animated GIF": animated(3, 9, 9)} {
+	for name, b := range map[string][]byte{"PNG": pngFile, "PNG in tiny parts": inParts(1, 1, 1, 5), "PNG with a palette": palettePNG, "JPEG": jpegFile,
+		"JPEG in layers": layeredJPEG(wholeLayer, fineLayer, "\x03\x01\x00\x02\x00\x03\x00\x00\x00\x10", "\x01\x01\x00\x01\x3f\x21"), "GIF": gifFile, "animated GIF": animated(3, 9, 9)} {
 		if out, whole, err := Tidy(b); err != nil || !whole || !bytes.Equal(out, b) {
 			t.Errorf("%s: an ordinary picture was changed (whole %v, %v)", name, whole, err)
 		}
@@ -132,7 +150,9 @@ func TestTidy(t *testing.T) {
 			insert(jpegFile, 2, segment(0xE0, "JFIF\x00\x01\x01\x01\x00\x60\x00\x60\x00\x00"))},
 		"JPEG that says more than it has to about its colors": {insert(jpegFile, 2, segment(0xEE, "Adobe\x00\x64\x00\x00\x00\x00\x01and more")),
 			insert(jpegFile, 2, segment(0xEE, "Adobe\x00\x64\x00\x00\x00\x00\x01"))},
-		"JPEG that says it is upright": {insert(jpegFile, 2, segment(0xE1, exif("II", "\x12\x01\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00"))), jpegFile},
+		"JPEG with odd numbers where readers look for none": {bytes.Replace(jpegFile, []byte("\x03\x11\x00\x3f\x00"), []byte("\x03\x11\xf5\x3e\x21"), 1), jpegFile},
+		"JPEG with zeros there":                             {bytes.Replace(jpegFile, []byte("\x03\x11\x00\x3f\x00"), []byte("\x03\x11\x00\x00\x00"), 1), jpegFile},
+		"JPEG that says it is upright":                      {insert(jpegFile, 2, segment(0xE1, exif("II", "\x12\x01\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00"))), jpegFile},
 		"GIF with a comment, a text and a part of another program": {
 			insert(gifFile, len(gifFile)-1, []byte("\x21\xfe\x05hello\x00\x21\x01\x0c123456789012\x02hi\x00\x21\xff\x0bXMP DataXMP\x03abc\x00")), gifFile},
 		"GIF with something behind it": {append(bytes.Clone(gifFile), "more"...), gifFile},
@@ -224,6 +244,35 @@ func TestTidyDamaged(t *testing.T) {
 		}
 	}
 
+	// A reader refuses the whole picture over a layer whose numbers cannot be.
+	for name, header := range map[string]string{
+		"the first and more":       "\x01\x01\x00\x00\x05\x00",
+		"backwards":                "\x01\x01\x00\x06\x05\x00",
+		"backwards to the first":   "\x01\x01\x00\x05\x00\x00",
+		"beyond the last":          "\x01\x01\x00\x01\x40\x00",
+		"several colors":           "\x03\x01\x00\x02\x00\x03\x00\x01\x05\x00",
+		"two steps finer":          "\x01\x01\x00\x01\x3f\x31",
+		"coarser than anything is": "\x01\x01\x00\x01\x3f\x0e",
+		"coarser than it was":      "\x01\x01\x00\x01\x3f\x23",
+		"as fine as it was":        "\x01\x01\x00\x01\x3f\xff",
+	} {
+		for _, kind := range []string{"\xff\xc2", "\xff\xca"} { // packed in the usual way, and in a rare one
+			of := func(layers ...string) []byte {
+				return bytes.Replace(layeredJPEG(layers...), []byte("\xff\xc2"), []byte(kind), 1)
+			}
+			out, whole, err := Tidy(of(wholeLayer, fineLayer, header, fineLayer))
+			if want := of(wholeLayer, fineLayer); err != nil || whole || !bytes.Equal(out, want) {
+				t.Errorf("JPEG with a wrong layer (%s): %d bytes, want %d (whole %v, %v)", name, len(out), len(want), whole, err)
+			}
+		}
+		if _, _, err := Tidy(layeredJPEG(header)); err == nil {
+			t.Errorf("JPEG whose only layer is wrong (%s) is taken for a picture", name)
+		}
+	}
+	if _, _, err := Decode(layeredJPEG(wholeLayer, fineLayer)); err != nil {
+		t.Fatal("the test's own picture:", err)
+	}
+
 	for name, b := range map[string][]byte{
 		"nothing":                             nil,
 		"unknown":                             []byte("\x00\x01\x02hello"),
@@ -260,7 +309,7 @@ func TestTidyDamaged(t *testing.T) {
 // the same picture if there is one.
 func FuzzTidy(f *testing.F) {
 	pngFile, palettePNG, jpegFile, gifFile := testPictures(f)
-	for _, b := range [][]byte{pngFile, palettePNG, jpegFile, gifFile} {
+	for _, b := range [][]byte{pngFile, palettePNG, jpegFile, layeredJPEG(wholeLayer, fineLayer), gifFile} {
 		f.Add(b)
 		f.Add(b[:len(b)*2/3])
 	}

@@ -199,6 +199,7 @@ func zlibOK(b []byte) bool {
 func (t *tidier) jpeg() (whole bool, err error) {
 	b := t.src
 	var colors map[byte]bool // the names of the color channels, once the size is known
+	layered := false         // each layer makes the picture finer
 	scans := 0
 	seen := map[string]bool{}
 	once := func(name string) bool { first := !seen[name]; seen[name] = true; return first }
@@ -244,6 +245,7 @@ parts:
 			if colors = jpegColors(data); colors == nil {
 				return false, errRareKind
 			}
+			layered = kind == 0xC2 || kind == 0xCA
 			t.keep(pos, end)
 		case 0xC3, 0xC5, 0xC6, 0xC7, 0xC8, 0xCB, 0xCD, 0xCE, 0xCF, 0xDE, 0xDF:
 			if scans > 0 {
@@ -271,7 +273,7 @@ parts:
 			}
 			t.keep(pos, end)
 		case 0xDA: // the picture, or a layer of it
-			if !scanOK(data, colors) {
+			if !scanOK(data, colors, layered) {
 				break parts
 			}
 			start := end
@@ -280,6 +282,11 @@ parts:
 			}
 			if scans++; scans > maxScans {
 				return false, errScans
+			}
+			if !layered && string(data[len(data)-3:]) != onlyLayer {
+				t.keep(pos, start-3)
+				t.add([]byte(onlyLayer))
+				pos = start
 			}
 			t.keep(pos, end)
 		case 0xE0:
@@ -356,7 +363,15 @@ func quantizationOK(d []byte) bool {
 	return true
 }
 
-func scanOK(d []byte, colors map[byte]bool) bool {
+// onlyLayer is how a JPEG that does not come in layers begins its picture: with
+// all 64 numbers of each square, as fine as they are. Some files say something
+// else, which readers do not look at.
+const onlyLayer = "\x00\x3f\x00"
+
+// scanOK checks what stands before packed data. Readers refuse a JPEG in layers
+// as a whole when one of them says something impossible: which numbers it has
+// of each square, and how fine they were and are now.
+func scanOK(d []byte, colors map[byte]bool, layered bool) bool {
 	if len(d) == 0 || d[0] == 0 || d[0] > 4 || len(d) != 4+2*int(d[0]) {
 		return false
 	}
@@ -365,7 +380,8 @@ func scanOK(d []byte, colors map[byte]bool) bool {
 			return false
 		}
 	}
-	return d[len(d)-3] < 64 && d[len(d)-2] < 64
+	first, last, before, now := d[len(d)-3], d[len(d)-2], d[len(d)-1]>>4, d[len(d)-1]&15
+	return !layered || (first|last == 0 || 0 < first && first <= last && last < 64 && d[0] == 1) && (before == 0 || before == now+1) && now <= 13
 }
 
 // scanEnd finds the end of the packed data that begins at pos: 0xFF followed
