@@ -389,6 +389,11 @@ func TestContents(t *testing.T) {
 		`<mbp:pagebreak/><p><b>TWO</b></p><p>Third.</p></body></html>`
 	const headed = `<html><head></head><body><h1>Un</h1><p>First.</p><mbp:pagebreak/><h2>Deux</h2><p>Second.</p></body></html>`
 	const bare = `<html><head></head><body><p>First.</p><mbp:pagebreak/><p>Second.</p></body></html>`
+	many, headings := `<html><head></head><body><p>Cover</p>`, ""
+	for i := 2; i < 10; i++ {
+		many += fmt.Sprintf("<mbp:pagebreak/><h2>No.%d</h2><p>Text.</p>", i)
+		headings += fmt.Sprintf("(No.%d=ch%03d:No.%d)", i, i, i)
+	}
 	at := func(s string) int {
 		i := strings.Index(plain, s)
 		if i < 0 {
@@ -413,11 +418,16 @@ func TestContents(t *testing.T) {
 			"(1=ch001:Preface)(2=ch001:Preface)(3=ch001:Preface)"},
 		{"places that are not there", plain, entries{{Label: "1", Offset: at("<p><b>TWO")}, {Label: "2", Offset: 1 << 20}, {Offset: at("<p><b>Half")}, {Label: " ", Offset: at("<p><b>Half")}, {Label: "5", Offset: at("<p><b>Half")}},
 			"(1=ch003:TWO)(5=ch002:Halfway)"},
-		{"marks in a name", plain, entries{{Label: "Q&amp;A <i>&#233;</i>", Offset: at("<p><b>TWO")}},
-			"(Q&amp;A &lt;i&gt;é&lt;/i&gt;=ch003:TWO)"},
+		{"marks in a name", plain, entries{{Label: "Q&amp;A <i>&#233;</i>", Offset: at("<p><b>TWO")}, {Label: "2", Offset: at("Third.")}},
+			"(Q&amp;A &lt;i&gt;é&lt;/i&gt;=ch003:TWO)(2=ch003:Third.)"},
 		{"no list, but headings", headed, nil, "(Un=ch001:Un)(Deux=ch002:Deux)"},
 		{"one name for all, but headings", headed, entries{{Label: "Start", Offset: strings.Index(headed, "<h1>")}}, "(Un=ch001:Un)(Deux=ch002:Deux)"},
 		{"neither a list nor headings", bare, nil, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
+		{"one name for all, and no headings", bare, entries{{Label: "License", Offset: strings.Index(bare, "Second")}}, "(Section 1=ch001:First.)(Section 2=ch002:Second.)"},
+		{"one name for one page", "<html><body><p>First.</p></body></html>", entries{{Label: "Story", Offset: 12}}, "(Story=ch001:First.)"},
+		{"far fewer names than headings", many, entries{{Label: "Cover", Offset: strings.Index(many, "<p>Cover")}, {Label: "Table of Contents", Offset: strings.Index(many, "<h2>")}, {Label: "Start", Offset: strings.Index(many, "<h2>")}}, headings},
+		{"half as many names as headings", many, entries{{Label: "I", Offset: strings.Index(many, "<h2>No.2")}, {Label: "II", Offset: strings.Index(many, "<h2>No.4")}, {Label: "III", Offset: strings.Index(many, "<h2>No.6")}, {Label: "IV", Offset: strings.Index(many, "<h2>No.8")}},
+			"(I=ch002:No.2)(II=ch004:No.4)(III=ch006:No.6)(IV=ch008:No.8)"},
 	} {
 		files, _, findings, err := Convert(testbooks.MOBI(testbooks.MOBISpec{Title: "T", HTML: c.markup, TOC: c.toc}))
 		if err != nil || len(findings) > 0 {

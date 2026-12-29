@@ -279,6 +279,14 @@ func TestKF8Contents(t *testing.T) {
 		return strings.NewReplacer("\n", "", `<a href="text/`, "", `">`, " ", "</a>", "", "<li>", "(", "</li>", ")", "<ol>", "", "</ol>", "").Replace(nav)
 	}
 	const h2 = len(`<h1 id="b">B</h1>`)
+	var five []testbooks.KF8Page
+	for _, name := range []string{"A", "B", "C", "D", "E"} {
+		five = append(five, page8("<h1>"+name+"</h1>"))
+	}
+	nav := string(kf8(t, testbooks.KF8Spec{Title: "T", TOC: []testbooks.KindleEntry{{Label: "Cover"}, {Label: "Start", Fragment: 1}}, Pages: five}).Get("OEBPS/nav.xhtml"))
+	if strings.Contains(nav, "Cover") || strings.Contains(nav, "Start") || strings.Count(nav, "<li>") != 5 {
+		t.Errorf("two names for five headings: %s", nav)
+	}
 	for _, c := range []struct {
 		name    string
 		entries []testbooks.KindleEntry

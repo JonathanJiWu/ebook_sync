@@ -724,8 +724,8 @@ func (p *pdb) convert(b *Book, resources [][]byte) (*epub.Files, []model.Finding
 }
 
 // addContents gives the book the list of contents that the file has. One that
-// is made of the headings is better than none, and than one with a single
-// entry.
+// is made of the headings is better than none, and than one that names little
+// more than the cover and the start.
 func (b *Book) addContents(g *epub.GenBook) {
 	entries, headings := 0, 0
 	for _, e := range b.toc {
@@ -735,7 +735,7 @@ func (b *Book) addContents(g *epub.GenBook) {
 	}
 	for i := range g.Chapters {
 		c := &g.Chapters[i]
-		if c.Page != nil && entries < 2 {
+		if c.Page != nil {
 			c.Title = heading(string(c.Page))
 		}
 		if c.Title != "" {
@@ -743,7 +743,7 @@ func (b *Book) addContents(g *epub.GenBook) {
 		}
 	}
 	switch {
-	case entries > 1 || entries == 1 && headings < 2:
+	case entries > 1 && 2*entries >= headings || entries == 1 && len(g.Chapters) == 1:
 		g.TOC = nest(b.toc)
 	case headings == 0:
 		for i := range g.Chapters {
