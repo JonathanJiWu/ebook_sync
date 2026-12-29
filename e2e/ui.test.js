@@ -152,11 +152,12 @@ async function once(url, answer) {
   });
 }
 
-// hold keeps requests waiting between the page and the hub. letGo lets the
-// next one go on, or gives it an answer instead of the hub's.
+// hold keeps requests waiting between the page and the hub: all of them, or
+// the first ones. letGo lets the next one go on, or gives it an answer instead
+// of the hub's.
 const held = [];
-const hold = (url) => page.route(url, async (r) => {
-  const answer = await new Promise((f) => { held.push(f); });
+const hold = (url, first = Infinity) => page.route(url, async (r) => {
+  const answer = first-- > 0 ? await new Promise((f) => { held.push(f); }) : null;
   await (answer ? r.fulfill(answer) : r.continue());
 });
 async function letGo(answer) {
@@ -685,13 +686,31 @@ describe("ebook_sync app", () => {
     await page.click("text=Save details");
     await until(() => held.length, 5000, "the first request");
     await page.fill("#f-title", title); // taken back
+    await page.fill("#f-index", "2");
+    await page.click("text=Save details");
+    await page.waitForTimeout(200);
+    assert.equal(held.length, 1, "the second time was not saved after the first");
+    await letGo();
+    await until(() => held.length, 5000, "the second request");
+    await page.fill("#f-index", "3");
+    await page.click("text=Save details");
+    await page.waitForTimeout(200);
+    assert.equal(held.length, 1, "the third time was not saved after the second");
+    await letGo();
+    await letGo();
+    await waitText("#detail-head", "Seasons #3");
+    await waitText("#detail-title", title);
+    // All of it is taken back while it is being saved.
+    await page.fill("#f-index", "7");
+    await page.click("text=Save details");
+    await until(() => held.length, 5000, "the first request");
     await page.fill("#f-index", "3");
     await page.click("text=Save details");
     await letGo();
     await letGo();
     await waitText("#detail-head", "Seasons #3");
-    await waitText("#detail-title", title);
-    assert.equal(await leavingAsks(), false, "everything is saved");
+    assert.equal(await page.locator(".toast", { hasText: "Nothing was changed" }).count(), 0);
+    await until(async () => !(await leavingAsks()), 5000, "everything to be saved");
     await closeBook();
     // The first one fails: what it was to change goes with the second.
     allowedFailures.add(`507 POST /api/books/${(await state()).books.find((b) => b.title === title).id}/metadata`);
@@ -709,6 +728,48 @@ describe("ebook_sync app", () => {
     await closeBook();
     await endRoutes();
     await elsewhere(title, 2);
+  });
+
+  it("does not let the words of one book wait for another book", async () => {
+    const books = { "Winter Orchard: A Novel": "5", "Salt and Iron": "6" };
+    const before = (await state()).books;
+    await hold("**/metadata");
+    for (const [title, number] of Object.entries(books)) {
+      await openBook(title);
+      await page.fill("#f-series", "Seasons");
+      await page.fill("#f-index", number);
+      await page.click("text=Save details");
+      await closeBook();
+    }
+    await until(() => held.length === 2, 5000, "both requests");
+    await page.waitForTimeout(200); // the window is gone, and the words in it
+    assert.ok(await leavingAsks(), "the browser asks before the page is left");
+    await letGo();
+    await letGo();
+    for (const [title, number] of Object.entries(books)) await card(title).locator(".series", { hasText: `#${number}` }).waitFor();
+    assert.equal(await leavingAsks(), false, "everything is saved");
+    // The words of a save that failed are given up with the message about it.
+    const salt = before.find((b) => b.title === "Salt and Iron");
+    allowedFailures.add(`507 POST /api/books/${salt.id}/metadata`);
+    await openBook("Salt and Iron");
+    await page.fill("#f-series", "Metals");
+    await page.click("text=Save details");
+    await closeBook();
+    await letGo({ status: 507, json: { error: "The disk is full." } });
+    const failure = page.locator(".toast.error", { hasText: "The changes to “Salt and Iron” were not saved." });
+    await failure.waitFor();
+    await page.waitForTimeout(200);
+    assert.ok(await leavingAsks(), "the words are only in the message");
+    await failure.locator("button", { hasText: "Close" }).click();
+    assert.equal(await leavingAsks(), false);
+    await endRoutes();
+    await openBook("Salt and Iron");
+    await page.fill("#f-series", "");
+    await page.fill("#f-index", "");
+    await page.click("text=Save details");
+    await until(async () => !(await state()).books.find((b) => b.id === salt.id).series, 5000, "the series to be gone");
+    await closeBook();
+    await elsewhere("Winter Orchard: A Novel", 2);
   });
 
   it("does not mix up two books while one is being saved", async () => {
@@ -760,11 +821,17 @@ describe("ebook_sync app", () => {
     await page.click("#detail-close");
     await confirm("Close without saving");
     await goOn("Salt and Iron");
+    await hold(`**/api/books/${id}`, 1);
     await again.click();
     await confirm("Close without saving");
+    await until(() => held.length, 5000, "the request for the book");
+    await page.waitForTimeout(200);
+    assert.ok(await leavingAsks(), "the words are not in the form yet");
+    await letGo();
     await page.locator("#detail[open] #detail-title", { hasText: title }).waitFor();
     assert.equal(await page.inputValue("#f-index"), "4");
     assert.equal(await failure.count(), 0);
+    await endRoutes();
     await page.click("text=Save details");
     await waitText("#detail-head", "#4");
     await closeBook();

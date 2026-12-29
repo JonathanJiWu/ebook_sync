@@ -225,7 +225,8 @@ function retryWhileOffline() {
 // ---- small helpers ----
 
 // toast shows a message for a few seconds, and longer while the mouse or the
-// focus is on it. An error stays until it is closed.
+// focus is on it. An error stays until it is closed. An action is a button in
+// it; drop, if there is one, runs when the message is closed without it.
 function toast(msg, kind, action) {
   const error = kind === "error";
   const box = $(error ? "#toasts-wrong" : "#toasts-said");
@@ -236,7 +237,7 @@ function toast(msg, kind, action) {
     error ? icon("alert") : kind === "ok" ? icon("check") : null,
     el("span", {}, msg),
     action ? button(action.label, () => { close(); action.run(); }, "link") : null,
-    error ? button("Close", close, "link") : null);
+    error ? button("Close", () => { close(); action?.drop?.(); }, "link") : null);
   keepInFront();
   box.append(t);
   if (error) return;
@@ -454,7 +455,7 @@ function signedOut(data) {
   // Online, the server's own page asks for the password. This one stays while
   // something on it would be lost.
   if (data && data.signin) {
-    if (!unsaved() && !adding) location.assign(data.signin);
+    if (!atStake()) location.assign(data.signin);
     else if (!toldSignedOut) toast(SIGNED_OUT, "error", { label: "Sign in", run: () => window.open(data.signin, "_blank") });
     toldSignedOut = true;
     return;
@@ -1628,6 +1629,15 @@ function unsaved() {
   return !!detail.form && !formHas(detail.form);
 }
 
+// Words that are in no form any more: those that are being saved, by book, and
+// those in messages that saving them failed.
+const saves = new Map(); // the end of the last save of each book
+const failed = new Set();
+
+// atStake tells whether something would be lost with this page: words that are
+// not saved, or books that are on their way.
+const atStake = () => unsaved() || saves.size > 0 || failed.size > 0 || adding > 0;
+
 // closeDetail closes the window, and says whether it did: the person may want
 // to go on in it.
 async function closeDetail() {
@@ -1834,9 +1844,8 @@ function edits(form, now, sep) {
   return patch;
 }
 
-// saveForm saves the details that were edited, and only those. Saving again
-// waits for the last time to end: what is edited depends on what was saved.
-let lastSave = Promise.resolve();
+// saveForm saves the details that were edited, and only those. Saving a book
+// again waits for the last time to end: what is edited depends on what was saved.
 function saveForm(sep) {
   const now = Object.fromEntries(FIELDS.map((f) => [f, $(`#f-${f}`).value]));
   try {
@@ -1844,7 +1853,9 @@ function saveForm(sep) {
     else {
       detail.saving = now;
       const book = detail, title = $("#detail-title").textContent;
-      lastSave = lastSave.then(() => saveWords(book, title, now, sep));
+      const save = Promise.resolve(saves.get(book.id)).then(() => saveWords(book, title, now, sep))
+        .finally(() => { if (saves.get(book.id) === save) saves.delete(book.id); });
+      saves.set(book.id, save);
     }
     formProblem("");
   } catch (e) {
@@ -1877,10 +1888,12 @@ function notSaved(id, title, words, why) {
   const again = async () => {
     const free = await closeDetail();
     if (free) await openDetail(id);
-    if (!free || detail.id !== id || !detail.form) return notSaved(id, title, words, why);
-    for (const f of FIELDS) $(`#f-${f}`).value = words[f];
+    if (free && detail.id === id && detail.form) for (const f of FIELDS) $(`#f-${f}`).value = words[f];
+    else notSaved(id, title, words, why);
+    failed.delete(again);
   };
-  toast(`The changes to “${title}” were not saved. ${why}`, "error", { label: "Edit again", run: again });
+  failed.add(again);
+  toast(`The changes to “${title}” were not saved. ${why}`, "error", { label: "Edit again", run: again, drop: () => failed.delete(again) });
 }
 
 // ---- adding books ----
@@ -2161,8 +2174,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!document.hidden) refresh();
   };
   document.addEventListener("visibilitychange", catchUp);
-  // Unsaved words, and books that are on their way, would be lost.
-  window.addEventListener("beforeunload", (e) => { if (unsaved() || adding) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (atStake()) e.preventDefault(); });
   setInterval(catchUp, 60000);
   follow();
   refresh();

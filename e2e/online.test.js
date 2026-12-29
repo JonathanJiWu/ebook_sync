@@ -497,6 +497,45 @@ describe("ebook_sync online", () => {
     page.off("dialog", answer);
   });
 
+  it("keeps the words that could not be saved when the session was over", async () => {
+    const title = "Winter Orchard";
+    let go = null;
+    const waits = new Promise((sent) => page.route("**/metadata", async (r) => {
+      await new Promise((f) => { go = f; sent(); });
+      await r.continue();
+    }));
+    await page.locator("#books .card", { hasText: title }).click();
+    await page.locator("#detail[open]").waitFor();
+    await page.fill("#f-series", "Gardens");
+    signedOut = true;
+    await context.request.post(`${origin}/api/signout`, { headers: { "X-EBS": "1" } }); // in another tab
+    await page.click("text=Save details");
+    await waits;
+    await page.click("#detail-close");
+    await page.locator("#detail").waitFor({ state: "hidden" });
+    // The page looks at the server while the words are on their way, and after.
+    await page.evaluate(() => refresh());
+    go();
+    const failure = page.locator(".toast.error", { hasText: `The changes to “${title}” were not saved.` });
+    await failure.waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+    for (let i = 0; i < 3; i++) await page.evaluate(() => refresh());
+    // Nothing can be edited yet, and the words stay in the message.
+    await failure.locator("button", { hasText: "Edit again" }).click();
+    await page.evaluate(() => refresh());
+    await failure.waitFor();
+    const [tab] = await Promise.all([context.waitForEvent("page"), page.locator(".toast.error button", { hasText: "Sign in" }).click()]);
+    await signIn(tab);
+    await tab.close();
+    signedOut = false;
+    await failure.locator("button", { hasText: "Edit again" }).click();
+    await page.locator("#detail[open]").waitFor();
+    assert.equal(await page.inputValue("#f-series"), "Gardens");
+    await page.click("text=Save details");
+    await page.locator("#detail-head", { hasText: "Gardens #2" }).waitFor();
+    await page.click("#detail-close");
+  });
+
   it("tells when the server took no note of an unpairing", async () => {
     allowedFailures.push("507 POST /api/kobo/unpair/done");
     await once("**/api/kobo/unpair/done", { status: 507, json: { error: "The disk is full." } });
