@@ -56,6 +56,11 @@ func TestWrongEncoding(t *testing.T) {
 		{"Japanese that says so in a meta tag only", in(japanese.ShiftJIS, page(utf8Says, `<meta charset="shift_jis"/>`, "つつじのつぼみがひとつ")), "つつじのつぼみがひとつ", []string{"EPUB-012"}},
 		{"Japanese that says so", in(japanese.EUCJP, page(`<?xml version="1.0" encoding="EUC-JP"?>`, "", "そのところにいたのは")), "そのところにいたのは", []string{"EPUB-012"}},
 		{"Chinese that says so in a meta tag only", in(simplifiedchinese.GBK, page(utf8Says, `<meta http-equiv="Content-Type" content="text/html; charset=gb2312"/>`, "中文书")), "中文书", []string{"EPUB-012"}},
+		{"windows-1252 that says UTF-16", in(charmap.Windows1252, page(`<?xml version="1.0" encoding="UTF-16"?>`, "", text)), text, []string{"EPUB-012"}},
+		{"windows-1252 that says UTF-16, the other way round", in(charmap.Windows1252, page(`<?xml version="1.0" encoding="utf-16be"?>`, "", text)), text, []string{"EPUB-012"}},
+		{"windows-1252 that says what no page is in", in(charmap.Windows1252, page("", `<meta charset="iso-2022-kr"/>`, text)), text, []string{"EPUB-012"}},
+		{"UTF-8 with odd letters that says UTF-16", page(`<?xml version="1.0" encoding="UTF-16"?>`, "", text+odd), text + " café “x”", []string{"EPUB-030"}},
+		{"Chinese that says UTF-16, and more in a meta tag", in(simplifiedchinese.GBK, page(`<?xml version="1.0" encoding="UTF-16"?>`, `<meta charset="gb2312"/>`, "中文书")), "中文书", []string{"EPUB-012"}},
 		{"UTF-16 without a mark", in(unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM), page(`<?xml version="1.0" encoding="utf-16"?>`, "", text)), text, []string{"EPUB-012"}},
 		{"UTF-16 without a mark, the other way round", in(unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM), page(`<?xml version="1.0" encoding="utf-16"?>`, "", text)), text, []string{"EPUB-012"}},
 	} {

@@ -32,10 +32,10 @@ func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
 	if m := xmlEncodingRE.FindSubmatch(b[:min(len(b), 1024)]); m != nil {
 		_, name = charset.Lookup(string(m[1]))
 	}
-	if name == "" || name == "utf-8" {
+	if saysNothing(name) {
 		_, name, _ = charset.DetermineEncoding(b, "") // a <meta> tag, or windows-1252
 	}
-	plain := name == "utf-8" || name == "windows-1252" // what a document says that does not know
+	plain := saysNothing(name) || name == "windows-1252" // what a document says that does not know
 	text, good, odd := mostlyUTF8(b)
 	if good >= odd && plain || good >= 10*odd {
 		return text, "utf-8", odd, nil
@@ -46,6 +46,13 @@ func ToUTF8(b []byte) (text []byte, encoding string, odd int, err error) {
 	enc, _ := charset.Lookup(name)
 	text, _, err = transform.Bytes(enc.NewDecoder(), b)
 	return text, name, 0, err
+}
+
+// saysNothing reports the name of an encoding that a document cannot be in if
+// it is not in UTF-8 and its first line can be read byte by byte. HTML calls
+// some old ones that it does not want "replacement", and shows nothing of them.
+func saysNothing(name string) bool {
+	return name == "" || name == "utf-8" || name == "replacement" || strings.HasPrefix(name, "utf-16")
 }
 
 // utf16Order reports whether a document is in UTF-16, by the mark at its start
